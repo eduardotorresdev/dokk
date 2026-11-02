@@ -168,7 +168,7 @@ func (a *auth) setCookie(w http.ResponseWriter, r *http.Request, value string, m
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    value,
-		Path:     "/",
+		Path:     panelPath("/"),
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",

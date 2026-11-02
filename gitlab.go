@@ -17,7 +17,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"dokk/dokku"
 )
 
 // Integração com o GitLab (gitlab.com ou self-managed). O GitLab não tem App
@@ -48,6 +51,9 @@ type gitlab struct {
 
 	mu  sync.Mutex
 	cfg gitlabConfig
+	// host é o hostname de cfg.URL, legível sem o mu (o transporte de TLS
+	// consulta a cada requisição, inclusive com o mu já tomado).
+	host atomic.Value
 	// refreshMu serializa o refresh: dois pedidos com o token vencido não
 	// gastam o mesmo refresh token (o GitLab o invalida no primeiro uso).
 	refreshMu sync.Mutex
@@ -72,13 +78,14 @@ func glStatus(err error) int {
 var errGitLabNotConnected = errors.New("GitLab não conectado")
 
 func newGitLab(dir string) (*gitlab, error) {
-	g := &gitlab{dir: dir, http: &http.Client{Timeout: 20 * time.Second}, now: time.Now}
+	g := &gitlab{dir: dir, http: &http.Client{Timeout: 20 * time.Second, Transport: dokku.TLSTransport}, now: time.Now}
 	if err := readJSON(filepath.Join(dir, "gitlab.json"), &g.cfg); err != nil {
 		return nil, err
 	}
 	if g.cfg.URL == "" {
 		g.cfg.URL = defaultGitLabURL
 	}
+	g.setHost()
 	return g, nil
 }
 
@@ -87,7 +94,22 @@ func (g *gitlab) save(cfg gitlabConfig) error {
 		return err
 	}
 	g.cfg = cfg
+	g.setHost()
 	return nil
+}
+
+func (g *gitlab) setHost() {
+	h := ""
+	if u, err := url.Parse(g.cfg.URL); err == nil {
+		h = u.Hostname()
+	}
+	g.host.Store(h)
+}
+
+// Host é o hostname do GitLab configurado (para o -gitlab-insecure-tls).
+func (g *gitlab) Host() string {
+	h, _ := g.host.Load().(string)
+	return h
 }
 
 func (g *gitlab) clientID() string {
@@ -568,7 +590,7 @@ func gitlabRoutes(mux *http.ServeMux, g *gitlab, a *auth) {
 	f := &gitlabFlow{g: g, states: map[string]gitlabState{}}
 
 	mux.HandleFunc("GET /api/gitlab", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, g.publicJSON(publicOrigin(r)))
+		writeJSON(w, http.StatusOK, g.publicJSON(panelURL(r)))
 	})
 	mux.HandleFunc("PUT /api/gitlab", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -598,7 +620,7 @@ func gitlabRoutes(mux *http.ServeMux, g *gitlab, a *auth) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, g.publicJSON(publicOrigin(r)))
+		writeJSON(w, http.StatusOK, g.publicJSON(panelURL(r)))
 	})
 
 	// Devolve a URL de autorização; o navegador vai para lá.
@@ -613,7 +635,7 @@ func gitlabRoutes(mux *http.ServeMux, g *gitlab, a *auth) {
 		}
 		verifier := base64.RawURLEncoding.EncodeToString(randomBytes(32))
 		sum := sha256.Sum256([]byte(verifier))
-		redirect := publicOrigin(r) + "/gitlab/callback"
+		redirect := panelURL(r) + "/gitlab/callback"
 		state := f.newState(r, verifier, redirect)
 		g.mu.Lock()
 		id, base := g.cfg.ClientID, g.cfg.URL
@@ -627,24 +649,24 @@ func gitlabRoutes(mux *http.ServeMux, g *gitlab, a *auth) {
 
 	mux.HandleFunc("GET /gitlab/callback", func(w http.ResponseWriter, r *http.Request) {
 		if !a.cookieLoggedIn(r) {
-			http.Redirect(w, r, "/login", http.StatusFound)
+			http.Redirect(w, r, panelPath("/login"), http.StatusFound)
 			return
 		}
 		q := r.URL.Query()
 		st, ok := f.takeState(r, q.Get("state"))
 		switch {
 		case !ok:
-			http.Redirect(w, r, "/settings?gitlab=state", http.StatusFound)
+			http.Redirect(w, r, panelPath("/settings?gitlab=state"), http.StatusFound)
 			return
 		case q.Get("code") == "": // negado no GitLab (error=access_denied)
-			http.Redirect(w, r, "/settings?gitlab=error", http.StatusFound)
+			http.Redirect(w, r, panelPath("/settings?gitlab=error"), http.StatusFound)
 			return
 		}
 		if err := g.exchange(r.Context(), q.Get("code"), st.verifier, st.redirect); err != nil {
-			http.Redirect(w, r, "/settings?gitlab=error", http.StatusFound)
+			http.Redirect(w, r, panelPath("/settings?gitlab=error"), http.StatusFound)
 			return
 		}
-		http.Redirect(w, r, "/settings?gitlab=connected", http.StatusFound)
+		http.Redirect(w, r, panelPath("/settings?gitlab=connected"), http.StatusFound)
 	})
 
 	mux.HandleFunc("DELETE /api/gitlab/connection", func(w http.ResponseWriter, r *http.Request) {
@@ -652,7 +674,7 @@ func gitlabRoutes(mux *http.ServeMux, g *gitlab, a *auth) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, g.publicJSON(publicOrigin(r)))
+		writeJSON(w, http.StatusOK, g.publicJSON(panelURL(r)))
 	})
 
 	mux.HandleFunc("GET /api/gitlab/repos", func(w http.ResponseWriter, r *http.Request) {

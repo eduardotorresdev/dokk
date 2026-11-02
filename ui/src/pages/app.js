@@ -1,6 +1,7 @@
 import { t, store, watch } from "shablon"
 import { cached, domains, navigate, fakeApp, mutate, swr, heatmap, liveBadge, skeleton, statusBadge, subscribeApps, timeAgo, truncateMiddle, api, closeModal, confirmDialog, actionRunningLabel, toast } from "../shared.js"
 import { errText, fmtDate, fmtDateTime, fmtTime, i18n, register, tr, trn } from "../i18n.js"
+import { withBase } from "../base.js"
 import en from "../locales/en/app.js"
 import es from "../locales/es/app.js"
 import ptBR from "../locales/pt-BR/app.js"
@@ -157,7 +158,7 @@ function duration(b) {
 }
 
 function appHref(name) {
-    return `/apps/${encodeURIComponent(name)}`
+    return withBase(`/apps/${encodeURIComponent(name)}`)
 }
 
 // ---------- board ----------
@@ -982,7 +983,7 @@ export function appDetail(route) {
 
     const page = t.main({ className: "page page-app" },
         t.header({ className: "app-head" },
-            t.a({ className: "back", href: "/", title: () => tr("app.back"), "html-aria-label": () => tr("app.back") },
+            t.a({ className: "back", href: withBase("/"), title: () => tr("app.back"), "html-aria-label": () => tr("app.back") },
                 t.span({ className: "icon icon-back" })),
             t.h1({ className: "app-title", textContent: name }),
             t.span({ className: "app-head-badges" }, () => [data.app ? statusBadge(data.app.checks.status) : skeleton(statusBadge("healthy"))]),

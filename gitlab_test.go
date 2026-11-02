@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"dokk/dokku"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -421,5 +422,24 @@ func TestNormalizeGitLabURL(t *testing.T) {
 		if _, ok := normalizeGitLabURL(in); ok {
 			t.Errorf("%q aceito", in)
 		}
+	}
+}
+
+func TestGitLabHostTracksConfig(t *testing.T) {
+	g, err := newGitLab(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Host() != "gitlab.com" {
+		t.Fatalf("host padrão %q", g.Host())
+	}
+	if err := g.setApp("https://gitlab.fiema.org.br", "id", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	if g.Host() != "gitlab.fiema.org.br" {
+		t.Fatalf("host %q", g.Host())
+	}
+	if g.http.Transport != dokku.TLSTransport {
+		t.Fatal("cliente do GitLab devia usar o transporte com o opt-in de TLS")
 	}
 }

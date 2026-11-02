@@ -129,14 +129,14 @@ var oauthErrorPage = template.Must(template.New("e").Parse(`<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} - dokk</title>
-<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="{{.Base}}/assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/src/style.css">
+<link rel="stylesheet" href="{{.Base}}/src/style.css">
 </head>
 <body class="oauth-status-body">
 <main class="oauth-status">
-<a class="oauth-status-brand" href="/"><img src="/assets/favicon.svg" alt="" width="36" height="36"><span>dokk</span></a>
+<a class="oauth-status-brand" href="{{.Base}}/"><img src="{{.Base}}/assets/favicon.svg" alt="" width="36" height="36"><span>dokk</span></a>
 <section class="oauth-status-card">
 <div class="oauth-status-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 7.5v5.5M12 16.5h.01"/></svg></div>
 <h1>{{.Title}}</h1>
@@ -151,7 +151,7 @@ func (o *oauthServer) errorPage(w http.ResponseWriter, r *http.Request, key stri
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusBadRequest)
-	oauthErrorPage.Execute(w, map[string]string{"Lang": requestLang(r), "Title": msg(r, "err.oauthTitle"), "Msg": msg(r, key), "Hint": msg(r, "err.oauthHint")})
+	oauthErrorPage.Execute(w, map[string]string{"Lang": requestLang(r), "Title": msg(r, "err.oauthTitle"), "Msg": msg(r, key), "Hint": msg(r, "err.oauthHint"), "Base": basePath})
 }
 
 func (o *oauthServer) issueCode(p authzParams) string {
@@ -184,7 +184,7 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 	o := &oauthServer{auth: a, codes: map[string]authCode{}, now: time.Now}
 
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
-		origin := publicOrigin(r)
+		origin := panelURL(r)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"issuer":                                origin,
 			"authorization_endpoint":                origin + "/oauth/authorize",

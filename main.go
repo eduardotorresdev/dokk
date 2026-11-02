@@ -41,12 +41,20 @@ func main() {
 	interval := flag.Duration("interval", 5*time.Second, "intervalo entre checks")
 	dokkuTag := flag.String("dokku-tag", "", "versão do Dokku instalada pelo onboarding (vazio = a mais recente)")
 	dokkuMode := flag.String("dokku-mode", os.Getenv("DOKK_DOKKU_MODE"), "onde o Dokku roda: auto, host (binário dokku) ou docker (container dokku)")
+	base := flag.String("base-path", os.Getenv("DOKK_BASE_PATH"), "sub-caminho em que o painel é servido atrás de um proxy (ex.: /panel; vazio = raiz)")
+	gitlabInsecure := flag.Bool("gitlab-insecure-tls", envBool("DOKK_GITLAB_INSECURE_TLS"), "não verifica o certificado TLS do GitLab configurado (e subdomínios, ex.: registry); só para GitLab self-managed com certificado inválido")
 	showVersion := flag.Bool("version", false, "mostra a versão e sai")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("dokk", version)
 		return
 	}
+
+	bp, err := normalizeBasePath(*base)
+	if err != nil {
+		log.Fatalf("-base-path: %v", err)
+	}
+	basePath = bp
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -586,6 +594,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("gitlab: %v", err)
 	}
+	if *gitlabInsecure {
+		dokku.SetInsecureTLSHost(gl.Host)
+		log.Printf("AVISO: -gitlab-insecure-tls ligado: o certificado TLS de %s (e subdomínios) NÃO é verificado", gl.Host())
+	}
 	githubRoutes(mux, gh)
 	manifestRoutes(mux, gh, a, "")
 	gitlabRoutes(mux, gl, a)
@@ -597,7 +609,7 @@ func main() {
 	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/session", a.session)
 
-	srv := &http.Server{Addr: *addr, Handler: sameOrigin(a.middleware(mux))}
+	srv := &http.Server{Addr: *addr, Handler: withBasePath(basePath, sameOrigin(a.middleware(mux)))}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -605,7 +617,7 @@ func main() {
 		srv.Shutdown(shutdown)
 	}()
 
-	log.Printf("dokk ouvindo em http://%s", *addr)
+	log.Printf("dokk ouvindo em http://%s%s/", *addr, basePath)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
@@ -626,6 +638,8 @@ func uiHandler(ui fs.FS) http.Handler {
 	if err != nil {
 		log.Fatalf("ui: %v", err)
 	}
+	// Com -base-path, as referências absolutas do HTML ganham o prefixo.
+	index = withBaseHTML(index, basePath)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Os arquivos embutidos não têm data de modificação; sem no-cache o
 		// navegador pode misturar módulos JS antigos e novos depois de um deploy.
@@ -635,6 +649,12 @@ func uiHandler(ui fs.FS) http.Handler {
 			if st, err := fs.Stat(ui, p); err == nil && !st.IsDir() {
 				if strings.HasSuffix(p, ".webmanifest") {
 					w.Header().Set("Content-Type", "application/manifest+json")
+					if basePath != "" {
+						if b, err := fs.ReadFile(ui, p); err == nil {
+							w.Write(withBaseManifest(b, basePath))
+							return
+						}
+					}
 				}
 				static.ServeHTTP(w, r)
 				return
@@ -676,4 +696,13 @@ func sameOrigin(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// envBool: "1", "true", "yes", "on" (sem diferenciar maiúsculas) ligam.
+func envBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }

@@ -235,23 +235,23 @@ func manifestRoutes(mux *http.ServeMux, g *github, a *auth, webBase string) *man
 			}
 			action = m.webBase + "/organizations/" + org + "/settings/apps/new"
 		}
-		manifest, _ := json.Marshal(manifestFor(publicOrigin(r)))
+		manifest, _ := json.Marshal(manifestFor(panelURL(r)))
 		writeJSON(w, http.StatusOK, map[string]string{"action": action + "?state=" + m.newState(r), "manifest": string(manifest)})
 	})
 
 	mux.HandleFunc("GET /github/callback", func(w http.ResponseWriter, r *http.Request) {
 		if !a.cookieLoggedIn(r) {
-			http.Redirect(w, r, "/login", http.StatusFound)
+			http.Redirect(w, r, panelPath("/login"), http.StatusFound)
 			return
 		}
 		q := r.URL.Query()
 		if !m.takeState(r, q.Get("state")) || q.Get("code") == "" {
-			http.Redirect(w, r, "/settings?github=state", http.StatusFound)
+			http.Redirect(w, r, panelPath("/settings?github=state"), http.StatusFound)
 			return
 		}
 		slug, err := m.convert(r.Context(), q.Get("code"))
 		if err != nil {
-			http.Redirect(w, r, "/settings?github=error", http.StatusFound)
+			http.Redirect(w, r, panelPath("/settings?github=error"), http.StatusFound)
 			return
 		}
 		http.Redirect(w, r, m.webBase+"/apps/"+slug+"/installations/new", http.StatusFound)
@@ -259,10 +259,10 @@ func manifestRoutes(mux *http.ServeMux, g *github, a *auth, webBase string) *man
 
 	mux.HandleFunc("GET /github/installed", func(w http.ResponseWriter, r *http.Request) {
 		if !a.cookieLoggedIn(r) {
-			http.Redirect(w, r, "/login", http.StatusFound)
+			http.Redirect(w, r, panelPath("/login"), http.StatusFound)
 			return
 		}
-		http.Redirect(w, r, "/settings?github=installed", http.StatusFound)
+		http.Redirect(w, r, panelPath("/settings?github=installed"), http.StatusFound)
 	})
 
 	mux.HandleFunc("GET /api/github/repos", func(w http.ResponseWriter, r *http.Request) {

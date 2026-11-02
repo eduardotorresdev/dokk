@@ -1,6 +1,7 @@
 import { t, store, watch } from "shablon"
 import { api, domains, navigate, langSelect, logo, setPageTitle, truncateMiddle } from "../shared.js"
 import { ensureServerLang, errText, register, tr } from "../i18n.js"
+import { withBase } from "../base.js"
 import { PROVIDERS } from "./registries.js"
 import en from "../locales/en/onboarding.js"
 import es from "../locales/es/onboarding.js"
@@ -949,7 +950,7 @@ export function onboarding() {
         deployLog.hidden = !data.deployLog
         if (data.deployLog) deployLog.set(data.deployLog)
         const links = () => t.div({ className: "wizard-actions" },
-            t.a({ className: "btn", href: "/", textContent: () => tr("onboarding.deploy.goApps") }),
+            t.a({ className: "btn", href: withBase("/"), textContent: () => tr("onboarding.deploy.goApps") }),
             t.a({ className: "btn btn-primary", href, textContent: () => tr("onboarding.deploy.openApp") }),
         )
         // Andamento e erro são o mesmo elemento, criado uma vez só: o poll

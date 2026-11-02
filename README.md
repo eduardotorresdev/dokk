@@ -133,6 +133,8 @@ dokk is a static binary and runs on **any Linux, amd64 or arm64**. It also insta
 | `-interval` | `5s` | Interval between status checks. |
 | `-dokku-tag` | *(empty = latest)* | Dokku version the onboarding installs. |
 | `-dokku-mode` | `auto` | How Dokku runs: `host` (bootstrap.sh), `docker` (official `dokku/dokku` container) or `auto` (bootstrap on supported Ubuntu/Debian, container elsewhere). Also `DOKK_DOKKU_MODE`. |
+| `-base-path` | *(empty = root)* | Serve the panel under a URL sub-path, e.g. `/panel` (see [Behind a reverse proxy on a sub-path](#behind-a-reverse-proxy-on-a-sub-path)). Also `DOKK_BASE_PATH`. |
+| `-gitlab-insecure-tls` | `false` | Skip TLS certificate verification for the configured GitLab host and its subdomains (e.g. its registry), for a self-managed GitLab with an expired or self-signed certificate. Logs a warning at startup. Also `DOKK_GITLAB_INSECURE_TLS=1`. |
 | `-version` | | Print the version and exit. |
 
 ### Environment
@@ -140,6 +142,25 @@ dokk is a static binary and runs on **any Linux, amd64 or arm64**. It also insta
 | Variable | Description |
 | --- | --- |
 | `DOKK_USER`, `DOKK_PASSWORD` | Create the superuser from the environment instead of the first-run page. |
+
+### Behind a reverse proxy on a sub-path
+
+To serve the panel at `https://example.com/panel` next to another site, start dokk with `-base-path /panel` (or `DOKK_BASE_PATH=/panel`) and have the proxy forward `/panel/` **without stripping the prefix**:
+
+```nginx
+location /panel/ {
+    proxy_pass http://127.0.0.1:7070;   # no trailing path: /panel/... reaches dokk as is
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Connection "";
+    proxy_buffering off;                # live events and logs (SSE)
+    proxy_read_timeout 1h;
+}
+```
+
+dokk then answers only under `/panel/` (`/panel` redirects to `/panel/`, anything else is 404), the session cookie is scoped to `/panel/`, and every URL it builds includes the prefix: OAuth metadata for `dokk login https://example.com/panel`, the GitHub App manifest and the GitLab Redirect URI (`https://example.com/panel/gitlab/callback`). Without the flag nothing changes.
 
 ### systemd
 
@@ -244,7 +265,7 @@ Everything that lists or shows something takes `--json` for scripts. On an inter
 `dokk release` creates the tag and the release on the server side, in the repository linked to the app (Settings tab of the app: provider, repository picked from a list, tag format such as `v{version}` or `back@{version}`). The panel's **Settings** page has one card per provider:
 
 - **GitHub**: "Connect to GitHub" creates a private GitHub App for this panel through the App Manifest flow (one click; the App needs `contents: write`), then you install it on the repositories you want.
-- **GitLab** (gitlab.com or self-managed): GitLab has no manifest flow, so there is one manual step. Set the GitLab URL, open the applications page the card links to (your user's, or a group's) and create an application with the values the card shows ready to copy: name `dokk-<host>`, Redirect URI `<panel origin>/gitlab/callback`, **Confidential** checked, scope `api`. Paste the Application ID and Secret, then "Connect to GitLab" runs OAuth (authorization code + PKCE). The access and refresh tokens are kept in `<data>/gitlab.json` (0600) and refreshed automatically (gitlab.com tokens last 2 h); "Disconnect" revokes them. The project list shows projects where the connected user is at least Developer.
+- **GitLab** (gitlab.com or self-managed): GitLab has no manifest flow, so there is one manual step. Set the GitLab URL, open the applications page the card links to (your user's, or a group's) and create an application with the values the card shows ready to copy: name `dokk-<host>`, Redirect URI `<panel origin>/gitlab/callback`, **Confidential** checked, scope `api`. If your self-managed GitLab has an expired or self-signed certificate, start the panel with `-gitlab-insecure-tls` (or `DOKK_GITLAB_INSECURE_TLS=1`): only that GitLab host and its subdomains skip verification; the CLI never talks to GitLab directly, so it needs nothing. Paste the Application ID and Secret, then "Connect to GitLab" runs OAuth (authorization code + PKCE). The access and refresh tokens are kept in `<data>/gitlab.json` (0600) and refreshed automatically (gitlab.com tokens last 2 h); "Disconnect" revokes them. The project list shows projects where the connected user is at least Developer.
 
 Links live in `<data>/github-apps.json` with a `provider` field (links without it are GitHub). The API is `/api/repos` (repositories of every connected provider) and `/api/apps/{name}/repo[/releases]`; the older `/api/apps/{name}/github[/releases]` routes remain as aliases, and the client falls back to them on older servers.
 

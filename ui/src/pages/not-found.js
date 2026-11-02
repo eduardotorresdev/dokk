@@ -1,6 +1,7 @@
 import { t } from "shablon"
 import { brand, langSelect } from "../shared.js"
 import { register, tr } from "../i18n.js"
+import { withBase } from "../base.js"
 import { scene } from "./login.js"
 import en from "../locales/en/errors.js"
 import es from "../locales/es/errors.js"
@@ -23,7 +24,7 @@ export function errorPage(code = 404) {
             t.h1({ textContent: () => tr(`errors.${key}.title`) }),
             t.p({ className: "muted", textContent: () => tr(`errors.${key}.text`) }),
             t.div({ className: "error-actions" },
-                t.a({ className: "btn btn-primary", href: "/", textContent: () => tr("errors.home") }),
+                t.a({ className: "btn btn-primary", href: withBase("/"), textContent: () => tr("errors.home") }),
                 code >= 500 ? t.button({ type: "button", className: "btn", onclick: () => location.reload(), textContent: () => tr("errors.retry") }) : null,
             ),
         ),

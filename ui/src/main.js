@@ -1,3 +1,5 @@
+// Primeiro: instala o prefixo do sub-caminho no fetch/EventSource.
+import { appPath, withBase } from "./base.js"
 import { router, t, watch } from "shablon"
 import { home } from "./pages/home.js"
 import { appDetail } from "./pages/app.js"
@@ -16,7 +18,7 @@ const app = document.getElementById("app")
 // (e do shim abaixo, que guarda a URL inicial) começar, sem criar entrada
 // nova no histórico.
 if (location.hash.startsWith("#/")) {
-    history.replaceState(history.state, "", location.hash.slice(1) || "/")
+    history.replaceState(history.state, "", withBase(location.hash.slice(1) || "/"))
 }
 
 // URLs limpas ("/apps/foo") via Navigation API, que o router do shablon
@@ -29,7 +31,7 @@ if (!window.navigation) window.navigation = navigationShim()
 // Transição entre rotas: fade + scale. Entrar numa app "aproxima" (cresce
 // de um pouco menor); voltar pra home "afasta" (encolhe de um pouco maior).
 const depth = (path) => (path.startsWith("/apps/") ? 1 : 0)
-let lastDepth = depth(location.pathname)
+let lastDepth = depth(appPath())
 
 // Header do painel (marca + conta): o mesmo elemento em todas as telas
 // logadas (home, apps, registries e onboarding). Fica no topo e rola com a página — não é
@@ -64,7 +66,7 @@ const TITLES = [
 let titleWatch = null
 const routeTitle = () => {
     for (const [re, label] of TITLES) {
-        const m = location.pathname.match(re)
+        const m = appPath().match(re)
         if (m) return label(m)
     }
     return ""
@@ -82,7 +84,7 @@ const mount = (page, { chrome = false } = {}) => (route) => {
     i18n.pageTitle = ""
     applyTitle()
     const el = page(route)
-    const next = depth(location.pathname)
+    const next = depth(appPath())
     const dir = Math.sign(next - lastDepth)
     lastDepth = next
     app.replaceChildren(el)
@@ -108,7 +110,7 @@ window.fetch = async (input, init = {}) => {
         init = { ...init, headers }
     }
     const res = await realFetch(input, init)
-    const here = location.pathname
+    const here = appPath()
     if (res.status === 401 && url.startsWith("/api/") && !/^\/api\/(login|setup|session|prefs)/.test(url) && here !== "/login" && here !== "/setup") {
         sessionStorage.setItem("dokk:next", here + location.search)
         navigate("/login", { replace: true })
@@ -124,7 +126,7 @@ const guard = (page) => async (route) => {
     // Idioma salvo no servidor manda; uma escolha local pendente sobe agora.
     syncServerLang(body.lang)
     // Redirects trocam a entrada atual: o "voltar" não cai de novo no guard.
-    const here = location.pathname
+    const here = appPath()
     const target = body.setup ? "/setup" : !res.ok ? "/login" : null
     if (target && here !== target) {
         if (!body.setup && here !== "/setup") sessionStorage.setItem("dokk:next", here + location.search)
@@ -139,7 +141,8 @@ const guard = (page) => async (route) => {
     return mount(page, { chrome })(route)
 }
 
-router({
+// Com sub-caminho as rotas ganham o prefixo (o router casa location.pathname).
+const routes = {
     "/": guard(home),
     "/apps/{name}": guard(appDetail),
     "/onboarding": guard(onboarding),
@@ -153,7 +156,8 @@ router({
     // Endereço desconhecido: mostra o 404 sem trocar a URL (o servidor
     // devolve o index.html para qualquer caminho fora de /api e dos arquivos).
     "/{path...}": mount(notFound),
-}, { pretty: true, fallbackPath: "/404" })
+}
+router(Object.fromEntries(Object.entries(routes).map(([p, h]) => [withBase(p), h])), { pretty: true, fallbackPath: withBase("/404") })
 
 // Shim da Navigation API para navegadores sem ela: só o que o router do
 // shablon e navigate() usam. Intercepta cliques em links da própria origem

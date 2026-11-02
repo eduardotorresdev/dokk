@@ -1,6 +1,7 @@
 import { t, store, watch } from "shablon"
 import { statusLabel, rollingNumber, cached, domains, mutate, navigate, prefetch, swr, fakeApp, heatmap, liveBadge, skeleton, statusBadge, subscribeApps, timeAgo, version, actionRunningLabel } from "../shared.js"
 import { fmtNumber, i18n, register, tr } from "../i18n.js"
+import { appPath, withBase } from "../base.js"
 import en from "../locales/en/home.js"
 import es from "../locales/es/home.js"
 import ptBR from "../locales/pt-BR/home.js"
@@ -199,7 +200,7 @@ function appCard(app) {
 
     return t.article({ rid: app, "html-data-app": app.name, className: `card card-${status}${removing ? " card-destroying" : ""}`, "html-aria-busy": removing ? "true" : "false", inert: removing, onclick: open, onpointerenter: preload, onfocusin: preload },
         t.header({ className: "card-head" },
-            t.h2({ className: "card-title" }, removing ? t.span({ textContent: app.name }) : t.a({ href: `/apps/${encodeURIComponent(app.name)}`, textContent: app.name })),
+            t.h2({ className: "card-title" }, removing ? t.span({ textContent: app.name }) : t.a({ href: withBase(`/apps/${encodeURIComponent(app.name)}`), textContent: app.name })),
             app.locked ? t.span({ className: "tag", textContent: () => tr("home.card.locked") }) : null,
             removing
                 ? t.span({ className: "badge badge-destroying", title: () => tr("home.card.removing.title") }, t.span({ className: "spinner" }), t.span({ textContent: () => actionRunningLabel("destroy") }))
@@ -374,7 +375,7 @@ export function home() {
     // se o onboarding ainda é necessário e manda para lá.
     const checkOnboarding = () => fetch("/api/onboarding")
         .then((r) => r.ok ? r.json() : null)
-        .then((body) => { if (body?.needed && location.pathname === "/") navigate("/onboarding", { replace: true }) })
+        .then((body) => { if (body?.needed && appPath() === "/") navigate("/onboarding", { replace: true }) })
         .catch(() => {})
     swr("/api/apps")
         .then((body) => { setApps(data, body); if (!body.length) checkOnboarding() })
@@ -440,7 +441,7 @@ export function home() {
             ),
             hostStats(),
             // "Nova app" começa do zero: descarta um deploy salvo do onboarding.
-            t.a({ className: "btn btn-primary", href: "/onboarding", onclick: () => { try { sessionStorage.removeItem("dokk:onboarding") } catch {} } },
+            t.a({ className: "btn btn-primary", href: withBase("/onboarding"), onclick: () => { try { sessionStorage.removeItem("dokk:onboarding") } catch {} } },
                 t.span({ className: "icon icon-plus" }),
                 t.span({ textContent: () => tr("home.newApp") }),
             ),
@@ -467,11 +468,11 @@ export function home() {
                     t.h2({ textContent: () => tr("home.empty.title") }),
                     t.p({ className: "muted", textContent: () => tr("home.empty.text") }),
                     t.div({ className: "empty-actions" },
-                        t.a({ className: "btn btn-primary", href: "/onboarding" },
+                        t.a({ className: "btn btn-primary", href: withBase("/onboarding") },
                             t.span({ className: "icon icon-plus" }),
                             t.span({ textContent: () => tr("home.empty.create") }),
                         ),
-                        t.a({ className: "btn", href: "/registries", textContent: () => tr("home.empty.registries") }),
+                        t.a({ className: "btn", href: withBase("/registries"), textContent: () => tr("home.empty.registries") }),
                     ),
                 )
             }

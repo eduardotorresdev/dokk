@@ -1,6 +1,7 @@
 import { t, store } from "shablon"
 import { api, closeModal, confirmDialog, skeleton, toast } from "../shared.js"
 import { fmtDate, register, tr } from "../i18n.js"
+import { withBase } from "../base.js"
 import en from "../locales/en/settings.js"
 import es from "../locales/es/settings.js"
 import ptBR from "../locales/pt-BR/settings.js"
@@ -534,7 +535,7 @@ export function appRepoCard(name) {
             if (!ready(p)) {
                 return t.p({ rid: `nc-${p}`, className: "muted" },
                     t.span({ textContent: () => tr(p === "gitlab" ? "settings.appRepo.gitlab.notConnected" : "settings.appRepo.github.notConfigured") + " " }),
-                    t.a({ href: "/settings", textContent: () => tr("settings.appRepo.configure") }))
+                    t.a({ href: withBase("/settings"), textContent: () => tr("settings.appRepo.configure") }))
             }
             if (ui.installed) {
                 return t.span({ rid: `ok-${p}`, className: "registry-status" }, t.span({ className: "dot dot-running" }),

@@ -1,5 +1,6 @@
 import { t, store } from "shablon"
 import { LANGS, fmtRelative, i18n, setLang, tr } from "./i18n.js"
+import { appPath, withBase } from "./base.js"
 
 const STATUSES = ["healthy", "degraded", "unhealthy", "starting", "restarting", "removing", "suspended", "unknown"]
 
@@ -8,6 +9,7 @@ const STATUSES = ["healthy", "degraded", "unhealthy", "starting", "restarting", 
 // o shim de main.js), cai para uma navegação comum. `replace` troca a entrada
 // atual do histórico em vez de empilhar uma nova (redirects).
 export function navigate(path, { replace = false } = {}) {
+    path = withBase(path)
     if (window.navigation) {
         navigation.navigate(path, { history: replace ? "replace" : "auto" })
     } else if (replace) {
@@ -446,7 +448,7 @@ export function logo(size = 44, { animated = false, loop = false } = {}) {
 export function brand(host = "", { animated = false, loop = false, extra = null } = {}) {
     return t.div({ className: "brand" },
         // "/" leva à home; deslogado, o guard do router manda para o login.
-        t.a({ className: "brand-link", href: "/", "html-aria-label": () => tr("common.brand.home.aria") },
+        t.a({ className: "brand-link", href: withBase("/"), "html-aria-label": () => tr("common.brand.home.aria") },
             logo(44, { animated, loop }),
             t.span({ className: "brand-name", textContent: "dokk" })),
         host ? t.span({ className: "brand-host", textContent: host }) : null,
@@ -477,7 +479,7 @@ export function userMenu() {
     const panel = t.div({ className: "pop user-pop" },
         t.div({ className: "user-head" }, name, email),
         t.div({ className: "user-item user-lang" }, langSelect()),
-        t.a({ className: "user-item user-item-link", href: "/onboarding", onclick: closePanel },
+        t.a({ className: "user-item user-item-link", href: withBase("/onboarding"), onclick: closePanel },
             t.span({ className: "icon icon-settings" }),
             t.span({ textContent: () => tr("common.user.wizard") }),
         ),
@@ -503,8 +505,8 @@ export function headerNav() {
         { href: "/registries", label: () => tr("common.nav.registries"), match: (p) => p.startsWith("/registries") },
         { href: "/settings", label: () => tr("common.nav.settings"), match: (p) => p.startsWith("/settings") },
     ]
-    const links = items.map((i) => t.a({ href: i.href, textContent: i.label }))
-    const sync = () => items.forEach((i, n) => links[n].classList.toggle("active", i.match(location.pathname)))
+    const links = items.map((i) => t.a({ href: withBase(i.href), textContent: i.label }))
+    const sync = () => items.forEach((i, n) => links[n].classList.toggle("active", i.match(appPath())))
     // Troca de rota (real ou pelo shim de main.js) dispara currententrychange.
     window.navigation?.addEventListener("currententrychange", sync)
     sync()

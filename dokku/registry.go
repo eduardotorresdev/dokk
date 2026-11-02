@@ -90,7 +90,7 @@ func pickReleases(tags []string) []string {
 	return out
 }
 
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+var httpClient = &http.Client{Timeout: 15 * time.Second, Transport: TLSTransport}
 
 // Releases lista as tags mais recentes do repositório da imagem.
 func (c *Client) Releases(ctx context.Context, ref ImageRef) ([]Release, error) {
