@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,7 +91,7 @@ func pickReleases(tags []string) []string {
 	return out
 }
 
-var httpClient = &http.Client{Timeout: 15 * time.Second, Transport: TLSTransport}
+var httpClient = &http.Client{Timeout: 15 * time.Second}
 
 // Releases lista as tags mais recentes do repositório da imagem.
 func (c *Client) Releases(ctx context.Context, ref ImageRef) ([]Release, error) {
@@ -147,7 +148,7 @@ func (c *Client) registryReleases(ctx context.Context, ref ImageRef) ([]Release,
 		var body struct {
 			Tags []string `json:"tags"`
 		}
-		u := fmt.Sprintf("%s://%s/v2/%s/tags/list?n=%d", registryScheme, ref.Registry, ref.Repo, tagPageSize)
+		u := fmt.Sprintf("%s://%s/v2/%s/tags/list?n=%d", schemeDe(ref.Registry), ref.Registry, ref.Repo, tagPageSize)
 		if last != "" {
 			u += "&last=" + url.QueryEscape(last)
 		}
@@ -175,6 +176,19 @@ func (c *Client) registryReleases(ctx context.Context, ref ImageRef) ([]Release,
 // registryScheme é https; os testes trocam por http (httptest).
 var registryScheme = "https"
 
+// schemeDe: registry no próprio host (localhost:5000) fala http, como o docker
+// aceita sem configurar insecure-registries; o resto usa registryScheme.
+func schemeDe(registry string) string {
+	host := registry
+	if h, _, err := net.SplitHostPort(registry); err == nil {
+		host = h
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return "http"
+	}
+	return registryScheme
+}
+
 // registryAuthHeader descobre como autenticar no registry pelo protocolo da
 // API v2: GET /v2/ sem credencial → 401 com WWW-Authenticate. Bearer (ghcr,
 // GitLab, Docker Hub, Harbor...): pede o token no realm com service e scope
@@ -182,7 +196,7 @@ var registryScheme = "https"
 // direto. 200: registry aberto. Devolve o valor do cabeçalho Authorization
 // ("" = sem auth).
 func (c *Client) registryAuthHeader(ctx context.Context, ref ImageRef) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryScheme+"://"+ref.Registry+"/v2/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, schemeDe(ref.Registry)+"://"+ref.Registry+"/v2/", nil)
 	if err != nil {
 		return "", err
 	}
@@ -376,7 +390,7 @@ func (c *Client) TagForDigest(ctx context.Context, ref ImageRef, tags []Release,
 		if i == max {
 			break
 		}
-		u := fmt.Sprintf("%s://%s/v2/%s/manifests/%s", registryScheme, ref.Registry, ref.Repo, url.PathEscape(t.Tag))
+		u := fmt.Sprintf("%s://%s/v2/%s/manifests/%s", schemeDe(ref.Registry), ref.Registry, ref.Repo, url.PathEscape(t.Tag))
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
 		if err != nil {
 			return "", err
