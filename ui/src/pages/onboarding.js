@@ -60,10 +60,9 @@ function methodIcon(paths) {
 }
 
 // Fases do deploy mostradas no passo Deploy, na ordem; o ícone segue o
-// mesmo traço SVG de methodIcon.
+// mesmo traço SVG de methodIcon. Vêm do estado da ação e da app (o servidor
+// não informa etapas dentro do deploy): ação rodando → checks → no ar.
 const DEPLOY_PHASES = [
-    { key: "pull", get label() { return tr("onboarding.deploy.phase.pull") }, icon: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>' },
-    { key: "build", get label() { return tr("onboarding.deploy.phase.build") }, icon: '<path d="M12 3 3 7.5 12 12l9-4.5Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>' },
     { key: "start", get label() { return tr("onboarding.deploy.phase.start") }, icon: '<path d="M4 6h16v12H4Z"/><path d="m10 9.5 4 2.5-4 2.5Z"/>' },
     { key: "checks", get label() { return tr("onboarding.deploy.phase.checks") }, icon: '<path d="M3 12h4l2-5 4 10 2-5h6"/>' },
     { key: "live", get label() { return tr("onboarding.deploy.phase.live") }, icon: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/>' },
@@ -71,41 +70,16 @@ const DEPLOY_PHASES = [
 const PHASE_CHECK = '<path d="m5 12.5 4.5 4.5L19 7.5"/>'
 const PHASE_FAIL = '<path d="M6 6l12 12M18 6 6 18"/>'
 
-// Fase atual (índice em DEPLOY_PHASES) a partir das marcas no log do deploy;
-// a última marca encontrada vence.
-function phaseFromLog(text) {
-    const s = text.toLowerCase()
-    const marks = [
-        [4, ["application deployed"]],
-        [3, ["running checks", "checks", "healthcheck"]],
-        [2, ["releasing", "deploying", "starting container"]],
-        [1, ["generating build context", "building", "preparing"]],
-        [0, ["pulling image", "pulling"]],
-    ]
-    let best = 0
-    let at = -1
-    for (const [idx, words] of marks) {
-        for (const w of words) {
-            const i = s.lastIndexOf(w)
-            if (i > at || (i === at && i >= 0 && idx > best)) {
-                at = i
-                best = idx
-            }
-        }
-    }
-    return best
-}
-
 const APP_NAME = /^[a-z0-9][a-z0-9-]*$/
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 const enc = encodeURIComponent
 
-// Servidor pronto para receber apps: Docker, Swarm, rede "dokk" e Caddy.
-const ready = (s) => { const e = s?.engine; return !!(e?.docker && e.swarm && e.network && e.proxy) }
+// Servidor pronto para receber apps: Docker, Swarm e Caddy.
+const ready = (s) => { const e = s?.engine; return !!(e?.docker && e.swarm && e.proxy) }
 
 // Passos das tarefas (Job.step) que o servidor manda como código.
-const JOB_STEPS = ["docker", "swarm", "network", "proxy", "domain", "acme-email"]
+const JOB_STEPS = ["docker", "swarm", "proxy", "domain", "acme-email"]
 const jobStep = (code) => !code ? tr("onboarding.job.preparing") : JOB_STEPS.includes(code) ? tr(`onboarding.job.step.${code}`) : code
 
 // Erros guardados para mostrar depois: texto do servidor (string, já
@@ -259,7 +233,7 @@ export function onboarding() {
         loadError: "",
         status: null,
         fresh: false, // o servidor foi preparado agora (mostra o passo Configuração)
-        seen: null, // servidor já pronto (Docker, Swarm, rede e Caddy): null até o status chegar
+        seen: null, // servidor já pronto (Docker, Swarm e Caddy): null até o status chegar
         skipEngine: false, // servidor já pronto: some o passo Servidor
         methodChosen: false, // o passo Imagem Docker só entra no stepper depois do método
         step: "engine",
@@ -271,7 +245,7 @@ export function onboarding() {
         image: saved?.image || "",
         created: false, // a app já existe: o retry usa /deploy
         deploy: { phase: "waiting", error: "", detail: null },
-        deployLog: "", // texto do log do build (deriva a fase atual)
+        deployLog: "", // texto do log do build (mostrado quando o deploy falha)
         error: "",
         busy: false,
         tick: 0,
@@ -414,7 +388,7 @@ export function onboarding() {
         )
     }
 
-    // ---------- passo: Servidor (Docker, Swarm, rede e Caddy) ----------
+    // ---------- passo: Servidor (Docker, Swarm e Caddy) ----------
 
     function engineStep() {
         const s = data.status
@@ -444,7 +418,7 @@ export function onboarding() {
         }
         const host = s.host || {}
         // O que já existe aparece marcado; o install cuida do resto.
-        const parts = [["docker", e.docker], ["swarm", e.swarm], ["network", e.network], ["proxy", e.proxy]]
+        const parts = [["docker", e.docker], ["swarm", e.swarm], ["proxy", e.proxy]]
         const checklist = t.ul({ className: "engine-checks" }, ...parts.map(([k, ok]) => t.li({ className: ok ? "ok" : "" },
             t.span({ className: `icon ${ok ? "icon-check" : "icon-install"}` }), t.span({ textContent: () => tr(`onboarding.engine.part.${k}`) }))))
         if (!e.docker && !host["can-install"]) {
@@ -654,10 +628,8 @@ export function onboarding() {
     function appStep() {
         const s = data.status
         const domain = s["global-domains"]?.[0] || ""
-        // HTTPS automático precisa de um domínio que aponte para o servidor.
-        const canSSL = !!domain
         const envRows = store({ list: [{ key: "", value: "" }] })
-        const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", ssl: true, nameError: null })
+        const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", nameError: null })
 
         const submit = async (e) => {
             e.preventDefault()
@@ -683,7 +655,7 @@ export function onboarding() {
                     startDeploy(name, image, "")
                     return
                 }
-                const res = await call("POST", "/api/apps", { name, image, port: Number(ui.port) || 0, env, ssl: canSSL && ui.ssl })
+                const res = await call("POST", "/api/apps", { name, image, port: Number(ui.port) || 0, env })
                 if (res.ok) {
                     data.created = true
                     startDeploy(name, image, "")
@@ -738,10 +710,6 @@ export function onboarding() {
                 t.span({ textContent: () => tr("onboarding.app.env.label") }),
                 envEditor(envRows),
             ),
-            canSSL && !data.created ? t.label({ className: "check" },
-                t.input({ type: "checkbox", checked: true, onchange: (e) => ui.ssl = e.target.checked }),
-                t.span({ textContent: () => tr("onboarding.app.ssl.label") }),
-            ) : null,
             t.p({ className: "form-error", role: "alert", hidden: () => !data.error, textContent: () => errText(data.error) }),
             t.div({ className: "wizard-actions" },
                 t.button({ type: "submit", className: "btn btn-primary", disabled: () => data.busy },
@@ -755,8 +723,7 @@ export function onboarding() {
     // ---------- passo: Deploy ----------
 
     let stopDeployPoll = null
-    let stopLogPoll = null
-    let loadLog = null // busca o log do build atual (a última leitura no erro)
+    let loadLog = null // busca o log do deploy que falhou (gravado quando ele termina)
     let deployStarted = 0
     let deployFrom = 0 // início mostrado no cronômetro (o "started-at" da ação, quando vem)
     let deployGen = 0 // muda a cada deploy: respostas de um deploy anterior são ignoradas
@@ -780,8 +747,6 @@ export function onboarding() {
         go("deploy")
         stopDeployPoll?.()
         stopDeployPoll = null
-        stopLogPoll?.()
-        stopLogPoll = null
         loadLog = null
         if (error) return
         deployStarted = deployFrom = Date.now()
@@ -793,11 +758,8 @@ export function onboarding() {
     function finish(phase) {
         stopDeployPoll?.()
         stopDeployPoll = null
-        stopLogPoll?.()
-        stopLogPoll = null
         data.deploy = { ...data.deploy, phase }
         if (phase === "error") {
-            // Uma última leitura traz as linhas finais (com o erro) para o log.
             loadLog?.()
             return
         }
@@ -840,9 +802,11 @@ export function onboarding() {
             if (action?.["started-at"]) deployFrom = new Date(action["started-at"]).getTime() || deployFrom
             data.deploy = { ...data.deploy, detail: app, action, phase: running ? "running" : data.deploy.phase }
             if (!data.image) return finish("created")
-            if (running) {
-                if (detail?.builds?.[0]?.status === "running" && !stopLogPoll) {
-                    const id = detail.builds[0].id
+            if (running) return
+            if (action?.error) {
+                // O registro do deploy (com o log) só existe depois que ele termina.
+                const id = detail?.builds?.[0]?.id
+                if (id) {
                     loadLog = () => fetch(`/api/apps/${enc(data.app)}/builds/${id}/log`)
                         .then((r) => r.ok ? r.text() : "")
                         .then((text) => {
@@ -850,12 +814,7 @@ export function onboarding() {
                             showLog(text.split("\n").slice(-200).join("\n"))
                         })
                         .catch(() => {})
-                    stopLogPoll = every(loadLog, 3000)
-                    loadLog()
                 }
-                return
-            }
-            if (action?.error) {
                 data.deploy = { ...data.deploy, error: action.error }
                 return finish("error")
             }
@@ -888,15 +847,15 @@ export function onboarding() {
         }
     }
 
-    // Índice da fase atual: log do build + estado da app/checks.
+    // Índice da fase atual: 0 enquanto a ação roda, 1 (checks) quando ela
+    // terminou sem erro, fim quando a app respondeu.
     function currentPhase() {
         const d = data.deploy
-        let idx = phaseFromLog(data.deployLog)
-        if (!d.action?.running && d.detail?.deployed) idx = Math.max(idx, 3)
+        let idx = 0
+        if (!d.action?.running && !d.action?.error && d.detail?.deployed) idx = 1
+        if (d.phase === "error" && d.error?.key === "onboarding.deploy.error.unhealthy") idx = 1
         if (d.phase === "ok") idx = DEPLOY_PHASES.length
         reachedPhase = Math.max(reachedPhase, idx)
-        // App no ar mas sem responder: quem falhou foram os checks.
-        if (d.phase === "error" && d.error?.key === "onboarding.deploy.error.unhealthy") return Math.min(reachedPhase, 3)
         return reachedPhase
     }
 

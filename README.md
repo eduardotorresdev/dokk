@@ -26,13 +26,13 @@
 
 dokk is one Go binary with the UI embedded. Run it on a server and you get:
 
-- **Guided onboarding.** Installs what is missing: Docker, a single-node Swarm, the `dokk` overlay network and Caddy as the reverse proxy. Then sets the global domain and the Let's Encrypt email and walks you to your first deploy.
+- **Guided onboarding.** Installs what is missing: Docker, a single-node Swarm and Caddy as the reverse proxy. Then sets the global domain and the Let's Encrypt email and walks you to your first deploy.
 - **Live dashboard.** All apps with status per environment, processes and resource share, streamed over SSE. Host CPU, memory and disk.
-- **App detail.** Streaming logs, build logs, deploy history with rollback, published tags, env vars, networks, volumes. Start, stop, restart, rename, remove with progress.
+- **App detail.** Streaming logs, build logs, deploy history with rollback to any past version, published tags, env vars, domains and port, networks, volumes. Start, stop, restart, rename, remove with progress.
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
 - **Environments.** `prod` by default, plus `qa`, `staging`… each with its own vars, domains, version, history, certificate and network.
 - **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the server CLI only.
-- **Login.** A superuser created on first run (or via `DOKK_USER` / `DOKK_PASSWORD`).
+- **Login.** A superuser created on first run.
 - **Three languages.** English, Español, Português (BR).
 
 Each app is a Swarm service on one node; there is no multi-node scheduling. Deploy methods other than Docker image (git push, Dockerfile, buildpacks) are coming soon.
@@ -89,30 +89,38 @@ dokk is a static binary and runs on any Linux. Docker is installed with the offi
 ## What happens after you install
 
 1. **Open the panel.** It listens on `127.0.0.1:7070` by default: `ssh -L 7070:127.0.0.1:7070 root@SERVER`, then <http://localhost:7070>. If you installed with `DOKK_ADDR=0.0.0.0:7070`, open `http://SERVER:7070` directly (see [Security](#security)).
-2. **First run: create superuser.** Name, email, password. This account manages the panel and can only be created once (or set `DOKK_USER` / `DOKK_PASSWORD`).
-3. **Setup 1/6, Server.** Checks Docker, Swarm, the `dokk` network and Caddy. What is missing is installed with one click, with the log streamed.
+2. **First run: create superuser.** Name, email, password. This account manages the panel and can only be created once.
+3. **Setup 1/6, Server.** Checks Docker, Swarm and Caddy. What is missing is installed with one click, with the log streamed.
 4. **Setup 2/6, Configuration.** Global domain (apps live at `app.your-domain`; `ip.sslip.io` works with no DNS) and an email for Let's Encrypt.
 5. **Setup 3/6, Deploy method.** Docker image today.
 6. **Setup 4/6, Docker image.** Image and tag (e.g. `ghcr.io/user/app:1.0.0`). For private images pick the provider and sign in; credentials stay on the server and never return to the browser.
-7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field), HTTPS on/off.
-8. **Setup 6/6, Deploy.** Pull, start, health checks, live, with the log. Then a button to open the app.
+7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field). HTTPS is automatic whenever the app has a domain.
+8. **Setup 6/6, Deploy.** The image is pulled and started, then health checks, then live. If it fails, the deploy log is shown. Then a button to open the app.
 
 ## Environments
 
 Every app has environments; `prod` is the default and the one shown when no environment is given. Each environment has its own env vars, domains, installed version, history/rollback, certificate and private network. Names match `^[a-z0-9]{1,16}$`: lowercase letters and digits, up to 16 characters, **no hyphen** (`qa`, `staging2`).
 
-In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. Every per-app CLI command takes `--env <env>` (default `prod`), e.g. `dokk install web 1.4.0 --env qa`.
+In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. On the CLI:
+
+```sh
+dokk env list web
+dokk env create web qa
+dokk env remove web qa [--yes]   # asks for confirmation
+```
+
+Per-app CLI commands take `--env <env>` after the command (default `prod`), e.g. `dokk install web 1.4.0 --env qa`. There is no global form (`dokk --env qa …`).
 
 ## Networks
 
-Each app environment runs **isolated** on its own network. To let apps reach each other by name, create a shared network and connect them:
+Each app environment runs **isolated** on its own network. To let apps reach each other, create a shared network and connect them. Inside a shared network an app answers at `<app>-<env>` (e.g. `web-qa`, `pg-prod`):
 
 ```sh
-dokk network ls
+dokk network list
 dokk network create shared
 dokk network connect shared web --env qa
 dokk network disconnect shared web --env qa
-dokk network rm shared          # refused while any app is connected
+dokk network remove shared      # refused while any app is connected
 ```
 
 The same is in the app's Settings tab (Networks card).
@@ -122,14 +130,27 @@ The same is in the app's Settings tab (Networks card).
 There is no "service" type. A database is an app with a volume and no domain, on a network shared with the app that uses it:
 
 ```sh
-# app "pg" from the image postgres:17, no domain, volume at /var/lib/postgresql/data,
-# env var POSTGRES_PASSWORD set (from the panel or `dokk config`)
+# app "pg" created in the panel from the image postgres:17, with the variable
+# POSTGRES_PASSWORD set in its Variables tab (apps and their variables are
+# created in the panel or through the API; there is no CLI command for them)
+dokk domains set pg                                    # no domain
+dokk mounts set pg /var/lib/dokk/storage/pg/data:/var/lib/postgresql/data
 dokk network create pgnet
 dokk network connect pgnet pg
-dokk network connect pgnet web     # web reaches it at pg:5432
+dokk network connect pgnet web     # web reaches it at pg-prod:5432
 ```
 
 Apps with a volume update **stop-first**: the old container stops before the new one starts, so two instances never write the same data. Expect a few seconds of downtime on each deploy of such an app; apps without volumes update start-first with no downtime.
+
+## Domains, port and volumes
+
+Each environment has its own domains, container port and volumes. Domains and port are in the app's Settings tab; on the CLI (all take `--env <env>`):
+
+```sh
+dokk domains set web app.example.com www.example.com   # replaces the list; no domain removes them all
+dokk port set web 3000                                 # container port that receives the traffic
+dokk mounts set web /srv/data:/data /srv/conf:/conf:ro # host:container[:ro]; replaces the list and recreates the container
+```
 
 ## HTTPS and certificates
 
@@ -138,10 +159,12 @@ Caddy issues and renews Let's Encrypt certificates for each domain automatically
 A custom certificate is set **only on the server**, from the CLI; the panel, the API and the MCP never receive a private key:
 
 ```sh
-dokk certs set web --cert cert.pem --key key.pem [--env qa]
-dokk certs show web
-dokk certs remove web           # back to Let's Encrypt
+dokk certs set web --cert cert.pem --key key.pem [--env qa] [--data /var/lib/dokk]
+dokk certs show web [--env qa]
+dokk certs remove web [--env qa]   # back to Let's Encrypt
 ```
+
+These three commands read the files and talk to the local Docker, so they only work on the server itself, never through `dokk login`.
 
 ## Configuration
 
@@ -155,12 +178,6 @@ dokk certs remove web           # back to Let's Encrypt
 | `-base-path` | *(empty = root)* | Serve the panel under a URL sub-path, e.g. `/panel` (see [Behind a reverse proxy on a sub-path](#behind-a-reverse-proxy-on-a-sub-path)). Also `DOKK_BASE_PATH`. |
 | `-gitlab-insecure-tls` | `false` | Skip TLS certificate verification for the configured GitLab host and its subdomains (e.g. its registry), for a self-managed GitLab with an expired or self-signed certificate. Logs a warning at startup. Also `DOKK_GITLAB_INSECURE_TLS=1`. |
 | `-version` | | Print the version and exit. |
-
-### Environment
-
-| Variable | Description |
-| --- | --- |
-| `DOKK_USER`, `DOKK_PASSWORD` | Create the superuser from the environment instead of the first-run page. |
 
 ### Behind a reverse proxy on a sub-path
 
@@ -240,7 +257,7 @@ sudo ./bin/dokk -addr 127.0.0.1:7070
 Development:
 
 ```sh
-make run            # go run . with DOKK_USER=admin DOKK_PASSWORD=admin
+make run            # go run .
 make dev            # UI dev server (cd ui && npm run dev)
 make check          # go vet, go test, UI syntax + i18n checks
 make build-linux    # static linux/amd64 binary in bin/
@@ -262,21 +279,26 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | --- | --- | --- |
 | `dokk login [url]` / `logout` / `whoami` | `login {url}` | Browser login and the saved credential |
 | `dokk apps` | `list_apps` | Apps with status, image and URL |
-| `dokk status <app>` | `app_status` | Image, version, commit, URL, processes, checks |
-| `dokk logs <app> [-n N]` | `app_logs {app, lines?}` | Last lines of the app log |
+| `dokk status <app> [--env e]` | `app_status {app, env?}` | Image, version, commit, URL, processes, checks |
+| `dokk logs <app> [--env e] [-n N]` | `app_logs {app, env?, lines?}` | Last lines of the app log |
 | `dokk start\|stop\|restart <app> [--env e]` | `start_app` / `stop_app` / `restart_app` | Runs the action and waits for it (start/restart: until healthy) |
-| `dokk exec <app> [--run] [--process web] -- <cmd…>` | `exec {app, command, mode?, process?}` | Runs a command **inside the app's container** (never on the host); the CLI exits with the remote exit code |
-| `dokk releases <app>` | `list_releases` | Releases of the linked repository (GitHub or GitLab), the installed one marked (also when the app runs an image by digest) |
-| `dokk install <app> <tag> [--no-hooks]` | `install_release {app, tag, dir?, skip_hooks?}` | Installs a tag of the app's image, with the `dokk.yml` hooks, and waits until healthy |
-| `dokk rollback <app> [version] [--no-hooks]` | `rollback_release {app, version?, dir?, skip_hooks?}` | Installs the given version or, without one, the highest stable registry version below the current one |
-| `dokk release --app <app> …` | `create_release {app, bump\|version, dir, …}` | Next version → commit pushed? → `docker buildx build --platform linux/amd64 --push` → tag + release on GitHub or GitLab → optional install |
-| `dokk build-log <app> <id>` | `build_log` | Log of a build |
-| `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)) |
-| `dokk network ls\|create\|rm\|connect\|disconnect` | | Shared networks (see [Networks](#networks)) |
-| `dokk certs set\|remove\|show <app>` | | Custom certificate, **on the server only** (see [HTTPS](#https-and-certificates)) |
+| `dokk exec <app> [--env e] [--run] [--process web] -- <cmd…>` | `exec {app, command, env?, mode?, process?}` | Runs a command **inside the app's container** (never on the host); the CLI exits with the remote exit code |
+| `dokk releases <app> [--env e]` | `list_releases` | Releases of the linked repository (GitHub or GitLab), the installed one marked (also when the app runs an image by digest) |
+| `dokk versions <app> [--env e]` | `list_versions` | Deploy history of the environment, with the id that `rollback --version` takes |
+| `dokk install <app> <tag> [--env e] [--no-hooks]` | `install_release {app, tag, env?, dir?, skip_hooks?}` | Installs a tag of the app's image, with the `dokk.yml` hooks, and waits until healthy |
+| `dokk rollback <app> [tag] [--version <history-id>] [--env e] [--no-hooks]` | `rollback_release {app, version?, version_id?, env?, dir?, skip_hooks?}` | Installs the given registry tag, or the deploy `<history-id>` from `dokk versions`, or, with neither, the highest stable registry version below the current one |
+| `dokk release --app <app> [--env e] …` | `create_release {app, bump\|version, dir, …}` | Next version → commit pushed? → `docker buildx build --platform linux/amd64 --push` → tag + release on GitHub or GitLab → optional install |
+| `dokk build-log <app> <id> [--env e]` | `build_log` | Log of a build |
+| `dokk env list <app>` / `env create <app> <env>` / `env remove <app> <env> [--yes]` | `list_envs` / `create_env` / `remove_env` | Environments of an app (see [Environments](#environments)) |
+| `dokk network list` / `network create\|remove <net>` / `network connect\|disconnect <net> <app> [--env e]` | `list_networks` / `create_network` / `remove_network` / `connect_network` / `disconnect_network` | Shared networks (see [Networks](#networks)) |
+| `dokk domains set <app> [domain…] [--env e]` | `set_domains` | Replaces the environment's domains (HTTPS automatic) |
+| `dokk port set <app> <port> [--env e]` | `set_port` | Container port that receives the traffic |
+| `dokk mounts set <app> [host:container[:ro]…] [--env e]` | | Replaces the environment's volumes (recreates the container) |
+| `dokk certs set <app> --cert <file> --key <file>` / `certs remove <app>` / `certs show <app>`, each with `[--env e] [--data <dir>]` | | Custom certificate, **on the server only** (see [HTTPS](#https-and-certificates)); no MCP tool |
+| `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)); not the app's variables |
 | `dokk help` | `tools/list` | List of commands |
 
-Per-app commands take `--env <env>` (default `prod`). Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
+Creating an app and editing its environment variables is done in the panel (or the HTTP API); the CLI has no command for either. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
 
 `dokk release` flags: `--app`, `--bump patch|minor|major`, `--version`, `--dir`, `--notes`, `--install`, `--prerelease`, `--image` (override the image repository), `--platform`, `--builder`, `--no-hooks`, `--json`. It needs `git` and a builder (docker buildx or podman, see [Builder](#builder)) logged in to the app's registry, an app that deploys from an image and is linked to a GitHub or GitLab repository (see [Git providers](#git-providers-github-and-gitlab)). A non-zero exit code means failure.
 

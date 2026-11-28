@@ -6,7 +6,7 @@ dev:
 	cd ui && npm run dev
 
 run:
-	DOKK_USER=$${DOKK_USER:-admin} DOKK_PASSWORD=$${DOKK_PASSWORD:-admin} go run .
+	go run .
 
 test:
 	go test ./...

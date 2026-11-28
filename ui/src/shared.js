@@ -47,7 +47,7 @@ export function truncateMiddle(text, max) {
 }
 
 // Rótulo de cada ação em segundo plano enquanto roda.
-const ACTIONS = ["start", "stop", "restart", "config", "destroy", "rename", "install", "deploy"]
+const ACTIONS = ["start", "stop", "restart", "config", "destroy", "rename", "install", "deploy", "mounts"]
 
 export function actionRunningLabel(name) {
     return ACTIONS.includes(name) ? tr(`common.action.running.${name}`) : tr("common.action.running.default")
@@ -334,7 +334,8 @@ export function swr(url, { maxAge = 0 } = {}) {
     const promise = fetch(url)
         .then(async (res) => {
             const body = await res.json()
-            if (!res.ok) throw new Error(body.error || res.statusText)
+            // O corpo vai junto: o 404 de ambiente desconhecido lista os que existem.
+            if (!res.ok) throw Object.assign(new Error(body.error || res.statusText), { body })
             mutate(url, body)
             return body
         })

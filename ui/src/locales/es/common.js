@@ -27,6 +27,7 @@ export default {
     "common.action.running.rename": "Renombrando…",
     "common.action.running.install": "Instalando versión…",
     "common.action.running.deploy": "Haciendo deploy…",
+    "common.action.running.mounts": "Actualizando volúmenes…",
     "common.action.running.default": "Ejecutando…",
 
     "common.lang.label": "Idioma",

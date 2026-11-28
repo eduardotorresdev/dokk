@@ -1,5 +1,5 @@
 import { t, store, watch } from "shablon"
-import { cached, domains, navigate, fakeApp, mutate, swr, heatmap, liveBadge, skeleton, statusBadge, subscribeApps, timeAgo, truncateMiddle, api, closeModal, confirmDialog, actionRunningLabel, toast } from "../shared.js"
+import { cached, domains, navigate, fakeApp, mutate, swr, heatmap, liveBadge, skeleton, statusBadge, statusLabel, subscribeApps, timeAgo, truncateMiddle, api, closeModal, confirmDialog, actionRunningLabel, toast } from "../shared.js"
 import { errText, fmtDate, fmtDateTime, fmtTime, i18n, register, tr, trn } from "../i18n.js"
 import { withBase } from "../base.js"
 import en from "../locales/en/app.js"
@@ -13,7 +13,11 @@ register({ en, es, "pt-BR": ptBR })
 // shortcut: estado do módulo, vale porque só há uma página de app montada por vez.
 let ENV = "prod"
 const ENV_NAME = /^[a-z0-9]{1,16}$/
-const withEnv = (u) => ENV === "prod" ? u : `${u}${u.includes("?") ? "&" : "?"}env=${ENV}`
+// URL da API desta app no ambiente aberto: caminho e query montados num lugar só.
+const appApi = (name, path = "", query = {}) => {
+    const q = new URLSearchParams({ ...(ENV === "prod" ? {} : { env: ENV }), ...query }).toString()
+    return `/api/apps/${encodeURIComponent(name)}${path}${q ? `?${q}` : ""}`
+}
 
 const MAX_LOG_LINES = 1000
 
@@ -21,7 +25,6 @@ const MAX_LOG_LINES = 1000
 const BUILD_STATUS = {
     succeeded: () => tr("app.build.succeeded"),
     failed: () => tr("app.build.failed"),
-    running: () => tr("app.build.running"),
 }
 
 const TABS = [
@@ -50,7 +53,7 @@ function sslBadge(name, data) {
     const title = () => [
         exp ? tr("app.ssl.validUntil", { date: fmtDate(exp) }) : "",
         ssl.issuer || "",
-        tr("app.ssl.hint", { cmd: `dokk certs set ${name} --cert cert.pem --key key.pem` }),
+        tr("app.ssl.hint", { cmd: `dokk certs set ${name}${ENV === "prod" ? "" : ` --env ${ENV}`} --cert cert.pem --key key.pem` }),
     ].filter(Boolean).join(" · ")
     return t.span({ className: "ssl-wrap" },
         t.span({ className: `ssl-badge ssl-${state}`, title },
@@ -68,9 +71,10 @@ function appActions(name, data) {
         }
         if (prompts[action] && !await confirmDialog(prompts[action])) return
         try {
-            data.action = await api("POST", withEnv(`/api/apps/${encodeURIComponent(name)}/${action}`))
+            data.action = await api("POST", appApi(name, `/${action}`))
         } catch (err) {
             data.action = { name: action, running: false, error: err.message }
+            toast(err.message, { kind: "error", ms: 8000 })
         }
     }
     return t.div({ className: "app-actions" }, () => {
@@ -112,8 +116,8 @@ function duration(b) {
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`
 }
 
-function appHref(name) {
-    return withBase(`/apps/${encodeURIComponent(name)}`)
+function appHref(name, env) {
+    return withBase(envHref(name, env))
 }
 
 // ---------- board ----------
@@ -145,7 +149,8 @@ function led(state) {
 function machine(c) {
     const cpu = parseFloat(c.cpu) || 0
     const mem = parseFloat(c["mem-perc"]) || 0
-    const index = c.name.split(".")[2]
+    // Nome da task: <serviço>.<slot>.<id>.
+    const index = c.name.split(".")[1]
     return block("machine", c.retiring ? "" : "machine", {
         title: `${c.process || "?"}.${index ?? "?"}`,
         meta: c.retiring ? () => tr("app.board.retiring", { status: c.status }) : c.status,
@@ -173,11 +178,13 @@ function gauge(label, percent, text) {
 }
 
 function linkBlock(link, apps, wire) {
-    const status = apps.find((a) => a.name === link.app)?.checks.status ?? "unknown"
+    // O link aponta para um ambiente da outra app: status e destino são os dele.
+    const a = apps.find((a) => a.name === link.app)
+    const status = (a?.envs?.find((e) => e.name === link.env) ?? (a?.env === link.env ? a : null))?.checks?.status ?? "unknown"
     return block("service", wire, {
-        title: link.app,
+        title: link.env && link.env !== "prod" ? `${link.app} · ${link.env}` : link.app,
         meta: () => tr("app.board.via", { vars: link.vars.join(", ") }),
-        href: appHref(link.app),
+        href: appHref(link.app, link.env),
         led: status,
     })
 }
@@ -197,10 +204,14 @@ function board(app, detail, apps) {
     const live = detail.containers.filter((c) => !c.retiring)
     const retiring = detail.containers.filter((c) => c.retiring)
     // Os domínios ficam no cabeçalho; aqui entram só as portas expostas.
+    // Portas publicadas vêm como "publicada:alvo" ou "publicada:alvo/udp";
+    // detail.port é a porta do container para onde o Caddy encaminha (ausente = 80).
     const inputs = detail.ports.map((p) => {
-        const [scheme, host, container] = p.split(":")
-        return block("port", "in", { title: `:${host} → :${container}`, meta: scheme })
+        const [published, rest = ""] = p.split(":")
+        const [target, proto = "tcp"] = rest.split("/")
+        return block("port", "in", { title: `:${published} → :${target}`, meta: proto })
     })
+    if (app.domains?.length) inputs.unshift(block("port", "in", { title: `:443 → :${detail.port || 80}`, meta: () => tr("app.board.proxy") }))
 
     const outputs = [
         ...detail.services.map((l) => linkBlock(l, apps, "out")),
@@ -227,6 +238,12 @@ function board(app, detail, apps) {
             ? t.div({ className: "board-usedby" },
                 t.span({ className: "board-col-title", textContent: () => tr("app.board.usedBy") }),
                 ...detail["used-by"].map((l) => linkBlock(l, apps, "")),
+            )
+            : null,
+        detail.networks?.length
+            ? t.div({ className: "board-usedby" },
+                t.span({ className: "board-col-title", textContent: () => tr("app.board.networks") }),
+                ...detail.networks.map((n) => t.span({ className: "tag mono", textContent: n })),
             )
             : null,
     )
@@ -266,49 +283,53 @@ function drawWires(boardEl, svg) {
 
 // ---------- abas ----------
 
-// Descreve um registro de deploy no idioma ativo; nos deploys por imagem, diz
-// qual imagem subiu (achada pela versão registrada no mesmo intervalo).
-function describeBuild(b, versions) {
-    const start = new Date(b.started_at).getTime()
-    const end = b.finished_at ? new Date(b.finished_at).getTime() : start
-    const v = versions?.find((v) => {
-        const at = new Date(v.date).getTime()
-        return at >= start - 60_000 && at <= end + 60_000
-    })
-    switch (b.source) {
-        case "git:from-image": return v?.image ? tr("app.build.source.image", { image: truncateMiddle(v.image, 56) }) : tr("app.build.source.imageAny")
-        case "git-hook": return v ? tr("app.build.source.gitSha", { sha: v.sha.slice(0, 7) }) : tr("app.build.source.git")
-        case "ps:rebuild": return tr("app.build.source.rebuild")
-        case "ps:restart": return tr("app.build.source.restart")
-        case "ps:start": return tr("app.build.source.start")
-        case "deploy": return tr("app.build.source.deploy")
+// Descreve um registro de deploy no idioma ativo: o tipo (install, rebuild,
+// rollback) e a imagem (source). Traduzido: use num binding.
+function describeBuild(b) {
+    const image = truncateMiddle(b.source || "", 56)
+    switch (b.kind) {
+        case "install": return tr("app.build.install", { image })
+        case "rebuild": return tr("app.build.rebuild", { image })
+        case "rollback": return tr("app.build.rollback", { image })
         default: return b.source || b.kind
     }
 }
 
-function history(app, detail, openLog, versions) {
+// rollback(v): volta para a versão v do histórico (GET …/versions); o botão
+// aparece nos deploys bem sucedidos de uma imagem que não é a que está no ar.
+function history(app, detail, openLog, versions, rollback, busy) {
     if (!detail.builds.length) return t.p({ className: "muted", textContent: () => tr("app.history.empty") })
     return t.ul({ className: "rows" },
-        ...detail.builds.map((b) => t.li({},
-            t.button({ type: "button", className: "row row-button", onclick: () => openLog(b) },
-                t.span({ className: `dot dot-build-${b.exit_code === -1 ? "interrupted" : b.status}`, title: () => buildStatus(b) }),
-                t.div({ className: "row-main" },
-                    t.span({ className: "mono", title: b.source || b.kind, textContent: () => describeBuild(b, versions) }),
-                    t.span({ className: "muted", textContent: () => `${buildStatus(b)} · ${timeAgo(b.started_at)} · ${fmtDateTime(new Date(b.started_at))}` }),
+        ...detail.builds.map((b) => {
+            const v = b.status === "succeeded" ? versions?.find((v) => v.id && v.image === b.source && !v.current) : null
+            return t.li({ className: "row-with-action" },
+                t.button({ type: "button", className: "row row-button", onclick: () => openLog(b) },
+                    t.span({ className: `dot dot-build-${b.exit_code === -1 ? "interrupted" : b.status}`, title: () => buildStatus(b) }),
+                    t.div({ className: "row-main" },
+                        t.span({ className: "mono", title: b.source || b.kind, textContent: () => describeBuild(b) }),
+                        t.span({ className: "muted", textContent: () => `${buildStatus(b)} · ${timeAgo(b.started_at)} · ${fmtDateTime(new Date(b.started_at))}${b.by ? ` · ${tr("app.build.by", { by: b.by })}` : ""}` }),
+                    ),
+                    t.span({ className: "row-side mono muted", textContent: duration(b) }),
                 ),
-                t.span({ className: "row-side mono muted", textContent: duration(b) }),
-            ),
-        )),
+                v && rollback ? t.button({
+                    type: "button",
+                    className: "icon-btn icon-btn-install",
+                    title: () => tr("app.rollback.submit"),
+                    "html-aria-label": () => tr("app.rollback.submit"),
+                    disabled: busy,
+                    onclick: () => rollback(v),
+                }, t.span({ className: "icon icon-restart" })) : null,
+            )
+        }),
     )
 }
 
 // Versões: as tags publicadas no registry da imagem da app, cada uma
 // instalável. Busca ao abrir a aba.
 function versionsPanel(name, data) {
-    const base = `/api/apps/${encodeURIComponent(name)}`
-    const ui = store({ rel: cached(withEnv(`${base}/releases`)) ?? null })
+    const ui = store({ rel: cached(appApi(name, "/releases")) ?? null })
     const load = async () => {
-        swr(withEnv(`${base}/releases`)).then((r) => ui.rel = r).catch((err) => ui.rel = { image: "?", releases: [], error: err.message })
+        swr(appApi(name, "/releases")).then((r) => ui.rel = r).catch((err) => ui.rel = { image: "?", releases: [], error: err.message })
     }
     const install = async (image) => {
         if (!await confirmDialog({
@@ -317,9 +338,10 @@ function versionsPanel(name, data) {
             confirm: tr("app.versions.install.submit"),
         })) return
         try {
-            data.action = await api("POST", withEnv(`${base}/install`), { image })
+            data.action = await api("POST", appApi(name, "/install"), { image })
         } catch (err) {
             data.action = { name: "install", running: false, error: err.message }
+            toast(err.message, { kind: "error", ms: 8000 })
         }
     }
     const busy = () => !!data.action?.running
@@ -374,10 +396,9 @@ function versionsPanel(name, data) {
 // gravar para o próximo deploy.
 function secretsPanel(name, data, reload) {
     const ui = store({ values: null, shown: {}, editing: "", key: "", value: "", restart: true, busy: false, error: "" })
-    const base = `/api/apps/${encodeURIComponent(name)}/config`
 
     const fetchValues = async () => {
-        try { ui.values = await (await fetch(withEnv(base), { cache: "no-store" })).json() } catch (err) { ui.error = err.message }
+        try { ui.values = await (await fetch(appApi(name, "/config"), { cache: "no-store" })).json() } catch (err) { ui.error = err.message }
     }
     const edit = (key) => {
         ui.editing = key
@@ -398,7 +419,7 @@ function secretsPanel(name, data, reload) {
         if (ui.editing === "+" && ui.values && key in ui.values) return ui.error = { key: "app.vars.error.exists", params: { key } }
         ui.busy = true
         try {
-            await after(await api("PUT", withEnv(`${base}/${key}`), { value: ui.value, restart: ui.restart }))
+            await after(await api("PUT", appApi(name, `/config/${key}`), { value: ui.value, restart: ui.restart }))
         } catch (err) { ui.error = err.message } finally { ui.busy = false }
     }
     const remove = async (key) => {
@@ -410,7 +431,7 @@ function secretsPanel(name, data, reload) {
             danger: true,
         })) return
         try {
-            await after(await api("DELETE", withEnv(`${base}/${key}${restart ? "?restart=1" : ""}`)))
+            await after(await api("DELETE", appApi(name, `/config/${key}`, restart ? { restart: 1 } : {})))
         } catch (err) { ui.error = err.message }
     }
     const copy = (key) => navigator.clipboard?.writeText(ui.values?.[key] ?? "")
@@ -447,13 +468,13 @@ function secretsPanel(name, data, reload) {
             if (!detail) return skeleton(t.li({ className: "row" }, t.span({ className: "mono", textContent: "DATABASE_URL" })))
             const keys = detail["config-keys"]
             if (!keys.length) return t.li({ className: "muted empty-row", textContent: () => tr("app.vars.empty") })
-            const linked = new Map(detail.services.flatMap((l) => l.vars.map((v) => [v, l.app])))
+            const linked = new Map(detail.services.flatMap((l) => l.vars.map((v) => [v, l])))
             return keys.map((k) => {
                 if (ui.editing === k) return t.li({ className: "row row-editing" }, form())
                 const shown = ui.shown[k] && ui.values
                 return t.li({ className: "row secret-row" },
                     t.span({ className: "mono secret-key", textContent: k }),
-                    linked.has(k) ? t.a({ className: "tag", href: appHref(linked.get(k)), textContent: `→ ${linked.get(k)}` }) : null,
+                    linked.has(k) ? t.a({ className: "tag", href: appHref(linked.get(k).app, linked.get(k).env), textContent: `→ ${linked.get(k).app}` }) : null,
                     t.span({ className: `mono secret-value${shown ? "" : " masked"}`, textContent: shown ? ui.values[k] ?? "" : "••••••••••••" }),
                     t.div({ className: "secret-tools" },
                         t.button({ type: "button", className: "icon-btn", title: () => shown ? tr("app.vars.hide.title") : tr("app.vars.show.title"), onclick: () => ui.shown = { ...ui.shown, [k]: !ui.shown[k] } },
@@ -499,7 +520,7 @@ function removing(name, data) {
     const check = async () => {
         poll = null
         try {
-            const res = await fetch(`/api/apps/${encodeURIComponent(name)}`)
+            const res = await fetch(appApi(name))
             if (res.status === 404) return done()
             const a = res.ok ? (await res.json()).action : null
             if (a?.name === "destroy" && !a.running) return a.error ? fail(a.error) : done()
@@ -548,7 +569,7 @@ function removing(name, data) {
     }
 }
 
-function settingsPanel(name, data) {
+function settingsPanel(name, data, reload) {
     let detach = null
     const destroy = async () => {
         if (!await confirmDialog({
@@ -578,11 +599,11 @@ function settingsPanel(name, data) {
             // O rename roda em segundo plano: espera a app nova aparecer.
             for (let i = 0; i < 300; i++) {
                 await new Promise((r) => setTimeout(r, 2000))
-                if ((await fetch(`/api/apps/${encodeURIComponent(to)}`)).ok) {
-                    navigate(`/apps/${encodeURIComponent(to)}`, { replace: true })
+                if ((await fetch(appApi(to))).ok) {
+                    navigate(envHref(to, ENV), { replace: true })
                     return
                 }
-                const old = await fetch(`/api/apps/${encodeURIComponent(name)}`).then((r) => r.ok ? r.json() : null).catch(() => null)
+                const old = await fetch(appApi(name)).then((r) => r.ok ? r.json() : null).catch(() => null)
                 if (old?.action?.name === "rename" && !old.action.running && old.action.error) throw new Error(old.action.error)
             }
             rn.error = { key: "app.settings.rename.error.timeout" }
@@ -610,6 +631,7 @@ function settingsPanel(name, data) {
             ),
             t.p({ className: () => rn.error ? "form-error" : "muted", textContent: () => errText(rn.error) || tr("app.settings.rename.hint") }),
         ),
+        routingCard(name, data, reload),
         envCard(name, data, destroy),
         networksCard(name),
         appRepoCard(name),
@@ -629,19 +651,18 @@ function settingsPanel(name, data) {
     return el
 }
 
-// Linha de log: "<timestamp> <app>[<processo>]: <mensagem>" ou a do
-// `docker service logs -t`: "<timestamp> <app>.<slot>.<task>@<nó> | <mensagem>".
-const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+(?:[^\s\[|]+\[([^\]]+)\]:|([^\s|]+?)(?:@\S+)?\s*\|)\s?(.*)$/
+// Linha de log: "<timestamp RFC3339Nano> <mensagem>".
+const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))\s(.*)$/
 const LOG_PAGE = 100
 
 function parseLog(raw) {
     const m = LOG_LINE.exec(raw)
-    const msg = m ? m[4] : raw
+    const msg = m ? m[2] : raw
     let level = ""
     if (/\b(error|fatal|panic|exception|traceback)\b/i.test(msg) || /" 5\d\d /.test(msg)) level = "error"
     else if (/\bwarn(ing)?\b/i.test(msg) || /" 4\d\d /.test(msg)) level = "warn"
     if (raw.startsWith("[dokk]")) level = "system"
-    return { time: m ? new Date(m[1]) : null, proc: m ? m[2] || m[3] : "", msg, level }
+    return { time: m ? new Date(m[1]) : null, msg, level }
 }
 
 function logRow(line) {
@@ -651,7 +672,6 @@ function logRow(line) {
             title: line.time ? fmtDateTime(line.time) : "",
             textContent: line.time ? fmtTime(line.time) : "",
         }),
-        t.span({ className: "log-proc", textContent: line.proc }),
         t.span({ className: "log-msg", textContent: line.msg }),
     )
 }
@@ -756,7 +776,7 @@ function logsPanel(name, data) {
     )
     el.start = () => {
         if (events) return
-        events = new EventSource(withEnv(`/api/apps/${encodeURIComponent(name)}/logs`))
+        events = new EventSource(appApi(name, "/logs"))
         events.onopen = () => {
             // Ao (re)conectar o servidor reenvia as últimas linhas.
             lines = []
@@ -808,7 +828,7 @@ function buildLogDialog() {
         paint()
         dialog.showModal()
         try {
-            const res = await fetch(withEnv(`/api/apps/${encodeURIComponent(app)}/builds/${build.id}/log`))
+            const res = await fetch(appApi(app, `/builds/${build.id}/log`))
             state = res.ok ? "" : "missing"
             if (res.ok) body.textContent = await res.text()
             else paint()
@@ -825,15 +845,17 @@ function buildLogDialog() {
 // Dados de mentira com a forma do detalhe real, para o skeleton.
 function fakeDetail() {
     const now = new Date().toISOString()
-    const build = (source) => ({ id: source, source, status: "succeeded", started_at: now, finished_at: now, exit_code: 0 })
+    const build = (kind) => ({ id: kind, kind, source: "ghcr.io/acme/app:1.0.0", status: "succeeded", started_at: now, finished_at: now, exit_code: 0 })
     return {
-        containers: [{ name: "app.web.1", process: "web", state: "running", status: "Up 2 days", image: "ghcr.io/acme/app:1.0.0", cpu: "0.01%", memory: "50MiB / 4GiB", "mem-perc": "1%" }],
-        ports: ["http:80:80", "https:443:80"],
+        containers: [{ name: "app-prod.1.x", process: "web", state: "running", status: "Up 2 days", image: "ghcr.io/acme/app:1.0.0", cpu: "0.01%", memory: "50MiB / 4GiB", "mem-perc": "1%" }],
+        ports: ["8080:80"],
+        port: 80,
+        networks: [],
         storage: [{ host: "/var/lib/dokk/storage/app/data", container: "/data" }],
         ssl: { enabled: true, kind: "auto", "expires-at": now },
         "config-keys": ["DATABASE_URL", "SECRET_KEY", "PORT"],
-        builds: [build("deploy"), build("ps:rebuild"), build("ps:restart")],
-        services: [{ app: "app-db", vars: ["DB_HOST"] }],
+        builds: [build("install"), build("rebuild"), build("install")],
+        services: [{ app: "app-db", env: "prod", vars: ["DB_HOST"] }],
         "used-by": [],
     }
 }
@@ -841,7 +863,9 @@ function fakeDetail() {
 // ---------- ambientes e redes ----------
 
 const envHref = (name, env) => `/apps/${encodeURIComponent(name)}${env && env !== "prod" ? `?env=${env}` : ""}`
-const envNames = (data) => data.envs?.length ? data.envs.map((e) => e.name) : ["prod"]
+// Ambientes da app (da lista /api/apps); o aberto entra mesmo antes de a lista chegar.
+const envList = (data) => data.envs?.some((e) => e.name === ENV) ? data.envs : [...(data.envs || []), { name: ENV }]
+const envNames = (data) => envList(data).map((e) => e.name)
 
 // Seletor no cabeçalho: trocar de ambiente remonta a página com ?env=.
 function envSelect(name, data) {
@@ -849,7 +873,11 @@ function envSelect(name, data) {
         className: "input mono",
         "html-aria-label": () => tr("app.env.aria"),
         onchange: (e) => navigate(envHref(name, e.target.value)),
-    }, ...envNames(data).map((n) => t.option({ value: n, textContent: n, selected: n === ENV }))))
+    }, ...envList(data).map((e) => {
+        // Status de cada ambiente ao lado do nome.
+        const s = e.checks?.status ?? e.status
+        return t.option({ value: e.name, textContent: () => s ? `${e.name} · ${statusLabel(s)}` : e.name, selected: e.name === ENV })
+    })))
 }
 
 // Criar/remover ambiente. Remover o último é remover a app (mesma confirmação).
@@ -876,10 +904,10 @@ function envCard(name, data, destroyApp) {
             text: tr("app.env.remove.confirm.text"),
             confirm: tr("app.env.remove.submit"),
             danger: true,
-            typed: ENV,
+            typed: `${name}-${ENV}`,
         })) return
         try {
-            await api("DELETE", `/api/apps/${encodeURIComponent(name)}/envs/${ENV}`, { confirm: ENV })
+            await api("DELETE", `/api/apps/${encodeURIComponent(name)}/envs/${ENV}`, { confirm: `${name}-${ENV}` })
             navigate(envHref(name, envs.find((n) => n !== ENV)), { replace: true })
         } catch (err) {
             toast(err.message, { kind: "error", ms: 8000 })
@@ -907,9 +935,51 @@ function envCard(name, data, destroyApp) {
     )
 }
 
+// Domínios e porta do ambiente aberto. O HTTPS é do Caddy, automático para
+// todo domínio; a porta é a do container para onde ele encaminha.
+// null = campo ainda não editado: mostra o valor do servidor.
+function routingCard(name, data, reload) {
+    const ui = store({ domains: null, port: null, busy: false, error: "" })
+    const domainsText = () => ui.domains ?? (data.app?.domains || []).join("\n")
+    const portText = () => ui.port ?? (data.detail ? String(data.detail.port || 80) : "")
+    const save = async (e) => {
+        e.preventDefault()
+        ui.busy = true
+        ui.error = ""
+        try {
+            let res = null
+            if (ui.domains !== null) res = await api("PUT", appApi(name, "/domains"), { domains: ui.domains.split(/[\s,]+/).filter(Boolean) })
+            if (ui.port !== null) res = await api("PUT", appApi(name, "/port"), { port: Number(ui.port) || 0 })
+            if (res?.running) data.action = res
+            ui.domains = ui.port = null
+            await reload()
+        } catch (err) { ui.error = err.message } finally { ui.busy = false }
+    }
+    return t.section({ className: "settings-card" },
+        t.h3({ textContent: () => tr("app.routing.title") }),
+        t.form({ className: "routing-form", onsubmit: save },
+            t.label({ className: "field" },
+                t.span({ textContent: () => tr("app.routing.domains.label") }),
+                t.textarea({ className: "input mono", rows: 3, spellcheck: false, value: domainsText, oninput: (e) => { ui.domains = e.target.value.toLowerCase(); ui.error = "" } }),
+                t.small({ className: "muted", textContent: () => tr("app.routing.domains.hint") }),
+            ),
+            t.label({ className: "field" },
+                t.span({ textContent: () => tr("app.routing.port.label") }),
+                t.input({ className: "input mono", type: "number", min: 1, max: 65535, value: portText, oninput: (e) => { ui.port = e.target.value; ui.error = "" } }),
+                t.small({ className: "muted", textContent: () => tr("app.routing.port.hint") }),
+            ),
+            t.p({ className: "form-error", hidden: () => !ui.error, textContent: () => errText(ui.error) }),
+            t.button({
+                type: "submit", className: "btn",
+                disabled: () => ui.busy || !!data.action?.running || (ui.domains === null && ui.port === null),
+                textContent: () => ui.busy ? tr("common.saving") : tr("common.save"),
+            }),
+        ),
+    )
+}
+
 // Redes do usuário: cada ambiente nasce isolado; conectar a uma rede
-// compartilhada deixa as apps dela se acharem pelo nome. As privadas (de cada
-// app/ambiente) não aparecem aqui.
+// compartilhada deixa as apps dela se acharem pelo nome (<app>-<env>).
 function networksCard(name) {
     const ui = store({ nets: null, name: "", busy: "", error: "" })
     const load = () => api("GET", "/api/networks").then((n) => ui.nets = n).catch((err) => ui.error = err.message)
@@ -935,7 +1005,7 @@ function networksCard(name) {
         t.p({ className: "muted", textContent: () => tr("app.net.text", { env: ENV }) }),
         t.div({}, () => {
             if (ui.nets === null) return t.p({ className: "muted", textContent: () => tr("common.loading") })
-            const nets = ui.nets.filter((n) => !n.private)
+            const nets = ui.nets
             if (!nets.length) return t.p({ className: "muted", textContent: () => tr("app.net.none") })
             return t.ul({ className: "net-list" }, ...nets.map((n) => t.li({ className: linked(n) ? "net net-on" : "net" },
                 t.span({ className: "mono", textContent: n.name }),
@@ -967,7 +1037,8 @@ export function appDetail(route) {
 
     // SWR: o que veio do preload/visita anterior aparece na hora; a busca
     // nova só atualiza por cima (requisições simultâneas são compartilhadas).
-    const url = withEnv(`/api/apps/${encodeURIComponent(name)}`)
+    const url = appApi(name)
+    const versionsUrl = appApi(name, "/versions")
     const apply = (body) => {
         data.app = body.app
         data.apps = [body.app]
@@ -980,6 +1051,12 @@ export function appDetail(route) {
         const a = apps.find((x) => x.name === name)
         if (!a) return null
         data.envs = a.envs || []
+        // Aberta sem ?env= e a app não tem prod: vai para o ambiente que existe.
+        if (!route.query?.env && data.envs.length && !data.envs.some((x) => x.name === "prod")) {
+            const first = data.envs[0].name
+            queueMicrotask(() => navigate(envHref(name, first), { replace: true }))
+            return null
+        }
         if (ENV === "prod") return a
         const e = data.envs.find((x) => x.name === ENV)
         return e ? { ...e, name, env: e.name } : null
@@ -989,13 +1066,20 @@ export function appDetail(route) {
     const all = cached("/api/apps")
     if (all) { data.allApps = all; pick(all) }
 
-    data.versions = cached(`${url}/versions`) ?? null
+    data.versions = cached(versionsUrl) ?? null
     async function loadDetail() {
-        swr(`${url}/versions`).then((v) => data.versions = v).catch(() => {})
+        swr(versionsUrl).then((v) => data.versions = v).catch(() => {})
         try {
             apply(await swr(url))
         } catch (err) {
             data.error = err.message
+            // Ambiente desconhecido: o servidor lista os que existem. O seletor
+            // passa a oferecê-los; sem ?env= na URL, abre logo o primeiro.
+            const envs = err.body?.envs
+            if (envs?.length) {
+                if (!data.envs.length) data.envs = envs.map((n) => ({ name: n }))
+                if (!route.query?.env) navigate(envHref(name, envs[0]), { replace: true })
+            }
         }
     }
     loadDetail()
@@ -1017,7 +1101,21 @@ export function appDetail(route) {
     const dialog = buildLogDialog()
     const secrets = secretsPanel(name, data, () => loadDetail())
     const versions = versionsPanel(name, data)
-    const settings = settingsPanel(name, data)
+    const settings = settingsPanel(name, data, () => loadDetail())
+    // Volta para uma versão qualquer do histórico (não só a anterior).
+    const rollback = async (v) => {
+        if (!await confirmDialog({
+            title: tr("app.rollback.confirm.title", { image: truncateMiddle(v.image, 60) }),
+            text: tr("app.rollback.confirm.text", { name }),
+            confirm: tr("app.rollback.submit"),
+        })) return
+        try {
+            data.action = await api("POST", appApi(name, "/rollback"), { version: v.id })
+        } catch (err) {
+            data.action = { name: "install", running: false, error: err.message }
+            toast(err.message, { kind: "error", ms: 8000 })
+        }
+    }
     // Troca de aba: o indicador desliza até a aba nova e o conteúdo entra
     // deslizando do lado em que a aba está (direita se ela vem depois).
     const tabIndex = (key) => TABS.findIndex((tab) => tab.key === key)
@@ -1059,7 +1157,7 @@ export function appDetail(route) {
     )
     const panels = {
         history: t.div({ className: "tab-panel", hidden: () => data.tab !== "history" }, () =>
-            data.detail ? history(name, data.detail, (b) => dialog.openBuild(name, b), data.versions) : skeleton(history(name, fakeDetail(), () => {}))),
+            data.detail ? history(name, data.detail, (b) => dialog.openBuild(name, b), data.versions, rollback, () => !!data.action?.running) : skeleton(history(name, fakeDetail(), () => {}))),
         versions: t.div({ className: "tab-panel", hidden: () => data.tab !== "versions" }, versions),
         logs: t.div({ className: "tab-panel", hidden: () => data.tab !== "logs" }, logs),
         vars: t.div({ className: "tab-panel", hidden: () => data.tab !== "vars" }, secrets),

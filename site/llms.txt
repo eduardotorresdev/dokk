@@ -27,20 +27,24 @@ The MCP server sends a short version of this guide in its `initialize` response 
    - On the default branch: stable bump (`bump` patch|minor|major, default patch).
    - On any other branch: hash version `<next patch>-sha.<UTC commit time>.g<sha7>`, published as a prerelease. `bump` is refused there.
    - `version` always wins.
-4. `install_release {app, tag, dir}`, or `rollback_release {app, version?, dir}` (no version: highest stable below the current one). Both wait until the app is healthy.
+4. `install_release {app, tag, dir}`, or `rollback_release {app, version?, version_id?, dir}` (`version` = registry tag; `version_id` = a deploy id from `list_versions`; neither: highest stable below the current one). Both wait until the app is healthy.
 
-CLI equivalent: `dokk release --app <app> --bump minor --install`, `dokk install <app> <tag>`, `dokk rollback <app> [version]`.
+CLI equivalent: `dokk release --app <app> --bump minor --install`, `dokk install <app> <tag> [--env <env>]`, `dokk rollback <app> [tag] [--version <history-id>] [--env <env>]` (ids from `dokk versions <app>`).
 
 ## Environments and networks
 
 - An app has environments: `prod` (default) plus others such as `qa`. Each has its own vars, domains, version, history, certificate and private network. Name rule: `^[a-z0-9]{1,16}$` (no hyphen).
-- CLI: per-app commands take `--env <env>` (default `prod`), e.g. `dokk install web 1.4.0 --env qa`.
-- Each app environment is isolated. Shared networks: `dokk network ls|create|rm|connect|disconnect` (`dokk network connect shared web --env qa`; `rm` is refused while in use).
+- CLI: per-app commands take `--env <env>` after the command (default `prod`), e.g. `dokk install web 1.4.0 --env qa`. There is no global `dokk --env x <command>` form. MCP app tools take an optional `env`.
+- Environments: `dokk env list <app>`, `dokk env create <app> <env>`, `dokk env remove <app> <env> [--yes]` (MCP: `list_envs`, `create_env`, `remove_env`).
+- Each app environment is isolated. Shared networks: `dokk network list`, `dokk network create|remove <net>`, `dokk network connect|disconnect <net> <app> [--env <env>]` (`remove` is refused while in use). MCP: `list_networks`, `create_network`, `remove_network`, `connect_network`, `disconnect_network`.
+- Inside a shared network an app answers at `<app>-<env>`, e.g. `pg-prod:5432`.
+- Domains, port, volumes: `dokk domains set <app> [domain…]`, `dokk port set <app> <port>`, `dokk mounts set <app> [host:container[:ro]…]`, each with `[--env <env>]` (MCP: `set_domains`, `set_port`; no tool for mounts).
+- There is no CLI command or MCP tool to create an app or to set an app's environment variables: that is done in the panel (or its HTTP API). `dokk config` is this machine's builder config, not the app's variables.
 - A database is an ordinary app with a volume and no domain, connected to a network shared with the app that uses it. Apps with a volume update stop-first (brief downtime).
 
 ## Certificates
 
-Let's Encrypt is automatic. A custom certificate is set only on the server: `dokk certs set <app> --cert f.pem --key k.pem`, `dokk certs show <app>`, `dokk certs remove <app>`. There is no API or MCP tool for certificates; never send a private key to the panel.
+Let's Encrypt is automatic. A custom certificate is set only on the server (these commands talk to the local Docker, not to the panel API): `dokk certs set <app> --cert <file> --key <file>`, `dokk certs show <app>`, `dokk certs remove <app>`, each with `[--env <env>] [--data <dir>]`. There is no API or MCP tool for certificates; never send a private key to the panel.
 
 ## Rules for agents
 
@@ -56,15 +60,20 @@ Let's Encrypt is automatic. A custom certificate is set only on the server: `dok
 | --- | --- | --- |
 | `login` | `url` | Browser login to a panel; saves the credential |
 | `list_apps` | | Apps with status, image and URL |
-| `app_status` | `app` | Image, version, commit, URL, processes, checks, running action |
-| `list_releases` | `app` | Releases of the linked repo (GitHub or GitLab) |
+| `app_status` | `app`, `env?` | Image, version, commit, URL, processes, checks, running action |
+| `list_releases` | `app`, `env?` | Releases of the linked repo (GitHub or GitLab) |
+| `list_versions` | `app`, `env?` | Deploy history of the environment, with the ids `rollback_release` takes as `version_id` |
 | `create_release` | `app`, `dir`, `bump?`, `version?`, `notes?`, `install?`, `prerelease?`, `builder?`, `skip_hooks?` | Version → commit on remote? → build + push (linux/amd64) → tag + release → optional install |
-| `install_release` | `app`, `tag`, `dir?`, `skip_hooks?` | Install a tag of the app's image with hooks, wait until healthy |
-| `rollback_release` | `app`, `version?`, `dir?`, `skip_hooks?` | Install a previous version with hooks (`ACTION=rollback`) |
-| `build_log` | `app`, `id` | Log of a build/deploy |
-| `app_logs` | `app`, `lines?` | Last lines of the runtime log (default 200) |
-| `start_app` / `stop_app` / `restart_app` | `app` | Run the action and wait (start/restart: until healthy) |
-| `exec` | `app`, `command` (string → `sh -c`, or argv list), `mode?`, `process?` | Command inside the app's container |
+| `install_release` | `app`, `tag`, `env?`, `dir?`, `skip_hooks?` | Install a tag of the app's image with hooks, wait until healthy |
+| `rollback_release` | `app`, `version?` (registry tag), `version_id?` (history id), `env?`, `dir?`, `skip_hooks?` | Install a previous version with hooks (`ACTION=rollback`) |
+| `build_log` | `app`, `id`, `env?` | Log of a build/deploy |
+| `app_logs` | `app`, `env?`, `lines?` | Last lines of the runtime log (default 200) |
+| `start_app` / `stop_app` / `restart_app` | `app`, `env?` | Run the action and wait (start/restart: until healthy) |
+| `exec` | `app`, `command` (string → `sh -c`, or argv list), `env?`, `mode?`, `process?` | Command inside the app's container |
+| `list_envs` / `create_env` / `remove_env` | `app` (+ the environment for create/remove) | Environments of an app |
+| `list_networks` / `create_network` / `remove_network` | (the network for create/remove) | Shared networks |
+| `connect_network` / `disconnect_network` | the network, `app`, `env?` | Put an app environment on a shared network, or take it off |
+| `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |
 | `config` | `action` get\|set\|unset, `key` "builder", `value?` | This machine's builder: docker, podman, auto or a binary path |
 
 ## dokk.yml (in the repository, optional)

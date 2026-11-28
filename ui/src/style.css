@@ -624,6 +624,10 @@ button {
     text-align: left;
 }
 .row-button { border: none; cursor: pointer; font-weight: 400; }
+.row-with-action { display: flex; align-items: center; gap: 6px; }
+.row-with-action .row { flex: 1; min-width: 0; }
+.routing-form { display: grid; gap: 12px; justify-items: start; }
+.routing-form .field { width: 100%; }
 .row-button:hover { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
 .row-retiring { opacity: .6; }
 .row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
@@ -684,14 +688,13 @@ button {
 .log-top:empty { padding: 0; height: 1px; }
 .log-row {
     display: grid;
-    grid-template-columns: 64px 64px 1fr;
+    grid-template-columns: 64px 1fr;
     gap: 12px;
     padding: 1px 12px 1px 10px;
     border-left: 2px solid transparent;
 }
 .log-row:hover { background: #ffffff0a; }
 .log-time { color: #6e7681; font-variant-numeric: tabular-nums; }
-.log-proc { color: #58a6ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-msg { white-space: pre-wrap; word-break: break-word; min-width: 0; }
 .log-warn { border-left-color: #d29922; background: #d2992210; }
 .log-warn .log-msg { color: #e3b341; }
@@ -717,7 +720,7 @@ button {
 @keyframes jump-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 @media (max-width: 640px) {
     .log-row { grid-template-columns: 1fr; gap: 0; padding-block: 3px; }
-    .log-time, .log-proc { display: inline; }
+    .log-time { display: inline; }
 }
 
 .dialog {
