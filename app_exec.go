@@ -95,8 +95,11 @@ func execRoutes(stopping context.Context, mux *http.ServeMux, a *auth, lookup ap
 			writeError(w, r, http.StatusBadRequest, "err.invalidProcess")
 			return
 		}
-		// Cancelado se o cliente desconectar (contexto da requisição).
-		ctx, cancel := context.WithTimeout(r.Context(), execTimeout)
+		// Cancelado se o cliente desconectar (contexto da requisição) ou se
+		// quem pediu perder o acesso no meio do caminho.
+		watched, stop := a.watchAccess(r)
+		defer stop()
+		ctx, cancel := context.WithTimeout(watched, execTimeout)
 		defer cancel()
 		defer context.AfterFunc(stopping, func() { time.AfterFunc(execGrace, cancel) })()
 		start := time.Now()
@@ -106,6 +109,10 @@ func execRoutes(stopping context.Context, mux *http.ServeMux, a *auth, lookup ap
 			log.Printf("exec: %s em %s falhou após %v: %v", a.who(r), name, time.Since(start).Round(time.Millisecond), err)
 			if stopping.Err() != nil {
 				writeError(w, r, http.StatusServiceUnavailable, "err.shuttingDown")
+				return
+			}
+			if context.Cause(ctx) == errAccessRevoked {
+				writeError(w, r, http.StatusForbidden, "err.forbidden")
 				return
 			}
 			if ctx.Err() == context.DeadlineExceeded {

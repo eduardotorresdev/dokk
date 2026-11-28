@@ -1070,6 +1070,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		w.Header().Set("X-Accel-Buffering", "no")
 		flusher.Flush()
 
+		// O acesso é reconferido enquanto o stream durar: usuário removido ou
+		// app tirada dele cortam os logs.
+		watched, stopWatch := users.watchAccess(r)
+		defer stopWatch()
 		// Primeiro o evento history (última página persistida, política e
 		// espaço usado), depois uma mensagem por linha nova.
 		send := func(event string, v any) {
@@ -1077,7 +1081,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			fmt.Fprintf(w, "%sdata: %s\n\n", event, data)
 			flusher.Flush()
 		}
-		fctx, stopFollow := context.WithCancel(r.Context())
+		fctx, stopFollow := context.WithCancel(watched)
 		defer stopFollow()
 		defer context.AfterFunc(ctx, stopFollow)()
 		err := client.FollowLogs(fctx, app.Ref(), defaultLogTop,
@@ -1086,16 +1090,16 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		switch {
 		case ctx.Err() != nil && r.Context().Err() == nil:
 			send("event: shutdown\n", msgLang(requestLang(r), "note.shuttingDown"))
-		case err != nil && r.Context().Err() == nil:
+		case watched.Err() != nil: // cliente saiu ou perdeu o acesso: só corta
+		case err != nil:
 			send("event: failure\n", errMsg(requestLang(r), err))
 		}
 	})
 
 	// Política de retenção dos logs (idade e tamanho máximos): global em
 	// /api/logs/policy, própria do ambiente em /api/apps/{name}/logs/policy.
-	// CLI no servidor (dokk logs policy), API e MCP, sem tela na UI.
-	// admin-only: hoje toda rota já exige o superusuário (sessão ou token de
-	// API); na fase multiusuário estas seis continuam só para admin.
+	// CLI no servidor (dokk logs policy), API e MCP, sem tela na UI. Só admin
+	// (routePolicy).
 	logPolicy := func(w http.ResponseWriter, r *http.Request, ref swarm.Ref) {
 		var info swarm.LogPolicyInfo
 		var err error
