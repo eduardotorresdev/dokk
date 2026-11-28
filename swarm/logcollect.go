@@ -204,7 +204,7 @@ func (c *Client) CollectLogs(ctx context.Context, every time.Duration) {
 		log.Printf("logs: coleta desligada: %v", err)
 		return
 	}
-	unlock, err := flock(filepath.Join(c.logsDir(), "collector.lock"))
+	unlock, err := Flock(filepath.Join(c.logsDir(), "collector.lock"))
 	if err != nil {
 		log.Printf("logs: coleta desligada: %v", err)
 		return

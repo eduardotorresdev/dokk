@@ -172,9 +172,7 @@ func (a *auth) save() error {
 }
 
 // sync relê o arquivo se outro processo o regravou (`dokk user
-// reset-password` roda fora do servidor). Chamar com mu travado.
-// shortcut: sem lock entre processos, duas gravações no mesmo instante
-// perdem uma; trocar por flock se a CLI local ganhar mais comandos de escrita.
+// reset-password` e `reset-2fa` rodam fora do servidor). Chamar com mu travado.
 func (a *auth) sync() {
 	// Arquivo sumido não zera a instalação em pleno voo: vale a memória.
 	if st := stampOf(a.path); st != a.stamp && st != (fileStamp{}) {
@@ -190,7 +188,12 @@ func (a *auth) snapshot() usersFile {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sync()
-	return usersFile{slices.Clone(a.db.Users), slices.Clone(a.db.Invites)}
+	return a.db.clone()
+}
+
+func (db usersFile) clone() usersFile {
+	db.Users, db.Invites = slices.Clone(db.Users), slices.Clone(db.Invites)
+	return db
 }
 
 func admins(db usersFile) (n int) {
@@ -204,13 +207,28 @@ func admins(db usersFile) (n int) {
 
 // update aplica fn e grava; erro de fn ou do disco desfaz. É o único caminho
 // de escrita, e é aqui que o último admin é protegido: nenhuma mudança pode
-// deixar a instalação sem admin.
+// deixar a instalação sem admin. A trava de arquivo (flock; sem efeito no
+// Windows, onde o servidor não roda) cobre ler-mudar-gravar entre o painel e
+// a CLI local: com ela, o arquivo é sempre relido antes de fn.
 func (a *auth) update(fn func(db *usersFile) error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.sync()
-	old := usersFile{slices.Clone(a.db.Users), slices.Clone(a.db.Invites)}
-	err := fn(&a.db)
+	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
+		return err
+	}
+	unlock, err := swarm.Flock(a.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Arquivo sumido não zera a instalação em pleno voo: vale a memória.
+	if stampOf(a.path) != (fileStamp{}) {
+		if err := a.load(); err != nil {
+			return err
+		}
+	}
+	old := a.db.clone()
+	err = fn(&a.db)
 	if err == nil && len(old.Users) > 0 && admins(a.db) == 0 {
 		err = errLastAdmin
 	}

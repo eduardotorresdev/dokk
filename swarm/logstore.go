@@ -1030,7 +1030,7 @@ func (c *Client) editLogPolicies(fn func(*LogPolicies) error) error {
 	if err := os.MkdirAll(c.logsDir(), 0o700); err != nil {
 		return err
 	}
-	unlock, err := flock(filepath.Join(c.logsDir(), "lock"))
+	unlock, err := Flock(filepath.Join(c.logsDir(), "lock"))
 	if err != nil {
 		return err
 	}

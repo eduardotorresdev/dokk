@@ -15,8 +15,9 @@ func ownGroup(c *exec.Cmd) {
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 }
 
-// flock trava path entre processos até unlock.
-func flock(path string) (unlock func(), err error) {
+// Flock trava path entre processos até unlock (o painel e a CLI local
+// usam o mesmo arquivo de trava).
+func Flock(path string) (unlock func(), err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

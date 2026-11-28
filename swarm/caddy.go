@@ -197,7 +197,7 @@ func (c *Client) lockProxy() (unlock func(), err error) {
 	c.proxyMu.Lock()
 	release, err := func() {}, os.MkdirAll(c.caddyDir(), 0o700)
 	if err == nil {
-		release, err = flock(filepath.Join(c.caddyDir(), "lock"))
+		release, err = Flock(filepath.Join(c.caddyDir(), "lock"))
 	}
 	if err != nil {
 		c.proxyMu.Unlock()
