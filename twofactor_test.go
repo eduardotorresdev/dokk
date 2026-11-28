@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,13 +69,12 @@ func (p *panel) enroll(c *clock, who string) ([]byte, []string) {
 	return secret, done.Recovery
 }
 
-// from faz a requisição anônima vinda de um IP (o X-Real-IP só vale quando a
-// conexão é do próprio host, como atrás do nginx).
+// from faz a requisição anônima vinda de um IP (o da conexão: sem
+// -trust-proxy o X-Real-IP não vale).
 func (p *panel) from(ip, path, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("POST", path, strings.NewReader(body))
 	r.Header.Set("X-Dokk", "1")
-	r.RemoteAddr = "127.0.0.1:1"
-	r.Header.Set("X-Real-IP", ip)
+	r.RemoteAddr = net.JoinHostPort(ip, "1")
 	w := httptest.NewRecorder()
 	p.h.ServeHTTP(w, r)
 	return w
@@ -199,7 +200,7 @@ func TestC30WebAuthnRefusedByIP(t *testing.T) {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Host = c.host
 		if c.proto == "https" {
-			r.Header.Set("X-Forwarded-Proto", "https")
+			r.TLS = &tls.ConnectionState{}
 		}
 		_, rpid, ok := relyingParty(r)
 		if ok != c.want || rpid != c.rpid {

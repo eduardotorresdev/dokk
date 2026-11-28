@@ -251,7 +251,7 @@ Each user can turn on a second factor in Settings → Two-factor authentication;
 
 - **Authenticator app (TOTP).** dokk shows a QR code and the same key as text; 2FA is only on after you type a code the app shows. From then on a correct password does not sign you in: it only leads to a second step that asks for the 6-digit code. Codes are accepted for the current 30-second step and the one before or after it, and a code that was already used is refused.
 - **Recovery codes.** Turning 2FA on shows 10 codes once; keep them somewhere safe. Each one replaces the app code a single time. Only their hashes are stored. "Generate new codes" replaces all of them.
-- **Security keys (WebAuthn).** With 2FA on you can add security keys and use one instead of the code at sign-in. Browsers only allow this when the panel is opened over **HTTPS with a domain name, or on `localhost`** (an SSH tunnel to `http://localhost:7070` works); it is not available when you open the panel by IP address, and the panel says so instead of offering it. A key only works on the host where it was registered.
+- **Security keys (WebAuthn).** With 2FA on you can add security keys and use one instead of the code at sign-in. Browsers only allow this when the panel is opened over **HTTPS with a domain name, or on `localhost`** (an SSH tunnel to `http://localhost:7070` works); it is not available when you open the panel by IP address, and the panel says so instead of offering it. A key only works on the host where it was registered. Behind a reverse proxy that terminates TLS, start the panel with `-trust-proxy` so it knows the browser is on HTTPS (see [Security](#security)).
 - **Changing it.** Generating new codes, adding or removing a key and turning 2FA off ask for your current password and a code (from the app or a recovery code). Turning it off removes the app, the keys and the codes.
 - **Requiring it.** Settings → Users → "Require two-factor authentication for everyone" (the admin turning it on must already have 2FA). A user without it can still sign in with the password, but lands on the setup screen and can do nothing else until 2FA is on; their API tokens are refused until then.
 - **Limits.** Wrong codes count against the same limiter as wrong passwords, per IP and per user (8 failures every 15 minutes), and starting again from the password does not clear it.
@@ -270,11 +270,12 @@ Users live in `<data>/users.json` (mode `0600`). An installation from before mul
 | `-interval` | `5s` | Interval between status checks. |
 | `-base-path` | *(empty = root)* | Serve the panel under a URL sub-path, e.g. `/panel` (see [Behind a reverse proxy on a sub-path](#behind-a-reverse-proxy-on-a-sub-path)). Also `DOKK_BASE_PATH`. |
 | `-gitlab-insecure-tls` | `false` | Skip TLS certificate verification for the configured GitLab host and its subdomains (e.g. its registry), for a self-managed GitLab with an expired or self-signed certificate. Logs a warning at startup. Also `DOKK_GITLAB_INSECURE_TLS=1`. |
+| `-trust-proxy` | `false` | Trust `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Real-IP` from a reverse proxy (see [Security](#security)). Turn it on only when the panel is reachable **only** through that proxy. Also `DOKK_TRUST_PROXY=1`. |
 | `-version` | | Print the version and exit. |
 
 ### Behind a reverse proxy on a sub-path
 
-To serve the panel at `https://example.com/panel` next to another site, start dokk with `-base-path /panel` (or `DOKK_BASE_PATH=/panel`) and have the proxy forward `/panel/` **without stripping the prefix**:
+To serve the panel at `https://example.com/panel` next to another site, start dokk with `-base-path /panel -trust-proxy` (or `DOKK_BASE_PATH=/panel DOKK_TRUST_PROXY=1`) and have the proxy forward `/panel/` **without stripping the prefix**:
 
 ```nginx
 location /panel/ {
@@ -335,7 +336,8 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 
 - dokk runs as root and controls Docker. Treat access to the panel like SSH access to the server.
 - The default bind is `127.0.0.1:7070`. The recommended way in is an SSH tunnel (`ssh -L 7070:127.0.0.1:7070 root@SERVER`).
-- If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a dokk app) and restrict with a firewall. Session cookies are marked `Secure` when the request arrives over HTTPS (directly or via `X-Forwarded-Proto: https`).
+- If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a dokk app) and restrict with a firewall.
+- By default dokk ignores `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` and `Forwarded`: any client could forge them. The panel's public address (WebAuthn relying party ID and origin, invite links, OAuth metadata and redirects, the GitHub App manifest, the GitLab Redirect URI), the `Secure` flag of the session cookie (set only over TLS) and the IP used by the login rate limit all come from the request's own `Host`, TLS state and connection address. Behind a reverse proxy that terminates TLS, start dokk with `-trust-proxy` (`DOKK_TRUST_PROXY=1`) and have the proxy set `Host`, `X-Forwarded-Proto` and `X-Real-IP` (and `X-Forwarded-Host` if it changes the host); without it, security keys are refused (the panel looks like plain HTTP), cookies are not `Secure` and every client shares the proxy's IP for the rate limit. Turn it on only when the panel listens where nothing but the proxy can reach it (the default `127.0.0.1` bind, or a firewall).
 - The first admin can only be created once, on first run. Choose strong passwords; failed logins are limited to 8 attempts per IP every 15 minutes.
 - Turn on [two-factor authentication](#two-factor-authentication), and require it from everyone if more people have access. The TOTP secret, the recovery codes and the QR code never appear in a URL or in the logs; the QR image is served only to the user who is enrolling.
 - Give members the lowest level that works: `operate` lets them read the app's variable values and run commands inside its containers. Sessions and tokens are tied to the user's password: changing it, or removing the user, revokes them immediately.

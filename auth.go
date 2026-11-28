@@ -173,7 +173,7 @@ func (a *auth) setCookie(w http.ResponseWriter, r *http.Request, value string, m
 		Path:     panelPath("/"),
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		Secure:   requestScheme(r) == "https",
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -333,14 +333,13 @@ func (a *auth) session(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-// clientIP usa o X-Real-IP do nginx quando a conexão vem do próprio host.
+// clientIP usa o X-Real-IP do proxy só com -trust-proxy; senão o endereço
+// da conexão.
 func clientIP(r *http.Request) string {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if real := r.Header.Get("X-Real-IP"); real != "" {
-			return real
-		}
+	if real := forwarded(r, "X-Real-IP"); real != "" {
+		return real
 	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	return host
 }
 

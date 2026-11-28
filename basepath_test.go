@@ -138,6 +138,7 @@ func TestCookieAndRedirectsWithBasePath(t *testing.T) {
 
 func TestServerURLsWithBasePath(t *testing.T) {
 	setBasePath(t, "/panel")
+	setTrustProxy(t)
 	a, _ := newAuth(filepath.Join(t.TempDir(), "auth.json"))
 	mux := http.NewServeMux()
 	oauthRoutes(mux, a, http.NotFoundHandler())

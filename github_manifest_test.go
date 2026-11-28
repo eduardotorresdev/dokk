@@ -51,6 +51,7 @@ func TestGitHubManifestFlow(t *testing.T) {
 	g, _ := newGitHub(dir, fake.URL)
 	mux := http.NewServeMux()
 	manifestRoutes(mux, g, a, "https://gh.test")
+	setTrustProxy(t)
 	h := sameOrigin(a.middleware(mux))
 	cookie := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(time.Hour))}
 	other := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(2 * time.Hour))}

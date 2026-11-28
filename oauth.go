@@ -107,19 +107,40 @@ func withQuery(raw string, kv ...string) string {
 	return u.String()
 }
 
-// publicOrigin é a origem como o cliente vê (atrás do nginx, pelos
-// cabeçalhos X-Forwarded-*).
+// trustProxy (-trust-proxy / DOKK_TRUST_PROXY) declara que o painel só é
+// alcançado por um proxy reverso confiável. Só então os cabeçalhos
+// X-Forwarded-Host, X-Forwarded-Proto e X-Real-IP valem: exposto direto,
+// qualquer cliente os forjaria (RP ID do WebAuthn, links, cookie Secure,
+// limite de tentativas por IP).
+var trustProxy bool
+
+// forwarded devolve o primeiro valor de um cabeçalho X-Forwarded-* quando o
+// proxy é confiável; senão "".
+func forwarded(r *http.Request, name string) string {
+	if !trustProxy {
+		return ""
+	}
+	v, _, _ := strings.Cut(r.Header.Get(name), ",")
+	return strings.TrimSpace(v)
+}
+
+// requestScheme é "https" quando a conexão é TLS (ou o proxy confiável diz
+// que era); senão "http".
+func requestScheme(r *http.Request) string {
+	if r.TLS != nil || forwarded(r, "X-Forwarded-Proto") == "https" {
+		return "https"
+	}
+	return "http"
+}
+
+// publicOrigin é a origem como o cliente vê: o Host e o TLS da própria
+// requisição, ou os X-Forwarded-* com -trust-proxy.
 func publicOrigin(r *http.Request) string {
-	proto := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-		proto = "https"
-	}
 	host := r.Host
-	if h := r.Header.Get("X-Forwarded-Host"); h != "" {
-		host, _, _ = strings.Cut(h, ",")
-		host = strings.TrimSpace(host)
+	if h := forwarded(r, "X-Forwarded-Host"); h != "" {
+		host = h
 	}
-	return proto + "://" + host
+	return requestScheme(r) + "://" + host
 }
 
 // Página de erro do /oauth/authorize na identidade do dokk (usa os tokens e

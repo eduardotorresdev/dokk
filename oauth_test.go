@@ -43,6 +43,7 @@ func TestOAuthFlow(t *testing.T) {
 		"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "state": {"xyz"}}
 
 	// Metadados (RFC 8414) com a origem pública vinda do proxy.
+	setTrustProxy(t)
 	r := httptest.NewRequest("GET", "/.well-known/oauth-authorization-server", nil)
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.Header.Set("X-Forwarded-Host", "dokk.example.com")
