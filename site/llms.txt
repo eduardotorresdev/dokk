@@ -53,6 +53,14 @@ Let's Encrypt is automatic. A custom certificate has no screen in the panel; set
 
 The private key goes only in the request body (64 KiB at most; a key in the URL is refused), is stored as a `0600` file on the server and is never returned or logged. Prefer `cert_file`/`key_file` over pasting a key into a conversation. Removing a custom certificate makes Caddy ask Let's Encrypt for one, which needs the domain's DNS pointing to the server.
 
+## Logs
+
+- dokk stores each environment's log on the server (`<data>/logs/<app>/<env>/`, files `0600`). The lines of a version stay readable after a new deploy, a rollback, a restart or a variable change.
+- Read: `dokk logs <app> [--env e] [-n N] [--before <cursor>]`, `app_logs {app, env?, lines?, before?}`, `GET /api/apps/{name}/logs?lines=N&before=<cursor>` → `{lines: [{time, task, slot, image, text, cursor}], before, policy, size}`. `before` is the cursor of the previous (older) page, empty at the start of the log. Page back only as far as you need; a read never returns more than 10000 lines or 4 MiB.
+- Retention: maximum age and maximum size per environment, whichever comes first (default 14d and 200MB), a global default plus optional overrides. Only whole closed segments are deleted. Show or change it with `logs_policy_show|set|reset`, `dokk logs policy show|set|reset [app] [--env e] [--max-age 14d] [--max-size 200MB]` on the server, or `GET|PUT|DELETE /api/logs/policy` and `/api/apps/{name}/logs/policy` with `{"maxAge":"14d","maxSize":"200MB"}`. Minimums: `1m`, `1MB`. Do not change a policy unless the user asked: shrinking it deletes logs.
+- Rename carries the logs; removing an app or an environment deletes them.
+- After dokk restarts it resumes exactly where the stored log ends. Not recoverable: lines of tasks Docker no longer has (a removed service, or more than 5 replacements of a slot while dokk was down) and anything past 64 KiB of one line.
+
 ## Rules for agents
 
 - Do not create a release or install unless the user asked for it. Confirm the app and the version before installing in production.
@@ -77,7 +85,8 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 | `install_release` | `app`, `tag`, `env?`, `dir?`, `skip_hooks?` (+ `confirm`) | Install a tag of the app's image with hooks, wait until healthy |
 | `rollback_release` | `app`, `version?` (registry tag), `version_id?` (history id), `env?`, `dir?`, `skip_hooks?` (+ `confirm`) | Install a previous version with hooks (`ACTION=rollback`) |
 | `build_log` | `app`, `id`, `env?` | Log of a build/deploy |
-| `app_logs` | `app`, `env?`, `lines?` | Last lines of the runtime log (default 200) |
+| `app_logs` | `app`, `env?`, `lines?`, `before?` | Last lines of the stored runtime log (default 200, max 10000), each with its time and the version (image, task) that wrote it; the result names the `before` cursor of the previous page |
+| `logs_policy_show` / `logs_policy_set` / `logs_policy_reset` | `app?`, `env?` (+ `max_age` like `14d`, `max_size` like `200MB`, for set) | Log retention by age and size: the global default, or the override of one environment when `app` is given (see Logs) |
 | `start_app` / `stop_app` / `restart_app` | `app`, `env?` | Run the action and wait (start/restart: until healthy) |
 | `exec` | `app`, `command` (string → `sh -c`, or argv list), `env?`, `mode?`, `process?` | Command inside the app's container |
 | `list_envs` / `create_env` / `remove_env` | `app` (+ `env` for create/remove; remove also requires `confirm` = `<app>-<env>`) | Environments of an app; a new one has no domain. Removing keeps named volumes on the server (`docker volume rm <name>` there deletes the data) |
@@ -201,7 +210,7 @@ Nothing is copied for you. Decide with the user when writes stop on the old app:
 - Database: dump on the old server with the plugin (`dokku postgres:export <service> > pg.dump`; confirm the format in `dokku postgres:help`, for Postgres it is `pg_dump` custom format) or with the database's own tool. Copy the file into a host path that is mounted in the new database app (for example a second mount `/var/lib/dokk/storage/pg/import:/import`), then restore from inside the container: `dokk exec pg -- pg_restore -U postgres -d db --no-owner /import/pg.dump`. `dokk exec` does not forward stdin, so a dump cannot be piped into it: restore from a file. Roles, extensions and database names are not created by the restore unless the dump has them: create them first with `dokk exec pg -- psql …`.
 - Files: copy the old storage directory (the host path from `dokku storage:report`, usually under `/var/lib/dokku/data/storage/`) to the host path given to `dokk mounts set`, with `rsync -a` to keep owners and modes, while the new app is stopped (`dokk stop <app>`) or before its first deploy. On the same server you may point the mount at the existing directory instead of copying; then the old and the new app must never run at the same time.
 - Check after restoring: row counts or a known record, file counts and sizes, and that the app starts (`dokk logs <app>`).
-- Not carried at all: container filesystems outside volumes, the old app's logs, in-memory data (a Redis without persistence).
+- Not carried at all: container filesystems outside volumes, the old app's logs (dokk does not import Dokku's logs; the stored log of each app starts at its first deploy here), in-memory data (a Redis without persistence).
 
 ### 5. Certificates
 

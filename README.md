@@ -28,7 +28,7 @@ dokk is one Go binary with the UI embedded. Run it on a server and you get:
 
 - **Guided onboarding.** Installs what is missing: Docker, a single-node Swarm and Caddy as the reverse proxy. Then sets the Let's Encrypt email and an optional global domain (only a suggestion when you add a domain to an app) and walks you to your first deploy.
 - **Live dashboard.** All apps with status per environment, processes and resource share, streamed over SSE. Host CPU, memory and disk.
-- **App detail.** Streaming logs, build logs, deploy history with rollback to any past version, published tags, env vars, domains and port, networks, volumes. Start, stop, restart, rename, remove with progress.
+- **App detail.** Logs kept on disk across deploys, rollbacks and restarts (streamed live, older lines on demand, a retention policy by age and size), build logs, deploy history with rollback to any past version, published tags, env vars, domains and port, networks, volumes. Start, stop, restart, rename, remove with progress.
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
 - **Environments.** `prod` by default, plus `qa`, `staging`… each with its own vars, domains, version, history, certificate and network.
 - **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the CLI, the API or the MCP; the panel has no screen for them.
@@ -162,6 +162,25 @@ dokk port set web 3000                                 # container port that rec
 dokk mounts set web /srv/data:/data /srv/conf:/conf:ro # host:container[:ro]; replaces the list and recreates the container
 ```
 
+## Logs
+
+dokk keeps each environment's log on the server, so the lines of a version are still there after the next deploy, a rollback, a restart or a variable change (Docker alone drops them with the old container).
+
+- **Where.** `<data>/logs/<app>/<env>/`, in segment files (`0600`, directories `0700`). Each line carries its timestamp and the version that wrote it (image and Swarm task). Variables and their values are never written there by dokk; what the app itself prints is stored as printed.
+- **Reading.** The Logs tab, `dokk logs`, `app_logs` and `GET /api/apps/{name}/logs?lines=N&before=<cursor>` all read the stored log, newest page first. Each answer brings `before`, the cursor of the previous page (empty at the start of the log). The live stream (`Accept: text/event-stream`) sends one `history` event with the last stored lines and then every new line. No read loads a whole file: pages are read backwards in fixed-size blocks, at most 10000 lines and 4 MiB each.
+- **Retention.** Per environment, by maximum age and maximum size, whichever is hit first: 14 days and 200 MB unless you change it. There is a global default and an optional override per app + environment. Cleanup deletes whole closed segments, oldest first; the segment being written is never cut. The panel shows the policy and the space used; changing it is for the server administrator:
+
+  ```sh
+  dokk logs policy show                                  # the global default (on the server, as root)
+  dokk logs policy set --max-age 30d --max-size 1GB      # change the global default
+  dokk logs policy set shop-api --env qa --max-age 2d    # override for one environment
+  dokk logs policy reset shop-api --env qa               # back to the global default
+  ```
+
+  Ages take `m`, `h` or `d` (at least `1m`), sizes `KB`, `MB` or `GB` (at least `1MB`). The same is available as `GET|PUT|DELETE /api/logs/policy` and `/api/apps/{name}/logs/policy` (body `{"maxAge":"30d","maxSize":"1GB"}`) and as the MCP tools `logs_policy_show|set|reset`. A running panel picks a change up on its next cleanup pass.
+- **Rename and removal.** Renaming an app carries its logs and its own policy to the new name. Removing an app or an environment deletes its logs.
+- **Restarts of dokk.** On start dokk asks Docker for what each task wrote while it was away and continues exactly where the stored log ends: no line twice, none skipped. What it cannot recover: lines of tasks Docker itself no longer has (Swarm keeps the last 5 tasks per slot, and a removed or renamed service loses its tasks at once, so the last lines printed during shutdown can be missed), lines the Docker log driver already rotated away or does not serve (`docker service logs` needs `json-file`, `local` or `journald`), and anything past the first 64 KiB of a single line. If the server clock jumps backwards, lines stamped inside the repeated interval can be skipped.
+
 ## HTTPS and certificates
 
 Caddy issues and renews Let's Encrypt certificates for each domain automatically; there is nothing to schedule. The panel shows the certificate type (Let's Encrypt or custom) and its expiry, read-only. A domain whose public DNS does not point to the server yet (and with no custom certificate) is redirected from port 80 to HTTPS and fails the TLS handshake until a certificate exists; other apps are not affected.
@@ -245,7 +264,7 @@ Pin a version with `DOKK_VERSION=vX.Y.Z` if you need to roll back.
 
 ### Migrating from the Dokku-based dokk
 
-Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt).
+Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
 
 ## Uninstall
 
@@ -265,6 +284,7 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 - The superuser can only be created once. Choose a strong password; failed logins are limited to 8 attempts per IP every 15 minutes.
 - Registry credentials stay on the server and are never sent back to the browser.
 - Certificate private keys go in only (`dokk certs set` on the server, `PUT /api/apps/{name}/cert`, the MCP tool `set_cert`): accepted in the request body, stored as a `0600` file, never logged and never returned by any endpoint or tool.
+- Stored app logs (`<data>/logs`) are `0600` files readable by root only. Reading them takes the same login as the rest of the app; the retention policy is changed on the server, over the API or the MCP, never from a screen of the panel.
 
 ## Building from source
 
@@ -306,7 +326,8 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | `dokk apps` | `list_apps` | Apps with status, image and URL |
 | (panel or API only) | `create_app {name, image?, port?, env?, variables?}` | Creates an app, with no domain (add one with `set_domains`) |
 | `dokk status <app> [--env e]` | `app_status {app, env?}` | Image, version, commit, URL, processes, checks |
-| `dokk logs <app> [--env e] [-n N]` | `app_logs {app, env?, lines?}` | Last lines of the app log |
+| `dokk logs <app> [--env e] [-n N] [--before <cursor>]` | `app_logs {app, env?, lines?, before?}` | Last lines of the stored app log, each with its time and version; `before` pages back (see [Logs](#logs)) |
+| `dokk logs policy show\|set\|reset [app] [--env e] [--max-age 14d] [--max-size 200MB] [--data <dir>]` (on the server) | `logs_policy_show` / `logs_policy_set` / `logs_policy_reset` `{app?, env?, max_age?, max_size?}` | Log retention: the global default, or one environment's override when `app` is given |
 | `dokk start\|stop\|restart <app> [--env e]` | `start_app` / `stop_app` / `restart_app` | Runs the action and waits for it (start/restart: until healthy) |
 | `dokk exec <app> [--env e] [--run] [--process web] -- <cmd…>` | `exec {app, command, env?, mode?, process?}` | Runs a command **inside the app's container** (never on the host); the CLI exits with the remote exit code |
 | `dokk releases <app> [--env e]` | `list_releases` | Releases of the linked repository (GitHub or GitLab), the installed one marked (also when the app runs an image by digest) |
