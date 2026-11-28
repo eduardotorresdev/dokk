@@ -342,6 +342,16 @@ func (a *auth) adoptTokens() error {
 	return a.tokens.adopt(first.ID, keyPrint(first))
 }
 
+// pruneTokens roda na carga e a cada listagem: token cujo dono sumiu ou
+// trocou de chave não fica como entrada morta no tokens.json.
+func (a *auth) pruneTokens() {
+	keys := map[string]string{}
+	for _, u := range a.snapshot().Users {
+		keys[u.ID] = keyPrint(&u)
+	}
+	a.tokens.prune(func(t apiToken) bool { return keys[t.Owner] == t.Key })
+}
+
 // validAccess normaliza papel + grants vindos da API; admin não guarda grants.
 func validAccess(role string, grants map[string]string) (map[string]string, bool) {
 	switch role {

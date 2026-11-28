@@ -142,6 +142,22 @@ func (s *tokenStore) removeOwner(id string) {
 	}
 }
 
+// prune tira do arquivo os tokens mortos (dono removido ou de chave trocada
+// por fora, ex.: `dokk user reset-password`). Token sem dono fica: é o adopt
+// que cuida dele.
+func (s *tokenStore) prune(alive func(apiToken) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := slices.Clone(s.list)
+	s.list = slices.DeleteFunc(s.list, func(t apiToken) bool { return t.Owner != "" && !alive(t) })
+	if len(s.list) != len(old) {
+		if err := s.save(); err != nil {
+			s.list = old
+			log.Printf("tokens: %v", err)
+		}
+	}
+}
+
 // adopt dá dono aos tokens que não têm (os de antes dos múltiplos usuários).
 func (s *tokenStore) adopt(owner, key string) error {
 	s.mu.Lock()
@@ -219,6 +235,7 @@ func tokenRoutes(mux *http.ServeMux, a *auth, s *tokenStore) {
 	}
 
 	mux.HandleFunc("GET /api/tokens", func(w http.ResponseWriter, r *http.Request) {
+		a.pruneTokens()
 		out := []tokenJSON{}
 		for _, t := range s.all(userOf(r)) {
 			out = append(out, tokenJSON{t.ID, t.Name, t.CreatedAt, t.LastUsedAt})

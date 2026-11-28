@@ -167,6 +167,7 @@ func main() {
 	if err := a.adoptTokens(); err != nil {
 		log.Fatalf("tokens: %v", err)
 	}
+	a.pruneTokens()
 	tokenRoutes(mux, a, a.tokens)
 	gh, err := newGitHub(*dataDir, "")
 	if err != nil {
