@@ -1,9 +1,9 @@
 # dokk
 
-> dokk is a single Go binary: a web panel over Dokku on the server, and a client (CLI + MCP server) on your machine or CI runner. The client builds the app image locally, pushes it to the registry, has the panel create the git tag and the release on GitHub or GitLab, and installs that version on Dokku.
+> dokk is a single Go binary: a web panel over Docker Swarm + Caddy on a single server, and a client (CLI + MCP server) on your machine or CI runner. The client builds the app image locally, pushes it to the registry, has the panel create the git tag and the release on GitHub or GitLab, and installs that version as a Swarm service. HTTPS is automatic (Let's Encrypt via Caddy).
 
 Who does what:
-- Server (the panel): talks to Dokku, to the GitHub App / GitLab OAuth app and to the registry. Clients never hold GitHub/GitLab credentials.
+- Server (the panel): talks to Docker/Swarm and Caddy, to the GitHub App / GitLab OAuth app and to the registry. Clients never hold GitHub/GitLab credentials.
 - Client (`dokk` CLI or `dokk mcp`): runs `git`, the image build (docker buildx or podman) and the `dokk.yml` hooks on the machine it runs on, never on the server.
 
 ## Setup on the client machine
@@ -30,6 +30,17 @@ The MCP server sends a short version of this guide in its `initialize` response 
 4. `install_release {app, tag, dir}`, or `rollback_release {app, version?, dir}` (no version: highest stable below the current one). Both wait until the app is healthy.
 
 CLI equivalent: `dokk release --app <app> --bump minor --install`, `dokk install <app> <tag>`, `dokk rollback <app> [version]`.
+
+## Environments and networks
+
+- An app has environments: `prod` (default) plus others such as `qa`. Each has its own vars, domains, version, history, certificate and private network. Name rule: `^[a-z0-9]{1,16}$` (no hyphen).
+- CLI: per-app commands take `--env <env>` (default `prod`), e.g. `dokk install web 1.4.0 --env qa`.
+- Each app environment is isolated. Shared networks: `dokk network ls|create|rm|connect|disconnect` (`dokk network connect shared web --env qa`; `rm` is refused while in use).
+- A database is an ordinary app with a volume and no domain, connected to a network shared with the app that uses it. Apps with a volume update stop-first (brief downtime).
+
+## Certificates
+
+Let's Encrypt is automatic. A custom certificate is set only on the server: `dokk certs set <app> --cert f.pem --key k.pem`, `dokk certs show <app>`, `dokk certs remove <app>`. There is no API or MCP tool for certificates; never send a private key to the panel.
 
 ## Rules for agents
 

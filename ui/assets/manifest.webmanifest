@@ -1,7 +1,7 @@
 {
   "name": "dokk",
   "short_name": "dokk",
-  "description": "Dokku control panel",
+  "description": "dokk control panel for Docker Swarm apps",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

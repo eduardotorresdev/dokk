@@ -5,8 +5,8 @@
 <h1 align="center">dokk</h1>
 
 <p align="center">
-  A web panel for <a href="https://dokku.com">Dokku</a>, shipped as a single binary.<br>
-  From server to a Dokku PaaS, with one binary. Manage it from the browser.
+  A single-binary PaaS panel over Docker Swarm and Caddy, for one server.<br>
+  From a bare server to running apps with automatic HTTPS. Manage it from the browser.
 </p>
 
 <p align="center">
@@ -17,8 +17,7 @@
 
 <p align="center">
   <a href="https://eduardotorresdev.github.io/dokk/">Website</a> -
-  <a href="https://github.com/eduardotorresdev/dokk/releases">Releases</a> -
-  <a href="https://dokku.com/docs/">Dokku docs</a>
+  <a href="https://github.com/eduardotorresdev/dokk/releases">Releases</a>
 </p>
 
 ---
@@ -27,17 +26,16 @@
 
 dokk is one Go binary with the UI embedded. Run it on a server and you get:
 
-- **Guided onboarding.** Detects an existing Dokku install, or **installs Dokku for you**: on Ubuntu and Debian with the official `bootstrap.sh` (Docker, nginx, Dokku), on any other distro with Docker and the official Dokku container. Then sets the global domain, Let's Encrypt, and walks you to your first deploy.
-- **Live dashboard.** All apps with status, processes and resource share, streamed over SSE. Host CPU, memory and disk.
-- **App detail.** Streaming logs, build logs, deploy history, published tags, env vars, ports, linked services. Start, stop, restart, rename, remove with progress.
+- **Guided onboarding.** Installs what is missing: Docker, a single-node Swarm, the `dokk` overlay network and Caddy as the reverse proxy. Then sets the global domain and the Let's Encrypt email and walks you to your first deploy.
+- **Live dashboard.** All apps with status per environment, processes and resource share, streamed over SSE. Host CPU, memory and disk.
+- **App detail.** Streaming logs, build logs, deploy history with rollback, published tags, env vars, networks, volumes. Start, stop, restart, rename, remove with progress.
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
-- **Domains and HTTPS.** Per-app domain and Let's Encrypt certificate from the wizard; renewal and auto-renew from the panel.
+- **Environments.** `prod` by default, plus `qa`, `staging`… each with its own vars, domains, version, history, certificate and network.
+- **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the server CLI only.
 - **Login.** A superuser created on first run (or via `DOKK_USER` / `DOKK_PASSWORD`).
 - **Three languages.** English, Español, Português (BR).
 
-dokk is **not** a replacement for Dokku. Every action in the UI is a real Dokku command on the server; the `dokku` CLI, plugins and `git push` keep working alongside it. Remove dokk and your apps keep running.
-
-Deploy methods other than Docker image (git push, Dockerfile, buildpacks) are coming soon.
+Each app is a Swarm service on one node; there is no multi-node scheduling. Deploy methods other than Docker image (git push, Dockerfile, buildpacks) are coming soon.
 
 ## Quick install
 
@@ -81,46 +79,69 @@ sudo install -m 0755 dokk /usr/local/bin/dokk
 
 ## Requirements
 
-- A Linux server with root (`sudo`). dokk runs as root because it installs Dokku and runs its commands.
-- **RAM:** 1 GB minimum (Dokku's recommendation); 2 GB is comfortable with a few apps.
+- A Linux server (amd64 or arm64) with root (`sudo`). dokk runs as root because it drives Docker.
+- **RAM:** 1 GB minimum; 2 GB is comfortable with a few apps.
 - **Disk:** ~10 GB, more if you keep many images.
-- **Ports:** `7070` for the panel (bound to localhost by default), `80`/`443` for apps.
+- **Ports:** `7070` for the panel (bound to localhost by default), `80`/`443` for apps (Caddy).
 
-### Supported distributions
-
-dokk is a static binary and runs on **any Linux, amd64 or arm64**. It also installs Dokku on any distro; only the method differs.
-
-| Distribution | Arch | dokk installs Dokku | How | Uses existing Dokku |
-| --- | --- | :-: | --- | :-: |
-| Ubuntu 22.04 / 24.04 / 26.04 | amd64, arm64 | Yes | Official `bootstrap.sh` (apt, Docker, nginx, Dokku) | Yes |
-| Debian 11 / 12 / 13 | amd64, arm64 | Yes | Official `bootstrap.sh` | Yes |
-| Fedora, RHEL, Rocky, Alma, Arch, openSUSE, Amazon Linux, others | amd64, arm64 | Yes | Docker (installed if missing) + official Dokku container | Yes |
+dokk is a static binary and runs on any Linux. Docker is installed with the official `get.docker.com` script when missing; on a distro it doesn't support, install Docker yourself and re-check from the onboarding.
 
 ## What happens after you install
 
-1. **The installer does its job.** Detects your architecture, downloads the latest release, verifies the sha256 against `checksums.txt`, installs `/usr/local/bin/dokk` and starts the `dokk` systemd service.
-2. **Open the panel.** It listens on `127.0.0.1:7070` by default: `ssh -L 7070:127.0.0.1:7070 root@SERVER`, then <http://localhost:7070>.
-3. **First run: create superuser.** Name, email, password. This account manages the panel and can only be created once (or set `DOKK_USER` / `DOKK_PASSWORD`).
-4. **Setup 1/6, Dokku.** The onboarding looks for Dokku on the server. If it's there, it shows the version and reuses it. If not, **dokk installs Dokku for you**: one click runs the official installer (`bootstrap.sh` on Ubuntu/Debian, Docker + official Dokku container elsewhere) and streams the log. Steps shown: *Fetching the latest version*, *Installing Dokku*, *Verifying the installation*.
-5. **Setup 2/6, Configuration.** Global domain (apps live at `app.your-domain`; `ip.sslip.io` works with no DNS) and an email to enable Let's Encrypt with auto-renewal.
-6. **Setup 3/6, Deploy method.** Docker image today; git push, Dockerfile and buildpacks are coming soon.
-7. **Setup 4/6, Docker image.** Image and tag (e.g. `ghcr.io/user/app:1.0.0`). For private images pick the provider (Docker Hub, GHCR, GitLab, other) and sign in; credentials go to `dokku registry:login` and never return to the browser.
-8. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field), HTTPS on/off. *Create app and deploy*.
-9. **Setup 6/6, Deploy.** Phases *Pulling image*, *Preparing build*, *Starting container*, *Health checks*, *Live*, with the build log. Then *Your app is live* and a button to open it.
+1. **Open the panel.** It listens on `127.0.0.1:7070` by default: `ssh -L 7070:127.0.0.1:7070 root@SERVER`, then <http://localhost:7070>. If you installed with `DOKK_ADDR=0.0.0.0:7070`, open `http://SERVER:7070` directly (see [Security](#security)).
+2. **First run: create superuser.** Name, email, password. This account manages the panel and can only be created once (or set `DOKK_USER` / `DOKK_PASSWORD`).
+3. **Setup 1/6, Server.** Checks Docker, Swarm, the `dokk` network and Caddy. What is missing is installed with one click, with the log streamed.
+4. **Setup 2/6, Configuration.** Global domain (apps live at `app.your-domain`; `ip.sslip.io` works with no DNS) and an email for Let's Encrypt.
+5. **Setup 3/6, Deploy method.** Docker image today.
+6. **Setup 4/6, Docker image.** Image and tag (e.g. `ghcr.io/user/app:1.0.0`). For private images pick the provider and sign in; credentials stay on the server and never return to the browser.
+7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field), HTTPS on/off.
+8. **Setup 6/6, Deploy.** Pull, start, health checks, live, with the log. Then a button to open the app.
 
-## First steps
+## Environments
 
-1. Open the panel. By default it listens only on localhost, so from your machine:
+Every app has environments; `prod` is the default and the one shown when no environment is given. Each environment has its own env vars, domains, installed version, history/rollback, certificate and private network. Names match `^[a-z0-9]{1,16}$`: lowercase letters and digits, up to 16 characters, **no hyphen** (`qa`, `staging2`).
 
-   ```sh
-   ssh -L 7070:127.0.0.1:7070 root@SERVER
-   ```
+In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. Every per-app CLI command takes `--env <env>` (default `prod`), e.g. `dokk install web 1.4.0 --env qa`.
 
-   then visit <http://localhost:7070>. If you installed with `DOKK_ADDR=0.0.0.0:7070`, open `http://SERVER:7070` directly (see [Security](#security)).
+## Networks
 
-2. Create the superuser on the first-run page.
-3. Follow the onboarding: detect Dokku or let dokk install it, set the global domain (a wildcard DNS record, or `<ip>.sslip.io` with no DNS at all), optionally an email for Let's Encrypt.
-4. Create your first app: Docker image, environment variables (paste a whole `.env` into any field), container port, domain and HTTPS. Watch the deploy until it's live.
+Each app environment runs **isolated** on its own network. To let apps reach each other by name, create a shared network and connect them:
+
+```sh
+dokk network ls
+dokk network create shared
+dokk network connect shared web --env qa
+dokk network disconnect shared web --env qa
+dokk network rm shared          # refused while any app is connected
+```
+
+The same is in the app's Settings tab (Networks card).
+
+### A database is just an app
+
+There is no "service" type. A database is an app with a volume and no domain, on a network shared with the app that uses it:
+
+```sh
+# app "pg" from the image postgres:17, no domain, volume at /var/lib/postgresql/data,
+# env var POSTGRES_PASSWORD set (from the panel or `dokk config`)
+dokk network create pgnet
+dokk network connect pgnet pg
+dokk network connect pgnet web     # web reaches it at pg:5432
+```
+
+Apps with a volume update **stop-first**: the old container stops before the new one starts, so two instances never write the same data. Expect a few seconds of downtime on each deploy of such an app; apps without volumes update start-first with no downtime.
+
+## HTTPS and certificates
+
+Caddy issues and renews Let's Encrypt certificates for each domain automatically; there is nothing to schedule. The panel shows the certificate type (Let's Encrypt or custom) and its expiry, read-only.
+
+A custom certificate is set **only on the server**, from the CLI; the panel, the API and the MCP never receive a private key:
+
+```sh
+dokk certs set web --cert cert.pem --key key.pem [--env qa]
+dokk certs show web
+dokk certs remove web           # back to Let's Encrypt
+```
 
 ## Configuration
 
@@ -131,8 +152,6 @@ dokk is a static binary and runs on **any Linux, amd64 or arm64**. It also insta
 | `-addr` | `127.0.0.1:7070` | HTTP listen address. |
 | `-data` | `/var/lib/dokk` | Data directory (superuser, sessions, preferences). |
 | `-interval` | `5s` | Interval between status checks. |
-| `-dokku-tag` | *(empty = latest)* | Dokku version the onboarding installs. |
-| `-dokku-mode` | `auto` | How Dokku runs: `host` (bootstrap.sh), `docker` (official `dokku/dokku` container) or `auto` (bootstrap on supported Ubuntu/Debian, container elsewhere). Also `DOKK_DOKKU_MODE`. |
 | `-base-path` | *(empty = root)* | Serve the panel under a URL sub-path, e.g. `/panel` (see [Behind a reverse proxy on a sub-path](#behind-a-reverse-proxy-on-a-sub-path)). Also `DOKK_BASE_PATH`. |
 | `-gitlab-insecure-tls` | `false` | Skip TLS certificate verification for the configured GitLab host and its subdomains (e.g. its registry), for a self-managed GitLab with an expired or self-signed certificate. Logs a warning at startup. Also `DOKK_GITLAB_INSECURE_TLS=1`. |
 | `-version` | | Print the version and exit. |
@@ -196,15 +215,16 @@ rm /usr/local/bin/dokk /etc/systemd/system/dokk.service
 systemctl daemon-reload
 ```
 
-dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. Dokku and your apps are untouched.
+dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The Swarm services (your apps) and Caddy keep running until you remove them with `docker service rm`.
 
 ## Security
 
-- dokk runs as root and can do anything Dokku can. Treat access to the panel like SSH access to the server.
+- dokk runs as root and controls Docker. Treat access to the panel like SSH access to the server.
 - The default bind is `127.0.0.1:7070`. The recommended way in is an SSH tunnel (`ssh -L 7070:127.0.0.1:7070 root@SERVER`).
-- If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a Dokku app) and restrict with a firewall. Session cookies are marked `Secure` when the request arrives over HTTPS (directly or via `X-Forwarded-Proto: https`).
+- If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a dokk app) and restrict with a firewall. Session cookies are marked `Secure` when the request arrives over HTTPS (directly or via `X-Forwarded-Proto: https`).
 - The superuser can only be created once. Choose a strong password; failed logins are limited to 8 attempts per IP every 15 minutes.
-- Registry credentials are passed to `dokku registry:login` and never sent back to the browser.
+- Registry credentials stay on the server and are never sent back to the browser.
+- Certificate private keys are only set from the server CLI (`dokk certs set`); no HTTP endpoint accepts them.
 
 ## Building from source
 
@@ -244,7 +264,7 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | `dokk apps` | `list_apps` | Apps with status, image and URL |
 | `dokk status <app>` | `app_status` | Image, version, commit, URL, processes, checks |
 | `dokk logs <app> [-n N]` | `app_logs {app, lines?}` | Last lines of the app log |
-| `dokk start\|stop\|restart <app>` | `start_app` / `stop_app` / `restart_app` | Runs the action and waits for it (start/restart: until healthy) |
+| `dokk start\|stop\|restart <app> [--env e]` | `start_app` / `stop_app` / `restart_app` | Runs the action and waits for it (start/restart: until healthy) |
 | `dokk exec <app> [--run] [--process web] -- <cmd…>` | `exec {app, command, mode?, process?}` | Runs a command **inside the app's container** (never on the host); the CLI exits with the remote exit code |
 | `dokk releases <app>` | `list_releases` | Releases of the linked repository (GitHub or GitLab), the installed one marked (also when the app runs an image by digest) |
 | `dokk install <app> <tag> [--no-hooks]` | `install_release {app, tag, dir?, skip_hooks?}` | Installs a tag of the app's image, with the `dokk.yml` hooks, and waits until healthy |
@@ -252,9 +272,11 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | `dokk release --app <app> …` | `create_release {app, bump\|version, dir, …}` | Next version → commit pushed? → `docker buildx build --platform linux/amd64 --push` → tag + release on GitHub or GitLab → optional install |
 | `dokk build-log <app> <id>` | `build_log` | Log of a build |
 | `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)) |
+| `dokk network ls\|create\|rm\|connect\|disconnect` | | Shared networks (see [Networks](#networks)) |
+| `dokk certs set\|remove\|show <app>` | | Custom certificate, **on the server only** (see [HTTPS](#https-and-certificates)) |
 | `dokk help` | `tools/list` | List of commands |
 
-Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
+Per-app commands take `--env <env>` (default `prod`). Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
 
 `dokk release` flags: `--app`, `--bump patch|minor|major`, `--version`, `--dir`, `--notes`, `--install`, `--prerelease`, `--image` (override the image repository), `--platform`, `--builder`, `--no-hooks`, `--json`. It needs `git` and a builder (docker buildx or podman, see [Builder](#builder)) logged in to the app's registry, an app that deploys from an image and is linked to a GitHub or GitLab repository (see [Git providers](#git-providers-github-and-gitlab)). A non-zero exit code means failure.
 
@@ -269,7 +291,7 @@ Everything that lists or shows something takes `--json` for scripts. On an inter
 
 Links live in `<data>/github-apps.json` with a `provider` field (links without it are GitHub). The API is `/api/repos` (repositories of every connected provider) and `/api/apps/{name}/repo[/releases]`; the older `/api/apps/{name}/github[/releases]` routes remain as aliases, and the client falls back to them on older servers.
 
-Registry tags (versions, rollback, the digest → tag lookup) work with any registry that speaks the Docker Registry v2 token protocol (ghcr.io, registry.gitlab.com or a self-managed GitLab registry, Harbor…): dokk follows the `WWW-Authenticate` challenge of `/v2/`, using the registry login Dokku already has.
+Registry tags (versions, rollback, the digest → tag lookup) work with any registry that speaks the Docker Registry v2 token protocol (ghcr.io, registry.gitlab.com or a self-managed GitLab registry, Harbor…): dokk follows the `WWW-Authenticate` challenge of `/v2/`, using the registry login saved on the server.
 
 ### `dokk.yml`
 
@@ -378,15 +400,14 @@ Issues and pull requests are welcome. Before opening a PR:
 
 1. run `make check`;
 2. keep UI strings in all three locales (`ui/src/locales/{en,es,pt-BR}`); `make check` fails on missing keys;
-3. for Dokku interactions, add a test alongside the code in `dokku/`.
+3. for Docker/Swarm interactions, add a test alongside the code in `swarm/`.
 
 If you're unsure whether something fits, open an issue first.
 
 ## Acknowledgements
 
-dokk is a thin layer over two projects that deserve the credit:
+dokk stands on [Docker](https://www.docker.com) (Swarm mode) and [Caddy](https://caddyserver.com), which do the real work of running apps and serving HTTPS, and on:
 
-- **[Dokku](https://dokku.com)** ([dokku/dokku](https://github.com/dokku/dokku), MIT) does the real work: builds, deploys, nginx, certificates, process management. Every action in dokk is a Dokku command. This project exists only because Dokku and its maintainers have kept it excellent for over a decade. Thank you.
 - **[shablon](https://github.com/ganigeorgiev/shablon)** by [Gani Georgiev](https://github.com/ganigeorgiev) (MIT) is the tiny no-build reactive UI library dokk's entire frontend is written with. No bundler, no framework runtime, just ES modules served by the Go binary. It made the panel small and fast and was a joy to work with. Thanks, Gani.
 
 ## License

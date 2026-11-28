@@ -15,7 +15,7 @@
 #   DOKK_VERSION=v0.1.0      install a specific version (default: latest)
 #   DOKK_ADDR=0.0.0.0:7070   address the panel listens on (default: 127.0.0.1:7070)
 #   DOKK_NO_SERVICE=1        only install the binary, no systemd unit
-#   DOKK_CLIENT_ONLY=1       client only: no root, no systemd, no Dokku
+#   DOKK_CLIENT_ONLY=1       client only: no root, no systemd, no server panel
 set -eu
 
 REPO="eduardotorresdev/dokk"
@@ -118,7 +118,7 @@ if [ -f "$UNIT" ] && [ -z "${DOKK_ADDR:-}" ]; then
 else
   cat >"$UNIT" <<EOF
 [Unit]
-Description=dokk - web panel for Dokku
+Description=dokk - PaaS panel over Docker Swarm
 After=network-online.target docker.service
 Wants=network-online.target
 

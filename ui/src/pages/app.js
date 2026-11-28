@@ -9,6 +9,12 @@ import { appRepoCard } from "./settings.js"
 
 register({ en, es, "pt-BR": ptBR })
 
+// Ambiente aberto na página (?env=). prod não vai na URL: mantém as chaves de cache.
+// shortcut: estado do módulo, vale porque só há uma página de app montada por vez.
+let ENV = "prod"
+const ENV_NAME = /^[a-z0-9]{1,16}$/
+const withEnv = (u) => ENV === "prod" ? u : `${u}${u.includes("?") ? "&" : "?"}env=${ENV}`
+
 const MAX_LOG_LINES = 1000
 
 // Rótulos traduzidos: chame dentro de um binding.
@@ -26,81 +32,30 @@ const TABS = [
     { key: "settings", get label() { return tr("app.tabs.settings") }, icon: "icon-settings" },
 ]
 
-// SSL: selo com cadeado e validade (cor pelo tempo restante) e um botão
-// ghost compacto para reemitir o certificado.
+// SSL: selo somente leitura com o tipo (automático/personalizado) e a
+// validade (cor pelo tempo restante). Cert próprio só pela CLI no servidor.
 function sslBadge(name, data) {
     const ssl = data.detail?.ssl
-    if (!ssl) return null
+    // Sem domínio (ex.: um banco) não há HTTPS a mostrar: estado normal.
+    if (!ssl || !data.app?.domains?.length) return null
     const exp = ssl["expires-at"] ? new Date(ssl["expires-at"]) : null
     const days = exp ? Math.floor((exp - Date.now()) / 86400000) : null
     const state = !ssl.enabled ? "off" : days == null ? "ok" : days < 0 ? "bad" : days < 15 ? "warn" : "ok"
+    const custom = ssl.kind === "custom"
     const text = () => !ssl.enabled ? tr("app.ssl.off")
-        : days == null ? tr("app.ssl.on")
-        : days < 0 ? tr("app.ssl.expired")
-        : days === 0 ? tr("app.ssl.today")
-        : trn("app.ssl.days", days)
-    const renew = async () => {
-        if (!await confirmDialog({
-            title: tr("app.ssl.renew.confirm.title", { name }),
-            text: tr("app.ssl.renew.confirm.text"),
-            confirm: tr("app.ssl.renew.submit"),
-        })) return
-        try {
-            data.action = await api("POST", `/api/apps/${encodeURIComponent(name)}/ssl-renew`)
-        } catch (err) {
-            data.action = { name: "ssl-renew", running: false, error: err.message }
-        }
-    }
+        : `${custom ? tr("app.ssl.custom") : tr("app.ssl.auto")} · ${days == null ? tr("app.ssl.on")
+            : days < 0 ? tr("app.ssl.expired")
+            : days === 0 ? tr("app.ssl.today")
+            : trn("app.ssl.days", days)}`
+    const title = () => [
+        exp ? tr("app.ssl.validUntil", { date: fmtDate(exp) }) : "",
+        ssl.issuer || "",
+        tr("app.ssl.hint", { cmd: `dokk certs set ${name} --cert cert.pem --key key.pem` }),
+    ].filter(Boolean).join(" · ")
     return t.span({ className: "ssl-wrap" },
-        t.span({
-            className: `ssl-badge ssl-${state}`,
-            title: () => exp ? `${tr("app.ssl.validUntil", { date: fmtDate(exp) })}${ssl.issuer ? ` · ${ssl.issuer}` : ""}` : "",
-        }, t.span({ className: "icon icon-lock" }), t.span({ textContent: text })),
-        t.button({
-            type: "button", className: "ssl-renew", onclick: renew,
-            disabled: () => !!data.action?.running,
-            title: () => ssl.enabled ? tr("app.ssl.renew.title") : tr("app.ssl.issue.title"),
-            "html-aria-label": () => ssl.enabled ? tr("app.ssl.renew.title") : tr("app.ssl.issue.title"),
-        }, t.span({ className: "icon icon-refresh" }), t.span({ textContent: () => ssl.enabled ? tr("app.ssl.renew.submit") : tr("app.ssl.issue.submit") })),
-        ssl.enabled ? autoRenewToggle() : null,
+        t.span({ className: `ssl-badge ssl-${state}`, title },
+            t.span({ className: "icon icon-lock" }), t.span({ textContent: text })),
     )
-}
-
-// Auto-renovação do letsencrypt. O plugin só tem o cron global, então o
-// toggle vale para todas as apps (o tooltip avisa).
-const autoRenew = store({ enabled: null, busy: false, error: "" })
-function autoRenewToggle() {
-    if (autoRenew.enabled === null && !autoRenew.busy) {
-        autoRenew.busy = true
-        fetch("/api/ssl/autorenew").then((r) => r.ok ? r.json() : null)
-            .then((b) => { if (b) autoRenew.enabled = b.enabled })
-            .catch(() => {}).finally(() => { autoRenew.busy = false })
-    }
-    const toggle = async () => {
-        const on = !autoRenew.enabled
-        if (!on && !await confirmDialog({
-            title: tr("app.ssl.auto.confirm.title"),
-            text: tr("app.ssl.auto.confirm.text"),
-            confirm: tr("app.ssl.auto.confirm.submit"),
-            danger: true,
-        })) return
-        autoRenew.busy = true
-        autoRenew.error = ""
-        try {
-            autoRenew.enabled = (await api("PUT", "/api/ssl/autorenew", { enabled: on })).enabled
-        } catch (err) {
-            autoRenew.error = err.message
-        } finally { autoRenew.busy = false }
-    }
-    return t.button({
-        type: "button",
-        className: () => `ssl-auto${autoRenew.enabled ? " on" : ""}`,
-        role: "switch",
-        "html-aria-checked": () => String(!!autoRenew.enabled),
-        disabled: () => autoRenew.busy || autoRenew.enabled === null,
-        onclick: toggle,
-        title: () => autoRenew.error || tr("app.ssl.auto.title"),
-    }, t.span({ className: "ssl-auto-track" }, t.span({ className: "ssl-auto-thumb" })), t.span({ textContent: () => tr("app.ssl.auto.label") }))
 }
 
 // CTAs do cabeçalho: ligar quando suspensa; reiniciar/desligar quando no
@@ -113,7 +68,7 @@ function appActions(name, data) {
         }
         if (prompts[action] && !await confirmDialog(prompts[action])) return
         try {
-            data.action = await api("POST", `/api/apps/${encodeURIComponent(name)}/${action}`)
+            data.action = await api("POST", withEnv(`/api/apps/${encodeURIComponent(name)}/${action}`))
         } catch (err) {
             data.action = { name: action, running: false, error: err.message }
         }
@@ -144,7 +99,7 @@ function appActions(name, data) {
 const SVG = "http://www.w3.org/2000/svg"
 
 // Status do build para exibição. exit_code -1 é um build que morreu no meio
-// e só foi encerrado pelo dokku muito depois. Traduzido: use num binding.
+// e só foi encerrado muito depois. Traduzido: use num binding.
 function buildStatus(b) {
     if (b.exit_code === -1) return tr("app.build.interrupted")
     return BUILD_STATUS[b.status]?.() || b.status
@@ -251,7 +206,7 @@ function board(app, detail, apps) {
         ...detail.services.map((l) => linkBlock(l, apps, "out")),
         ...detail.storage.map((m) => block("volume", "out", {
             title: m.container,
-            meta: () => `${m.host.replace("/var/lib/dokku/data/storage/", "…/")}${m.readonly ? ` · ${tr("app.board.readonly")}` : ""}`,
+            meta: () => `${m.host}${m.readonly ? ` · ${tr("app.board.readonly")}` : ""}`,
         })),
     ]
 
@@ -311,9 +266,8 @@ function drawWires(boardEl, svg) {
 
 // ---------- abas ----------
 
-// Descreve um registro de build no idioma ativo; nos deploys por imagem, diz
-// qual imagem subiu (achada pelo commit do git:from-image feito durante o
-// build).
+// Descreve um registro de deploy no idioma ativo; nos deploys por imagem, diz
+// qual imagem subiu (achada pela versão registrada no mesmo intervalo).
 function describeBuild(b, versions) {
     const start = new Date(b.started_at).getTime()
     const end = b.finished_at ? new Date(b.finished_at).getTime() : start
@@ -349,12 +303,12 @@ function history(app, detail, openLog, versions) {
 }
 
 // Versões: as tags publicadas no registry da imagem da app, cada uma
-// instalável (git:from-image). Busca ao abrir a aba.
+// instalável. Busca ao abrir a aba.
 function versionsPanel(name, data) {
     const base = `/api/apps/${encodeURIComponent(name)}`
-    const ui = store({ rel: cached(`${base}/releases`) ?? null })
+    const ui = store({ rel: cached(withEnv(`${base}/releases`)) ?? null })
     const load = async () => {
-        swr(`${base}/releases`).then((r) => ui.rel = r).catch((err) => ui.rel = { image: "?", releases: [], error: err.message })
+        swr(withEnv(`${base}/releases`)).then((r) => ui.rel = r).catch((err) => ui.rel = { image: "?", releases: [], error: err.message })
     }
     const install = async (image) => {
         if (!await confirmDialog({
@@ -363,7 +317,7 @@ function versionsPanel(name, data) {
             confirm: tr("app.versions.install.submit"),
         })) return
         try {
-            data.action = await api("POST", `${base}/install`, { image })
+            data.action = await api("POST", withEnv(`${base}/install`), { image })
         } catch (err) {
             data.action = { name: "install", running: false, error: err.message }
         }
@@ -423,7 +377,7 @@ function secretsPanel(name, data, reload) {
     const base = `/api/apps/${encodeURIComponent(name)}/config`
 
     const fetchValues = async () => {
-        try { ui.values = await (await fetch(base, { cache: "no-store" })).json() } catch (err) { ui.error = err.message }
+        try { ui.values = await (await fetch(withEnv(base), { cache: "no-store" })).json() } catch (err) { ui.error = err.message }
     }
     const edit = (key) => {
         ui.editing = key
@@ -444,7 +398,7 @@ function secretsPanel(name, data, reload) {
         if (ui.editing === "+" && ui.values && key in ui.values) return ui.error = { key: "app.vars.error.exists", params: { key } }
         ui.busy = true
         try {
-            await after(await api("PUT", `${base}/${key}`, { value: ui.value, restart: ui.restart }))
+            await after(await api("PUT", withEnv(`${base}/${key}`), { value: ui.value, restart: ui.restart }))
         } catch (err) { ui.error = err.message } finally { ui.busy = false }
     }
     const remove = async (key) => {
@@ -456,7 +410,7 @@ function secretsPanel(name, data, reload) {
             danger: true,
         })) return
         try {
-            await after(await api("DELETE", `${base}/${key}${restart ? "?restart=1" : ""}`))
+            await after(await api("DELETE", withEnv(`${base}/${key}${restart ? "?restart=1" : ""}`)))
         } catch (err) { ui.error = err.message }
     }
     const copy = (key) => navigator.clipboard?.writeText(ui.values?.[key] ?? "")
@@ -656,6 +610,8 @@ function settingsPanel(name, data) {
             ),
             t.p({ className: () => rn.error ? "form-error" : "muted", textContent: () => errText(rn.error) || tr("app.settings.rename.hint") }),
         ),
+        envCard(name, data, destroy),
+        networksCard(name),
         appRepoCard(name),
         t.section({ className: "danger-zone" },
             t.h3({ textContent: () => tr("app.settings.danger.title") }),
@@ -673,18 +629,19 @@ function settingsPanel(name, data) {
     return el
 }
 
-// Linha do `dokku logs`: "<timestamp> <app>[<processo>]: <mensagem>".
-const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+[^\s\[]+\[([^\]]+)\]:\s?(.*)$/
+// Linha de log: "<timestamp> <app>[<processo>]: <mensagem>" ou a do
+// `docker service logs -t`: "<timestamp> <app>.<slot>.<task>@<nó> | <mensagem>".
+const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+(?:[^\s\[|]+\[([^\]]+)\]:|([^\s|]+?)(?:@\S+)?\s*\|)\s?(.*)$/
 const LOG_PAGE = 100
 
 function parseLog(raw) {
     const m = LOG_LINE.exec(raw)
-    const msg = m ? m[3] : raw
+    const msg = m ? m[4] : raw
     let level = ""
     if (/\b(error|fatal|panic|exception|traceback)\b/i.test(msg) || /" 5\d\d /.test(msg)) level = "error"
     else if (/\bwarn(ing)?\b/i.test(msg) || /" 4\d\d /.test(msg)) level = "warn"
     if (raw.startsWith("[dokk]")) level = "system"
-    return { time: m ? new Date(m[1]) : null, proc: m ? m[2] : "", msg, level }
+    return { time: m ? new Date(m[1]) : null, proc: m ? m[2] || m[3] : "", msg, level }
 }
 
 function logRow(line) {
@@ -799,7 +756,7 @@ function logsPanel(name, data) {
     )
     el.start = () => {
         if (events) return
-        events = new EventSource(`/api/apps/${encodeURIComponent(name)}/logs`)
+        events = new EventSource(withEnv(`/api/apps/${encodeURIComponent(name)}/logs`))
         events.onopen = () => {
             // Ao (re)conectar o servidor reenvia as últimas linhas.
             lines = []
@@ -851,7 +808,7 @@ function buildLogDialog() {
         paint()
         dialog.showModal()
         try {
-            const res = await fetch(`/api/apps/${encodeURIComponent(app)}/builds/${build.id}/log`)
+            const res = await fetch(withEnv(`/api/apps/${encodeURIComponent(app)}/builds/${build.id}/log`))
             state = res.ok ? "" : "missing"
             if (res.ok) body.textContent = await res.text()
             else paint()
@@ -870,24 +827,147 @@ function fakeDetail() {
     const now = new Date().toISOString()
     const build = (source) => ({ id: source, source, status: "succeeded", started_at: now, finished_at: now, exit_code: 0 })
     return {
-        containers: [{ name: "app.web.1", process: "web", state: "running", status: "Up 2 days", image: "dokku/app:latest", cpu: "0.01%", memory: "50MiB / 4GiB", "mem-perc": "1%" }],
+        containers: [{ name: "app.web.1", process: "web", state: "running", status: "Up 2 days", image: "ghcr.io/acme/app:1.0.0", cpu: "0.01%", memory: "50MiB / 4GiB", "mem-perc": "1%" }],
         ports: ["http:80:80", "https:443:80"],
-        storage: [{ host: "/var/lib/dokku/data/storage/app/data", container: "/data" }],
-        ssl: { enabled: true, "expires-at": now },
+        storage: [{ host: "/var/lib/dokk/storage/app/data", container: "/data" }],
+        ssl: { enabled: true, kind: "auto", "expires-at": now },
         "config-keys": ["DATABASE_URL", "SECRET_KEY", "PORT"],
-        builds: [build("git:from-image"), build("ps:rebuild"), build("ps:restart")],
+        builds: [build("deploy"), build("ps:rebuild"), build("ps:restart")],
         services: [{ app: "app-db", vars: ["DB_HOST"] }],
         "used-by": [],
     }
 }
 
+// ---------- ambientes e redes ----------
+
+const envHref = (name, env) => `/apps/${encodeURIComponent(name)}${env && env !== "prod" ? `?env=${env}` : ""}`
+const envNames = (data) => data.envs?.length ? data.envs.map((e) => e.name) : ["prod"]
+
+// Seletor no cabeçalho: trocar de ambiente remonta a página com ?env=.
+function envSelect(name, data) {
+    return t.span({ className: "env-select" }, () => t.select({
+        className: "input mono",
+        "html-aria-label": () => tr("app.env.aria"),
+        onchange: (e) => navigate(envHref(name, e.target.value)),
+    }, ...envNames(data).map((n) => t.option({ value: n, textContent: n, selected: n === ENV }))))
+}
+
+// Criar/remover ambiente. Remover o último é remover a app (mesma confirmação).
+function envCard(name, data, destroyApp) {
+    const ui = store({ name: "", busy: false, error: "" })
+    const create = async (e) => {
+        e.preventDefault()
+        const env = ui.name.trim()
+        if (!ENV_NAME.test(env)) return ui.error = { key: "app.env.error.invalid" }
+        ui.busy = true
+        ui.error = ""
+        try {
+            await api("POST", `/api/apps/${encodeURIComponent(name)}/envs`, { name: env })
+            navigate(envHref(name, env))
+        } catch (err) {
+            ui.error = err.message
+        } finally { ui.busy = false }
+    }
+    const remove = async () => {
+        const envs = envNames(data)
+        if (envs.length <= 1) return destroyApp()
+        if (!await confirmDialog({
+            title: tr("app.env.remove.confirm.title", { env: ENV, name }),
+            text: tr("app.env.remove.confirm.text"),
+            confirm: tr("app.env.remove.submit"),
+            danger: true,
+            typed: ENV,
+        })) return
+        try {
+            await api("DELETE", `/api/apps/${encodeURIComponent(name)}/envs/${ENV}`, { confirm: ENV })
+            navigate(envHref(name, envs.find((n) => n !== ENV)), { replace: true })
+        } catch (err) {
+            toast(err.message, { kind: "error", ms: 8000 })
+        }
+    }
+    return t.section({ className: "settings-card" },
+        t.h3({ textContent: () => tr("app.env.title") }),
+        t.p({ className: "muted", textContent: () => tr("app.env.text", { env: ENV }) }),
+        t.form({ className: "rename-form", onsubmit: create },
+            t.input({
+                className: "input mono",
+                placeholder: "qa",
+                maxLength: 16,
+                pattern: "[a-z0-9]{1,16}",
+                value: () => ui.name,
+                oninput: (e) => { ui.name = e.target.value.toLowerCase(); ui.error = "" },
+                disabled: () => ui.busy,
+                "html-aria-label": () => tr("app.env.create.aria"),
+            }),
+            t.button({ type: "submit", className: "btn", disabled: () => ui.busy || !ui.name.trim(), textContent: () => tr("app.env.create.submit") }),
+        ),
+        t.p({ className: () => ui.error ? "form-error" : "muted", textContent: () => errText(ui.error) || tr("app.env.hint") }),
+        t.button({ type: "button", className: "btn btn-danger", onclick: remove, disabled: () => !!data.action?.running, textContent: () => tr("app.env.remove.submit") }),
+        t.p({ className: "muted", hidden: () => envNames(data).length > 1, textContent: () => tr("app.env.remove.last") }),
+    )
+}
+
+// Redes do usuário: cada ambiente nasce isolado; conectar a uma rede
+// compartilhada deixa as apps dela se acharem pelo nome. As privadas (de cada
+// app/ambiente) não aparecem aqui.
+function networksCard(name) {
+    const ui = store({ nets: null, name: "", busy: "", error: "" })
+    const load = () => api("GET", "/api/networks").then((n) => ui.nets = n).catch((err) => ui.error = err.message)
+    const run = async (key, fn) => {
+        ui.busy = key
+        ui.error = ""
+        try { await fn(); await load() } catch (err) { ui.error = err.message } finally { ui.busy = "" }
+    }
+    const linked = (n) => n.apps.some((a) => a.app === name && (a.env || "prod") === ENV)
+    const toggle = (n) => run(n.name, () => api("POST", `/api/networks/${encodeURIComponent(n.name)}/${linked(n) ? "disconnect" : "connect"}`, { app: name, env: ENV }))
+    const remove = async (n) => {
+        if (!await confirmDialog({ title: tr("app.net.remove.confirm.title", { net: n.name }), text: tr("app.net.remove.confirm.text"), confirm: tr("common.remove"), danger: true })) return
+        run(n.name, () => api("DELETE", `/api/networks/${encodeURIComponent(n.name)}`))
+    }
+    const create = (e) => {
+        e.preventDefault()
+        const net = ui.name.trim()
+        if (net) run("create", async () => { await api("POST", "/api/networks", { name: net }); ui.name = "" })
+    }
+    load()
+    return t.section({ className: "settings-card" },
+        t.h3({ textContent: () => tr("app.net.title") }),
+        t.p({ className: "muted", textContent: () => tr("app.net.text", { env: ENV }) }),
+        t.div({}, () => {
+            if (ui.nets === null) return t.p({ className: "muted", textContent: () => tr("common.loading") })
+            const nets = ui.nets.filter((n) => !n.private)
+            if (!nets.length) return t.p({ className: "muted", textContent: () => tr("app.net.none") })
+            return t.ul({ className: "net-list" }, ...nets.map((n) => t.li({ className: linked(n) ? "net net-on" : "net" },
+                t.span({ className: "mono", textContent: n.name }),
+                t.span({ className: "muted", textContent: () => trn("app.net.apps", n.apps.length) }),
+                t.span({ className: "spacer" }),
+                t.button({ type: "button", className: "btn", disabled: () => !!ui.busy, onclick: () => toggle(n), textContent: () => linked(n) ? tr("app.net.disconnect") : tr("app.net.connect") }),
+                t.button({ type: "button", className: "btn btn-danger", disabled: () => !!ui.busy || n.apps.length > 0, title: () => n.apps.length ? tr("app.net.inUse") : "", onclick: () => remove(n), textContent: () => tr("common.remove") }),
+            )))
+        }),
+        t.form({ className: "rename-form", onsubmit: create },
+            t.input({
+                className: "input mono",
+                placeholder: "shared",
+                value: () => ui.name,
+                oninput: (e) => { ui.name = e.target.value.toLowerCase(); ui.error = "" },
+                disabled: () => !!ui.busy,
+                "html-aria-label": () => tr("app.net.create.aria"),
+            }),
+            t.button({ type: "submit", className: "btn", disabled: () => !!ui.busy || !ui.name.trim(), textContent: () => tr("app.net.create.submit") }),
+        ),
+        t.p({ className: "form-error", hidden: () => !ui.error, textContent: () => errText(ui.error) }),
+    )
+}
+
 export function appDetail(route) {
     const name = route.params.name
-    const data = store({ apps: [], allApps: [], app: null, detail: null, error: "", live: false, logsLive: false, paused: false, tab: "history", action: null, versions: null })
+    ENV = route.query?.env?.[0] || "prod"
+    const data = store({ apps: [], allApps: [], app: null, detail: null, error: "", live: false, logsLive: false, paused: false, tab: "history", action: null, versions: null, envs: [] })
 
     // SWR: o que veio do preload/visita anterior aparece na hora; a busca
     // nova só atualiza por cima (requisições simultâneas são compartilhadas).
-    const url = `/api/apps/${encodeURIComponent(name)}`
+    const url = withEnv(`/api/apps/${encodeURIComponent(name)}`)
     const apply = (body) => {
         data.app = body.app
         data.apps = [body.app]
@@ -895,10 +975,19 @@ export function appDetail(route) {
         data.action = body.action
         data.error = ""
     }
+    // Na lista, os campos do topo são prod; os demais ambientes vêm em envs.
+    const pick = (apps) => {
+        const a = apps.find((x) => x.name === name)
+        if (!a) return null
+        data.envs = a.envs || []
+        if (ENV === "prod") return a
+        const e = data.envs.find((x) => x.name === ENV)
+        return e ? { ...e, name, env: e.name } : null
+    }
     const hit = cached(url)
     if (hit) apply(hit)
     const all = cached("/api/apps")
-    if (all) data.allApps = all
+    if (all) { data.allApps = all; pick(all) }
 
     data.versions = cached(`${url}/versions`) ?? null
     async function loadDetail() {
@@ -915,7 +1004,7 @@ export function appDetail(route) {
     const close = subscribeApps(data, (apps) => {
         mutate("/api/apps", apps)
         data.allApps = apps
-        const app = apps.find((a) => a.name === name)
+        const app = pick(apps)
         if (app) {
             data.app = app
             // O badge "Em tempo real" aqui reflete só esta app.
@@ -986,6 +1075,7 @@ export function appDetail(route) {
             t.a({ className: "back", href: withBase("/"), title: () => tr("app.back"), "html-aria-label": () => tr("app.back") },
                 t.span({ className: "icon icon-back" })),
             t.h1({ className: "app-title", textContent: name }),
+            envSelect(name, data),
             t.span({ className: "app-head-badges" }, () => [data.app ? statusBadge(data.app.checks.status) : skeleton(statusBadge("healthy"))]),
             liveBadge(data),
             t.div({ className: "spacer" }),
@@ -994,7 +1084,6 @@ export function appDetail(route) {
         // Domínios agrupados logo abaixo do título (o primeiro + "+N").
         t.div({ className: "app-meta" }, () => {
             if (!data.app) return [skeleton(t.span({ className: "app-meta-sk" }, ...domains(fakeApp(0))))]
-            const ssl = data.detail?.ssl
             return [
                 ...domains(data.app),
                 sslBadge(name, data),

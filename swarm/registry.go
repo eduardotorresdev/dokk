@@ -1,4 +1,4 @@
-package dokku
+package swarm
 
 import (
 	"context"
@@ -131,8 +131,8 @@ func dockerHubReleases(ctx context.Context, ref ImageRef) ([]Release, error) {
 }
 
 // Outros registries (ghcr, GitLab...): API v2 com o token que o próprio
-// registry indica (WWW-Authenticate), usando o login que o dokku já tem em
-// ~dokku/.docker/config.json. A API não traz datas; as tags vão
+// registry indica (WWW-Authenticate), usando o login do docker do servidor
+// ($DOCKER_CONFIG ou ~/.docker/config.json). A API não traz datas; as tags vão
 // ordenadas por versão, mais nova primeiro.
 func (c *Client) registryReleases(ctx context.Context, ref ImageRef) ([]Release, error) {
 	auth, err := c.registryAuthHeader(ctx, ref)
@@ -192,7 +192,7 @@ func schemeDe(registry string) string {
 // registryAuthHeader descobre como autenticar no registry pelo protocolo da
 // API v2: GET /v2/ sem credencial → 401 com WWW-Authenticate. Bearer (ghcr,
 // GitLab, Docker Hub, Harbor...): pede o token no realm com service e scope
-// do repo, com o login do dokku em Basic quando há. Basic: manda o login
+// do repo, com o login do docker em Basic quando há. Basic: manda o login
 // direto. 200: registry aberto. Devolve o valor do cabeçalho Authorization
 // ("" = sem auth).
 func (c *Client) registryAuthHeader(ctx context.Context, ref ImageRef) (string, error) {
@@ -282,9 +282,9 @@ func parseChallenge(h string) (string, map[string]string) {
 }
 
 // registryAuth devolve o "auth" (base64 de usuário:senha) do docker login
-// do dokku para o registry, se houver.
+// do servidor para o registry, se houver.
 func (c *Client) registryAuth(registry string) string {
-	b, err := os.ReadFile(c.home() + "/.docker/config.json")
+	b, err := os.ReadFile(c.dockerConfigPath())
 	if err != nil {
 		return ""
 	}
@@ -363,12 +363,6 @@ func atoi(s string) (int, bool) {
 		}
 	}
 	return n, s != ""
-}
-
-// Install faz o deploy de uma imagem (git:from-image).
-func (c *Client) Install(ctx context.Context, app, image string) error {
-	_, err := c.Runner.Run(ctx, "dokku", "git:from-image", app, image)
-	return err
 }
 
 // manifestAccept cobre manifest único e lista/índice (multi-arch), para o

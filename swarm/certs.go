@@ -1,0 +1,120 @@
+package swarm
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Certificados próprios: só pela CLI no servidor (nunca HTTP nem MCP). Os
+// arquivos ficam em <data>/caddy/certs (montada só-leitura no Caddy) com
+// 0600; nada vai para labels.
+
+func (c *Client) certPaths(r Ref) (crt, key string) {
+	base := filepath.Join(c.caddyDir(), "certs", r.Service())
+	return base + ".crt", base + ".key"
+}
+
+// ValidateCertPair confere que a chave é do certificado, que ele cobre
+// todos os domínios e que não venceu.
+func ValidateCertPair(certPEM, keyPEM []byte, domains []string, now time.Time) error {
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		if strings.Contains(err.Error(), "does not match") {
+			return &CertError{Reason: "mismatch", Detail: err.Error()}
+		}
+		return &CertError{Reason: "parse", Detail: err.Error()}
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return &CertError{Reason: "parse", Detail: err.Error()}
+	}
+	if now.After(leaf.NotAfter) {
+		return &CertError{Reason: "expired", Detail: leaf.NotAfter.UTC().Format(time.RFC3339)}
+	}
+	if len(domains) == 0 {
+		return &CertError{Reason: "not-covering", Detail: "no domains"}
+	}
+	for _, d := range domains {
+		if leaf.VerifyHostname(d) != nil {
+			return &CertError{Reason: "not-covering", Detail: d}
+		}
+	}
+	return nil
+}
+
+// SetCert valida e instala o par; se o Caddy recusar, os arquivos
+// anteriores voltam.
+func (c *Client) SetCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) error {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	if err := ValidateCertPair(certPEM, keyPEM, s.domains(), time.Now()); err != nil {
+		return err
+	}
+	return c.swapCert(ctx, r, certPEM, keyPEM)
+}
+
+// RemoveCert volta o ambiente para o certificado automático.
+func (c *Client) RemoveCert(ctx context.Context, r Ref) error {
+	if _, err := c.get(ctx, r); err != nil {
+		return err
+	}
+	return c.swapCert(ctx, r, nil, nil)
+}
+
+func (c *Client) swapCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) error {
+	crt, key := c.certPaths(r)
+	oldCrt, errC := os.ReadFile(crt)
+	oldKey, errK := os.ReadFile(key)
+	put := func(cb, kb []byte) error {
+		if cb == nil {
+			os.Remove(crt)
+			os.Remove(key)
+			return nil
+		}
+		if err := writeFile(key, kb); err != nil {
+			return err
+		}
+		return writeFile(crt, cb)
+	}
+	if err := put(certPEM, keyPEM); err != nil {
+		return err
+	}
+	if err := c.SyncProxy(ctx); err != nil {
+		if errC == nil && errK == nil {
+			put(oldCrt, oldKey)
+		} else {
+			put(nil, nil)
+		}
+		return err
+	}
+	return nil
+}
+
+// ShowCert devolve o SSL do ambiente (sem a chave).
+func (c *Client) ShowCert(ctx context.Context, r Ref) (SSL, error) {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return SSL{}, err
+	}
+	return c.sslInfo(r, s.domains()), nil
+}
+
+func (c *Client) removeCertFiles(r Ref) {
+	crt, key := c.certPaths(r)
+	os.Remove(crt)
+	os.Remove(key)
+}
+
+func (c *Client) renameCertFiles(from, to Ref) {
+	fc, fk := c.certPaths(from)
+	tc, tk := c.certPaths(to)
+	os.Rename(fc, tc)
+	os.Rename(fk, tk)
+}

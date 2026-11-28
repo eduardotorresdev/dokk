@@ -27,7 +27,6 @@ export default {
     "common.action.running.rename": "Renaming…",
     "common.action.running.install": "Installing version…",
     "common.action.running.deploy": "Deploying…",
-    "common.action.running.ssl-renew": "Renewing SSL…",
     "common.action.running.default": "Running…",
 
     "common.lang.label": "Language",

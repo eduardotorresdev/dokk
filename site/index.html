@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>dokk - a web panel for Dokku, in one binary</title>
-<meta name="description" content="dokk is a single Go binary that turns a fresh Linux server into a Dokku PaaS with a web panel: it installs Dokku for you, deploys Docker images, streams logs and metrics.">
+<title>dokk - a PaaS panel over Docker Swarm and Caddy, in one binary</title>
+<meta name="description" content="dokk is a single Go binary that turns a fresh Linux server into a small PaaS: Docker Swarm plus Caddy with automatic HTTPS, a web panel, environments, logs and metrics.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
@@ -15,14 +15,14 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="dokk">
 <meta property="og:url" content="https://eduardotorresdev.github.io/dokk/">
-<meta property="og:title" content="dokk - a web panel for Dokku, in one binary">
-<meta property="og:description" content="One binary turns a fresh Linux server into a Dokku PaaS with a web panel. It installs Dokku for you, deploys Docker images, streams logs and metrics.">
+<meta property="og:title" content="dokk - a PaaS panel over Docker Swarm and Caddy, in one binary">
+<meta property="og:description" content="One binary turns a fresh Linux server into a small PaaS: Docker Swarm, Caddy with automatic HTTPS and a web panel.">
 <meta property="og:image" content="https://eduardotorresdev.github.io/dokk/assets/icon-512.png">
 <meta property="og:image:width" content="512">
 <meta property="og:image:height" content="512">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="dokk - a web panel for Dokku, in one binary">
-<meta name="twitter:description" content="One binary turns a fresh Linux server into a Dokku PaaS with a web panel.">
+<meta name="twitter:title" content="dokk - a PaaS panel over Docker Swarm and Caddy, in one binary">
+<meta name="twitter:description" content="One binary turns a fresh Linux server into a small PaaS with a web panel.">
 <meta name="twitter:image" content="https://eduardotorresdev.github.io/dokk/assets/icon-512.png">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -527,10 +527,10 @@ footer nav { display: flex; gap: 18px; flex-wrap: wrap; } footer nav a:hover { c
       <p class="lead" data-i18n="thanks.lead"></p>
     </div>
     <div class="credits">
-      <a class="credit" href="https://dokku.com">
-        <div class="credit-head"><span class="credit-name">Dokku</span><span class="credit-by">dokku/dokku - MIT</span></div>
-        <p data-i18n="thanks.dokku"></p>
-        <span class="credit-link">dokku.com →</span>
+      <a class="credit" href="https://caddyserver.com">
+        <div class="credit-head"><span class="credit-name">Docker Swarm + Caddy</span><span class="credit-by">Apache-2.0</span></div>
+        <p data-i18n="thanks.engine"></p>
+        <span class="credit-link">caddyserver.com →</span>
       </a>
       <a class="credit" href="https://github.com/ganigeorgiev/shablon">
         <div class="credit-head"><span class="credit-name">shablon</span><span class="credit-by" data-i18n="thanks.shablon.by"></span></div>
@@ -563,7 +563,7 @@ footer nav { display: flex; gap: 18px; flex-wrap: wrap; } footer nav a:hover { c
       <a href="https://github.com/eduardotorresdev/dokk">GitHub</a>
       <a href="https://github.com/eduardotorresdev/dokk/releases">Releases</a>
       <a href="https://github.com/eduardotorresdev/dokk/issues">Issues</a>
-      <a href="https://dokku.com/docs/">Dokku docs</a>
+      <a href="https://eduardotorresdev.github.io/dokk/llms.txt">llms.txt</a>
     </nav>
   </div>
 </footer>
@@ -572,151 +572,151 @@ footer nav { display: flex; gap: 18px; flex-wrap: wrap; } footer nav a:hover { c
 (function () {
   var I18N = {
   en: {
-    "meta.title": "dokk - a web panel for Dokku, in one binary",
-    "meta.desc": "dokk is a single Go binary that turns a fresh Linux server into a Dokku PaaS with a web panel: it installs Dokku for you, deploys Docker images, streams logs and metrics.",
+    "meta.title": "dokk - a PaaS panel over Docker Swarm and Caddy, in one binary",
+    "meta.desc": "dokk is a single Go binary that turns a fresh Linux server into a small PaaS: Docker Swarm plus Caddy with automatic HTTPS, a web panel, environments, logs and metrics.",
     "nav.after": "After install", "nav.features": "Features", "nav.req": "Requirements", "nav.faq": "FAQ",
     "copy": "Copy", "copied": "Copied", "frame.live": "LIVE DEMO", "frame.autoplay": "AUTOPLAY", "frame.loading": "loading demo",
     "hero.pill": "Open source - MIT - single Go binary",
-    "hero.h1": "From server to a <em>Dokku PaaS</em>, with one binary.",
-    "hero.lead": "dokk is a web panel for <a href=\"https://dokku.com\">Dokku</a>. It installs Dokku for you, walks you through your first deploy, and then stays around as the dashboard: apps, logs, releases, host metrics. No other dependencies to prepare.",
+    "hero.h1": "From a bare server to a <em>small PaaS</em>, with one binary.",
+    "hero.lead": "dokk sets up Docker Swarm and Caddy on one server, walks you through your first deploy, and then stays around as the dashboard: apps and their environments, logs, releases, host metrics. HTTPS is automatic.",
     "hero.m1": "Any Linux distro", "hero.m3": "sha256-verified", "hero.m4": "systemd service",
     "hero.releases": "Releases", "hero.docs": "Read the docs",
     "after.eyebrow": "After install", "after.title": "What happens right after you run that line.",
     "after.lead": "Five steps, most of them a click. The demo plays the real onboarding; the list is what you'll see.",
     "s1.h": "Install the binary", "s1.p": "Detects your arch, downloads the latest release, verifies the sha256, installs <code>/usr/local/bin/dokk</code> and starts the <code>dokk</code> systemd service.",
     "s2.h": "Open the panel, create the superuser", "s2.tag": "First run", "s2.p": "<code>ssh -L 7070:127.0.0.1:7070 root@SERVER</code>, then <code>http://localhost:7070</code>. The first page asks for name, email and password (or set <code>DOKK_USER</code> / <code>DOKK_PASSWORD</code>).",
-    "s3.h": "dokk installs Dokku", "s3.tag": "Setup 1/6",
-    "s3.callout": "<b>Dokku not on the server? dokk installs it for you.</b> One click runs the official installer: <code>bootstrap.sh</code> on Ubuntu and Debian, Docker plus the official Dokku container on any other distro. You watch the log live; it takes a few minutes. Already have Dokku? It's detected and reused.",
-    "s3.c1": "Fetching the latest version", "s3.c2": "Installing Dokku", "s3.c3": "Verifying the installation",
+    "s3.h": "dokk prepares the server", "s3.tag": "Setup 1/6",
+    "s3.callout": "<b>Missing pieces? dokk installs them.</b> One click sets up Docker, a single-node Swarm, the <code>dokk</code> network and Caddy. You watch the log live; it takes a few minutes. Already there? It's detected and reused.",
+    "s3.c1": "Docker", "s3.c2": "Swarm + network", "s3.c3": "Caddy",
     "s4.h": "Image, registry, app", "s4.tag": "Setup 2-5/6", "s4.p": "Global domain and Let's Encrypt email. Image and tag, e.g. <code>ghcr.io/user/app:1.0.0</code>; private? sign in to Docker Hub, GHCR, GitLab or another registry. Then name, port, env vars (paste a whole <code>.env</code>) and HTTPS. <b>Create app and deploy</b>.",
     "s5.h": "Live deploy", "s5.tag": "Setup 6/6", "s5.p": "Every phase and the build log, streamed. Then <b>Your app is live</b>, with a button to open it.",
     "s5.c1": "Pulling image", "s5.c2": "Starting container", "s5.c3": "Health checks", "s5.c4": "Live",
-    "feat.eyebrow": "Features", "feat.title": "Everything you'd otherwise do over SSH.", "feat.lead": "dokk doesn't replace Dokku. It drives it, with the same commands you'd type, and shows you what's happening.",
+    "feat.eyebrow": "Features", "feat.title": "Everything you'd otherwise do over SSH.", "feat.lead": "Every app is a Swarm service behind Caddy. dokk drives Docker for you and shows what's happening.",
     "feat.a.cap": "App detail - real UI", "feat.b.t": "Live, not polled.", "feat.b.p": "Status, processes and resource share of every app pushed over server-sent events. Nothing to refresh.",
     "feat.c.h": "Streaming logs", "feat.c.p": "Follow, pause, clear. Build log per deploy, deploy history, releases.",
     "feat.d.h": "Host metrics", "feat.d.p": "CPU per core, memory, disk. Each app card shows its slice of the machine.",
     "feat.e.paste": "PASTE .ENV", "feat.e.h": "Env vars editor", "feat.e.p": "Add, edit, reveal, copy. Paste a whole file and it splits into rows. Restart on save, or don't.",
-    "feat.f.h": "Domains & HTTPS", "feat.f.p": "Let's Encrypt from the wizard. Expiry on each card, one-click renew, auto-renewal.",
-    "feat.g.h": "Guided onboarding", "feat.g.p": "Detects Dokku or installs it. Domain, HTTPS, first deploy. From zero to live in one sitting.",
+    "feat.f.h": "Domains & HTTPS", "feat.f.p": "Let's Encrypt issued and renewed by Caddy, nothing to schedule. Custom certs from the server CLI: <code>dokk certs set</code>.",
+    "feat.g.h": "Guided onboarding", "feat.g.p": "Installs Docker, Swarm and Caddy if missing. Domain, HTTPS, first deploy. From zero to live in one sitting.",
     "feat.h.cap": "Registries - real UI", "feat.i.h": "Superuser login", "feat.i.p": "First-run setup or <code>DOKK_USER</code> / <code>DOKK_PASSWORD</code>. Data in <code>/var/lib/dokk</code>.",
     "feat.j.h": "Three languages", "feat.k.stamp": "Coming soon", "feat.k.h": "Deploy methods", "feat.k.p": "Docker images from any registry today. Git push, Dockerfile and buildpacks next.",
-    "req.eyebrow": "Requirements", "req.title": "Any Linux with root. That's the list.", "req.lead": "dokk is a static binary. It runs on any distro, and installs Dokku on any distro: with the official bootstrap on Ubuntu and Debian, with Docker and the official Dokku container everywhere else.",
-    "req.any": "Any Linux, amd64 & arm64", "req.any.p": "Tested paths include Ubuntu 22.04/24.04/26.04 and Debian 11/12/13. Other distros go through the Docker-based install.", "req.more": "and others",
-    "req.t1": "Architectures", "req.t2": "Installs Dokku", "req.t2v": "Yes, on every distro", "req.t3": "Existing Dokku", "req.t3v": "Detected and reused", "req.t4": "Install method", "req.t4v": "Official bootstrap.sh or official Dokku container",
-    "req.ram": "1 GB RAM minimum", "req.ram.p": "Dokku asks for 1 GB+. 2 GB is comfortable once you run a few apps.",
+    "req.eyebrow": "Requirements", "req.title": "Any Linux with root. That's the list.", "req.lead": "dokk is a static binary for any distro. It installs Docker with the official script where supported; elsewhere, install Docker and dokk does the rest.",
+    "req.any": "Any Linux, amd64 & arm64", "req.any.p": "Tested on Ubuntu 22.04/24.04/26.04 and Debian 11/12/13. Any distro with Docker works.", "req.more": "and others",
+    "req.t1": "Architectures", "req.t2": "Installs Docker", "req.t2v": "Official get.docker.com script", "req.t3": "Existing Docker", "req.t3v": "Detected and reused", "req.t4": "Runs on", "req.t4v": "Single-node Swarm + Caddy",
+    "req.ram": "1 GB RAM minimum", "req.ram.p": "2 GB is comfortable once you run a few apps.",
     "req.disk": "~10 GB disk", "req.disk.p": "Docker images and build layers add up. More if you keep many tags.",
-    "req.root": "Root (sudo)", "req.root.p": "Needed to install Dokku and run its commands. The service runs as root.",
+    "req.root": "Root (sudo)", "req.root.p": "Needed to drive Docker. The service runs as root.",
     "req.ports": "Ports 7070, 80, 443", "req.ports.p": "7070 for the panel (bound to localhost by default), 80/443 for your apps.",
     "faq.title": "Questions people ask first.",
-    "faq.q1": "Is dokk a replacement for Dokku?", "faq.a1": "<p>No. dokk is a panel on top of Dokku. Every action in the UI is a real Dokku command run on the server, so you can keep using the <code>dokku</code> CLI, plugins and git push alongside it. Remove dokk and your apps keep running.</p>",
-    "faq.q2": "I already have Dokku. Can I use dokk?", "faq.a2": "<p>Yes. The onboarding detects the existing install and its version, skips the installer, and lists your current apps. Nothing is changed unless you ask.</p>",
-    "faq.q3": "Is it safe to expose port 7070?", "faq.a3": "<p>By default dokk listens on <code>127.0.0.1:7070</code>, so it isn't reachable from outside. The simplest secure access is an SSH tunnel: <code>ssh -L 7070:127.0.0.1:7070 root@SERVER</code>, then open <code>http://localhost:7070</code>.</p><p>If you want it on the network, put it behind a reverse proxy with TLS (nginx, Caddy, Dokku itself), or set <code>DOKK_ADDR=0.0.0.0:7070</code> at install time and restrict with a firewall. dokk has a superuser login, but it runs as root, so treat it like SSH access.</p>",
-    "faq.q4": "Does it really work on my distro?", "faq.a4": "<p>Yes. On Ubuntu and Debian dokk runs Dokku's official <code>bootstrap.sh</code>. On every other distro (Fedora, RHEL, Rocky, Alma, Arch, openSUSE, Amazon Linux and so on) it installs Docker if needed and runs the official Dokku container. Either way you get the same panel.</p>",
-    "faq.q5": "How do I upgrade or uninstall?", "faq.a5": "<p>Upgrade: run the install one-liner again. It downloads the latest release and restarts the service. Pin a version with <code>DOKK_VERSION=v0.1.0</code>.</p><p>Uninstall: <code>systemctl disable --now dokk &amp;&amp; rm /usr/local/bin/dokk /etc/systemd/system/dokk.service</code>. Data lives in <code>/var/lib/dokk</code>. Dokku and your apps are untouched.</p>",
+    "faq.q1": "Can I have staging and production?", "faq.a1": "<p>Yes. Every app has environments: <code>prod</code> by default, plus <code>qa</code>, <code>staging</code>… Each has its own vars, domains, version, history, certificate and isolated network. Names are <code>a-z0-9</code>, up to 16 characters, no hyphen. On the CLI, add <code>--env qa</code>.</p>",
+    "faq.q2": "How do I run a database?", "faq.a2": "<p>As an app: e.g. <code>postgres:17</code> with a volume and no domain. Apps are isolated by default, so create a shared network and connect both: <code>dokk network create pgnet</code>, <code>dokk network connect pgnet pg</code>, <code>dokk network connect pgnet web</code>. Apps with a volume update stop-first, with a few seconds of downtime, so two instances never share the data.</p>",
+    "faq.q3": "Is it safe to expose port 7070?", "faq.a3": "<p>By default dokk listens on <code>127.0.0.1:7070</code>, so it isn't reachable from outside. The simplest secure access is an SSH tunnel: <code>ssh -L 7070:127.0.0.1:7070 root@SERVER</code>, then open <code>http://localhost:7070</code>.</p><p>If you want it on the network, put it behind a reverse proxy with TLS, or set <code>DOKK_ADDR=0.0.0.0:7070</code> at install time and restrict with a firewall. dokk has a superuser login, but it runs as root, so treat it like SSH access.</p>",
+    "faq.q4": "Can I use my own certificate?", "faq.a4": "<p>Yes, from the server only: <code>dokk certs set web --cert cert.pem --key key.pem</code> (<code>show</code>, <code>remove</code> to go back to Let's Encrypt). The panel shows the type and expiry; private keys never go through the panel or its API.</p>",
+    "faq.q5": "How do I upgrade or uninstall?", "faq.a5": "<p>Upgrade: run the install one-liner again. It downloads the latest release and restarts the service. Pin a version with <code>DOKK_VERSION=v0.1.0</code>.</p><p>Uninstall: <code>systemctl disable --now dokk &amp;&amp; rm /usr/local/bin/dokk /etc/systemd/system/dokk.service</code>. Data lives in <code>/var/lib/dokk</code>. Your Swarm services keep running.</p>",
     "faq.q6": "What does the installer actually do?", "faq.a6": "<p>Detects your architecture, downloads the latest release from GitHub, verifies the sha256 from <code>checksums.txt</code>, installs to <code>/usr/local/bin/dokk</code>, and creates and starts a <code>dokk</code> systemd unit. Set <code>DOKK_NO_SERVICE=1</code> to skip the service. You can also grab <code>dokk_linux_amd64.tar.gz</code> or <code>dokk_linux_arm64.tar.gz</code> from the releases page and do it by hand.</p>",
-    "thanks.eyebrow": "Built on", "thanks.title": "Standing on two very good projects.", "thanks.lead": "dokk is a thin layer. The heavy lifting, and most of the credit, belongs here.",
-    "thanks.dokku": "The open-source PaaS that does the real work: builds, deploys, nginx, certificates, process management. Every action in dokk is a Dokku command. dokk exists only because Dokku and its maintainers have kept it excellent for over a decade. Thank you.",
+    "thanks.eyebrow": "Built on", "thanks.title": "Standing on very good projects.", "thanks.lead": "dokk is a thin layer. The heavy lifting, and most of the credit, belongs here.",
+    "thanks.engine": "Docker Swarm runs every app as a service with health checks and rollback; Caddy routes the domains and gets and renews the certificates. dokk is the panel on top.",
     "thanks.shablon.by": "by Gani Georgiev - MIT", "thanks.shablon": "A tiny no-build reactive UI library. dokk's entire frontend is written with it: no bundler, no framework runtime, just ES modules the Go binary serves. It is a joy to work with, and this panel would be heavier and slower without it. Thanks, Gani.",
     "final.title": "Ship something tonight.", "final.lead": "One command on a fresh server. A browser tab for everything after.",
-    "footer.left": "dokk - MIT License - built on <a href=\"https://dokku.com\">Dokku</a> and <a href=\"https://github.com/ganigeorgiev/shablon\">shablon</a>"
+    "footer.left": "dokk - MIT License - built on Docker, <a href=\"https://caddyserver.com\">Caddy</a> and <a href=\"https://github.com/ganigeorgiev/shablon\">shablon</a>"
   },
   es: {
-    "meta.title": "dokk - un panel web para Dokku, en un solo binario",
-    "meta.desc": "dokk es un único binario en Go que convierte un servidor Linux recién creado en un PaaS Dokku con panel web: instala Dokku por ti, despliega imágenes Docker y muestra logs y métricas en vivo.",
+    "meta.title": "dokk - un panel PaaS sobre Docker Swarm y Caddy, en un solo binario",
+    "meta.desc": "dokk es un único binario en Go que convierte un servidor Linux recién creado en un pequeño PaaS: Docker Swarm y Caddy con HTTPS automático, panel web, entornos, logs y métricas.",
     "nav.after": "Tras instalar", "nav.features": "Funciones", "nav.req": "Requisitos", "nav.faq": "FAQ",
     "copy": "Copiar", "copied": "Copiado", "frame.live": "DEMO EN VIVO", "frame.autoplay": "AUTOPLAY", "frame.loading": "cargando demo",
     "hero.pill": "Código abierto - MIT - un solo binario en Go",
-    "hero.h1": "Del servidor a un <em>PaaS con Dokku</em>, con un solo binario.",
-    "hero.lead": "dokk es un panel web para <a href=\"https://dokku.com\">Dokku</a>. Instala Dokku por ti, te acompaña en el primer deploy y después se queda como tu dashboard: apps, logs, versiones, métricas del servidor. No hay nada más que preparar.",
+    "hero.h1": "De un servidor vacío a un <em>pequeño PaaS</em>, con un solo binario.",
+    "hero.lead": "dokk prepara Docker Swarm y Caddy en un servidor, te acompaña en el primer deploy y después se queda como tu dashboard: apps y sus entornos, logs, versiones, métricas del servidor. HTTPS automático.",
     "hero.m1": "Cualquier distro Linux", "hero.m3": "verificado con sha256", "hero.m4": "servicio systemd",
     "hero.releases": "Releases", "hero.docs": "Leer la documentación",
     "after.eyebrow": "Tras instalar", "after.title": "Qué pasa justo después de ejecutar esa línea.",
     "after.lead": "Cinco pasos, casi todos de un clic. La demo reproduce el onboarding real; la lista es lo que vas a ver.",
     "s1.h": "Instala el binario", "s1.p": "Detecta la arquitectura, descarga la última release, verifica el sha256, instala <code>/usr/local/bin/dokk</code> y arranca el servicio systemd <code>dokk</code>.",
     "s2.h": "Abre el panel y crea el superusuario", "s2.tag": "Primera ejecución", "s2.p": "<code>ssh -L 7070:127.0.0.1:7070 root@SERVIDOR</code> y luego <code>http://localhost:7070</code>. La primera pantalla pide nombre, email y contraseña (o usa <code>DOKK_USER</code> / <code>DOKK_PASSWORD</code>).",
-    "s3.h": "dokk instala Dokku", "s3.tag": "Setup 1/6",
-    "s3.callout": "<b>¿No hay Dokku en el servidor? dokk lo instala por ti.</b> Un clic ejecuta el instalador oficial: <code>bootstrap.sh</code> en Ubuntu y Debian, Docker más el contenedor oficial de Dokku en cualquier otra distro. Ves el log en vivo; tarda unos minutos. ¿Ya tienes Dokku? Se detecta y se reutiliza.",
-    "s3.c1": "Obteniendo la última versión", "s3.c2": "Instalando Dokku", "s3.c3": "Verificando la instalación",
+    "s3.h": "dokk prepara el servidor", "s3.tag": "Setup 1/6",
+    "s3.callout": "<b>¿Falta algo? dokk lo instala.</b> Un clic configura Docker, un Swarm de un nodo, la red <code>dokk</code> y Caddy. Ves el log en vivo; tarda unos minutos. ¿Ya está? Se detecta y se reutiliza.",
+    "s3.c1": "Docker", "s3.c2": "Swarm + red", "s3.c3": "Caddy",
     "s4.h": "Imagen, registry, app", "s4.tag": "Setup 2-5/6", "s4.p": "Dominio global y email para Let's Encrypt. Imagen y tag, p. ej. <code>ghcr.io/user/app:1.0.0</code>; ¿privada? inicia sesión en Docker Hub, GHCR, GitLab u otro registry. Luego nombre, puerto, variables (pega un <code>.env</code> entero) y HTTPS. <b>Crear app y desplegar</b>.",
     "s5.h": "Deploy en vivo", "s5.tag": "Setup 6/6", "s5.p": "Cada fase y el log del build, en streaming. Al final, <b>Tu app está en línea</b>, con un botón para abrirla.",
     "s5.c1": "Descargando la imagen", "s5.c2": "Iniciando el contenedor", "s5.c3": "Health checks", "s5.c4": "En línea",
-    "feat.eyebrow": "Funciones", "feat.title": "Todo lo que harías por SSH.", "feat.lead": "dokk no sustituye a Dokku. Lo maneja, con los mismos comandos que escribirías, y te enseña lo que está pasando.",
+    "feat.eyebrow": "Funciones", "feat.title": "Todo lo que harías por SSH.", "feat.lead": "Cada app es un servicio de Swarm detrás de Caddy. dokk maneja Docker por ti y te enseña lo que está pasando.",
     "feat.a.cap": "Detalle de app - UI real", "feat.b.t": "En vivo, sin recargar.", "feat.b.p": "Estado, procesos y consumo de cada app llegan por server-sent events. No hay que refrescar nada.",
     "feat.c.h": "Logs en streaming", "feat.c.p": "Seguir, pausar, limpiar. Log de build por deploy, historial de deploys, versiones.",
     "feat.d.h": "Métricas del servidor", "feat.d.p": "CPU por núcleo, memoria, disco. Cada tarjeta muestra la parte de la máquina que usa su app.",
     "feat.e.paste": "PEGA EL .ENV", "feat.e.h": "Editor de variables", "feat.e.p": "Añade, edita, muestra, copia. Pega un archivo entero y se reparte en filas. Reinicia al guardar, o no.",
-    "feat.f.h": "Dominios y HTTPS", "feat.f.p": "Let's Encrypt desde el asistente. Caducidad en cada tarjeta, renovación en un clic, renovación automática.",
-    "feat.g.h": "Onboarding guiado", "feat.g.p": "Detecta Dokku o lo instala. Dominio, HTTPS, primer deploy. De cero a en línea de una sentada.",
+    "feat.f.h": "Dominios y HTTPS", "feat.f.p": "Let's Encrypt emitido y renovado por Caddy, sin nada que programar. Certificados propios desde la CLI del servidor: <code>dokk certs set</code>.",
+    "feat.g.h": "Onboarding guiado", "feat.g.p": "Instala Docker, Swarm y Caddy si faltan. Dominio, HTTPS, primer deploy. De cero a en línea de una sentada.",
     "feat.h.cap": "Registries - UI real", "feat.i.h": "Login de superusuario", "feat.i.p": "Alta en la primera ejecución o <code>DOKK_USER</code> / <code>DOKK_PASSWORD</code>. Datos en <code>/var/lib/dokk</code>.",
     "feat.j.h": "Tres idiomas", "feat.k.stamp": "Próximamente", "feat.k.h": "Métodos de deploy", "feat.k.p": "Hoy, imágenes Docker de cualquier registry. Después, git push, Dockerfile y buildpacks.",
-    "req.eyebrow": "Requisitos", "req.title": "Cualquier Linux con root. Esa es la lista.", "req.lead": "dokk es un binario estático. Corre en cualquier distro e instala Dokku en cualquier distro: con el bootstrap oficial en Ubuntu y Debian, con Docker y el contenedor oficial de Dokku en el resto.",
-    "req.any": "Cualquier Linux, amd64 y arm64", "req.any.p": "Rutas probadas: Ubuntu 22.04/24.04/26.04 y Debian 11/12/13. Las demás distros usan la instalación basada en Docker.", "req.more": "y otras",
-    "req.t1": "Arquitecturas", "req.t2": "Instala Dokku", "req.t2v": "Sí, en todas las distros", "req.t3": "Dokku existente", "req.t3v": "Se detecta y se reutiliza", "req.t4": "Método de instalación", "req.t4v": "bootstrap.sh oficial o contenedor oficial de Dokku",
-    "req.ram": "1 GB de RAM mínimo", "req.ram.p": "Dokku pide 1 GB o más. Con 2 GB vas cómodo con varias apps.",
+    "req.eyebrow": "Requisitos", "req.title": "Cualquier Linux con root. Esa es la lista.", "req.lead": "dokk es un binario estático para cualquier distro. Instala Docker con el script oficial donde está soportado; en el resto, instala Docker y dokk hace lo demás.",
+    "req.any": "Cualquier Linux, amd64 y arm64", "req.any.p": "Probado en Ubuntu 22.04/24.04/26.04 y Debian 11/12/13. Cualquier distro con Docker sirve.", "req.more": "y otras",
+    "req.t1": "Arquitecturas", "req.t2": "Instala Docker", "req.t2v": "Script oficial get.docker.com", "req.t3": "Docker existente", "req.t3v": "Se detecta y se reutiliza", "req.t4": "Corre sobre", "req.t4v": "Swarm de un nodo + Caddy",
+    "req.ram": "1 GB de RAM mínimo", "req.ram.p": "Con 2 GB vas cómodo con varias apps.",
     "req.disk": "~10 GB de disco", "req.disk.p": "Las imágenes Docker y las capas de build suman. Más si guardas muchos tags.",
-    "req.root": "Root (sudo)", "req.root.p": "Necesario para instalar Dokku y ejecutar sus comandos. El servicio corre como root.",
+    "req.root": "Root (sudo)", "req.root.p": "Necesario para manejar Docker. El servicio corre como root.",
     "req.ports": "Puertos 7070, 80, 443", "req.ports.p": "7070 para el panel (solo localhost por defecto), 80/443 para tus apps.",
     "faq.title": "Lo que todo el mundo pregunta primero.",
-    "faq.q1": "¿dokk sustituye a Dokku?", "faq.a1": "<p>No. dokk es un panel encima de Dokku. Cada acción de la interfaz es un comando real de Dokku ejecutado en el servidor, así que puedes seguir usando la CLI <code>dokku</code>, los plugins y git push en paralelo. Si quitas dokk, tus apps siguen funcionando.</p>",
-    "faq.q2": "Ya tengo Dokku. ¿Puedo usar dokk?", "faq.a2": "<p>Sí. El onboarding detecta la instalación existente y su versión, se salta el instalador y lista tus apps actuales. No cambia nada que no le pidas.</p>",
-    "faq.q3": "¿Es seguro exponer el puerto 7070?", "faq.a3": "<p>Por defecto dokk escucha en <code>127.0.0.1:7070</code>, así que no es accesible desde fuera. El acceso seguro más simple es un túnel SSH: <code>ssh -L 7070:127.0.0.1:7070 root@SERVIDOR</code> y abrir <code>http://localhost:7070</code>.</p><p>Si lo quieres en la red, ponlo detrás de un reverse proxy con TLS (nginx, Caddy, el propio Dokku) o instala con <code>DOKK_ADDR=0.0.0.0:7070</code> y restringe con un firewall. dokk tiene login de superusuario, pero corre como root: trátalo como un acceso SSH.</p>",
-    "faq.q4": "¿Funciona de verdad en mi distro?", "faq.a4": "<p>Sí. En Ubuntu y Debian dokk ejecuta el <code>bootstrap.sh</code> oficial de Dokku. En el resto (Fedora, RHEL, Rocky, Alma, Arch, openSUSE, Amazon Linux, etc.) instala Docker si hace falta y levanta el contenedor oficial de Dokku. En ambos casos el panel es el mismo.</p>",
-    "faq.q5": "¿Cómo actualizo o desinstalo?", "faq.a5": "<p>Actualizar: vuelve a ejecutar la línea de instalación. Descarga la última release y reinicia el servicio. Fija una versión con <code>DOKK_VERSION=v0.1.0</code>.</p><p>Desinstalar: <code>systemctl disable --now dokk &amp;&amp; rm /usr/local/bin/dokk /etc/systemd/system/dokk.service</code>. Los datos están en <code>/var/lib/dokk</code>. Dokku y tus apps quedan intactos.</p>",
+    "faq.q1": "¿Puedo tener staging y producción?", "faq.a1": "<p>Sí. Cada app tiene entornos: <code>prod</code> por defecto, más <code>qa</code>, <code>staging</code>… Cada uno con sus variables, dominios, versión, historial, certificado y red aislada. Nombres <code>a-z0-9</code>, hasta 16 caracteres, sin guion. En la CLI, añade <code>--env qa</code>.</p>",
+    "faq.q2": "¿Cómo corro una base de datos?", "faq.a2": "<p>Como una app: p. ej. <code>postgres:17</code> con un volumen y sin dominio. Las apps están aisladas por defecto, así que crea una red compartida y conecta las dos: <code>dokk network create pgnet</code>, <code>dokk network connect pgnet pg</code>, <code>dokk network connect pgnet web</code>. Las apps con volumen se actualizan en stop-first, con unos segundos sin servicio, para que dos instancias nunca compartan los datos.</p>",
+    "faq.q3": "¿Es seguro exponer el puerto 7070?", "faq.a3": "<p>Por defecto dokk escucha en <code>127.0.0.1:7070</code>, así que no es accesible desde fuera. El acceso seguro más simple es un túnel SSH: <code>ssh -L 7070:127.0.0.1:7070 root@SERVIDOR</code> y abrir <code>http://localhost:7070</code>.</p><p>Si lo quieres en la red, ponlo detrás de un reverse proxy con TLS o instala con <code>DOKK_ADDR=0.0.0.0:7070</code> y restringe con un firewall. dokk tiene login de superusuario, pero corre como root: trátalo como un acceso SSH.</p>",
+    "faq.q4": "¿Puedo usar mi propio certificado?", "faq.a4": "<p>Sí, solo desde el servidor: <code>dokk certs set web --cert cert.pem --key key.pem</code> (<code>show</code>, <code>remove</code> para volver a Let's Encrypt). El panel muestra el tipo y la caducidad; las claves privadas nunca pasan por el panel ni por su API.</p>",
+    "faq.q5": "¿Cómo actualizo o desinstalo?", "faq.a5": "<p>Actualizar: vuelve a ejecutar la línea de instalación. Descarga la última release y reinicia el servicio. Fija una versión con <code>DOKK_VERSION=v0.1.0</code>.</p><p>Desinstalar: <code>systemctl disable --now dokk &amp;&amp; rm /usr/local/bin/dokk /etc/systemd/system/dokk.service</code>. Los datos están en <code>/var/lib/dokk</code>. Tus servicios de Swarm siguen corriendo.</p>",
     "faq.q6": "¿Qué hace exactamente el instalador?", "faq.a6": "<p>Detecta la arquitectura, descarga la última release de GitHub, verifica el sha256 con <code>checksums.txt</code>, instala en <code>/usr/local/bin/dokk</code> y crea y arranca la unidad systemd <code>dokk</code>. Con <code>DOKK_NO_SERVICE=1</code> se salta el servicio. También puedes bajar <code>dokk_linux_amd64.tar.gz</code> o <code>dokk_linux_arm64.tar.gz</code> de la página de releases y hacerlo a mano.</p>",
-    "thanks.eyebrow": "Construido sobre", "thanks.title": "Sobre los hombros de dos grandes proyectos.", "thanks.lead": "dokk es una capa fina. El trabajo pesado, y casi todo el mérito, está aquí.",
-    "thanks.dokku": "El PaaS de código abierto que hace el trabajo de verdad: builds, deploys, nginx, certificados, gestión de procesos. Cada acción de dokk es un comando de Dokku. dokk existe solo porque Dokku y sus mantenedores llevan más de una década haciéndolo excelente. Gracias.",
+    "thanks.eyebrow": "Construido sobre", "thanks.title": "Sobre muy buenos proyectos.", "thanks.lead": "dokk es una capa fina. El trabajo pesado, y casi todo el mérito, está aquí.",
+    "thanks.engine": "Docker Swarm corre cada app como un servicio con health checks y rollback; Caddy enruta los dominios y obtiene y renueva los certificados. dokk es el panel encima.",
     "thanks.shablon.by": "de Gani Georgiev - MIT", "thanks.shablon": "Una librería de UI reactiva minúscula y sin build. Todo el frontend de dokk está escrito con ella: sin bundler, sin runtime de framework, solo módulos ES que sirve el binario en Go. Es un gusto trabajar con ella, y este panel sería más pesado y lento sin ella. Gracias, Gani.",
     "final.title": "Publica algo esta noche.", "final.lead": "Un comando en un servidor nuevo. Una pestaña del navegador para todo lo demás.",
-    "footer.left": "dokk - Licencia MIT - construido sobre <a href=\"https://dokku.com\">Dokku</a> y <a href=\"https://github.com/ganigeorgiev/shablon\">shablon</a>"
+    "footer.left": "dokk - Licencia MIT - construido sobre Docker, <a href=\"https://caddyserver.com\">Caddy</a> y <a href=\"https://github.com/ganigeorgiev/shablon\">shablon</a>"
   },
   "pt-BR": {
-    "meta.title": "dokk - um painel web para o Dokku, em um único binário",
-    "meta.desc": "dokk é um único binário em Go que transforma um servidor Linux zerado em um PaaS Dokku com painel web: instala o Dokku pra você, faz deploy de imagens Docker e mostra logs e métricas ao vivo.",
+    "meta.title": "dokk - um painel PaaS sobre Docker Swarm e Caddy, em um único binário",
+    "meta.desc": "dokk é um único binário em Go que transforma um servidor Linux zerado em uma pequena PaaS: Docker Swarm e Caddy com HTTPS automático, painel web, ambientes, logs e métricas.",
     "nav.after": "Depois de instalar", "nav.features": "Recursos", "nav.req": "Requisitos", "nav.faq": "FAQ",
     "copy": "Copiar", "copied": "Copiado", "frame.live": "DEMO AO VIVO", "frame.autoplay": "AUTOPLAY", "frame.loading": "carregando demo",
     "hero.pill": "Código aberto - MIT - um único binário em Go",
-    "hero.h1": "Do servidor à <em>PaaS com Dokku</em>, com um único binário.",
-    "hero.lead": "dokk é um painel web para o <a href=\"https://dokku.com\">Dokku</a>. Ele instala o Dokku pra você, te guia no primeiro deploy e depois fica como seu dashboard: apps, logs, versões, métricas do servidor. Não tem mais nada pra preparar.",
+    "hero.h1": "Do servidor zerado a uma <em>pequena PaaS</em>, com um único binário.",
+    "hero.lead": "O dokk prepara Docker Swarm e Caddy em um servidor, te guia no primeiro deploy e depois fica como seu dashboard: apps e seus ambientes, logs, versões, métricas do servidor. HTTPS automático.",
     "hero.m1": "Qualquer distro Linux", "hero.m3": "verificado com sha256", "hero.m4": "serviço systemd",
     "hero.releases": "Releases", "hero.docs": "Ler a documentação",
     "after.eyebrow": "Depois de instalar", "after.title": "O que acontece logo depois de rodar essa linha.",
     "after.lead": "Cinco passos, quase todos de um clique. A demo roda o onboarding de verdade; a lista é o que você vai ver.",
     "s1.h": "Instale o binário", "s1.p": "Detecta a arquitetura, baixa a release mais recente, confere o sha256, instala <code>/usr/local/bin/dokk</code> e sobe o serviço systemd <code>dokk</code>.",
     "s2.h": "Abra o painel e crie o superusuário", "s2.tag": "Primeira execução", "s2.p": "<code>ssh -L 7070:127.0.0.1:7070 root@SERVIDOR</code> e depois <code>http://localhost:7070</code>. A primeira tela pede nome, email e senha (ou use <code>DOKK_USER</code> / <code>DOKK_PASSWORD</code>).",
-    "s3.h": "O dokk instala o Dokku", "s3.tag": "Setup 1/6",
-    "s3.callout": "<b>Não tem Dokku no servidor? O dokk instala pra você.</b> Um clique roda o instalador oficial: <code>bootstrap.sh</code> no Ubuntu e no Debian, Docker mais o container oficial do Dokku em qualquer outra distro. Você acompanha o log ao vivo; leva alguns minutos. Já tem Dokku? Ele é detectado e reaproveitado.",
-    "s3.c1": "Buscando a versão mais recente", "s3.c2": "Instalando o Dokku", "s3.c3": "Verificando a instalação",
+    "s3.h": "O dokk prepara o servidor", "s3.tag": "Setup 1/6",
+    "s3.callout": "<b>Falta alguma coisa? O dokk instala.</b> Um clique configura o Docker, um Swarm de um nó, a rede <code>dokk</code> e o Caddy. Você acompanha o log ao vivo; leva alguns minutos. Já tem? É detectado e reaproveitado.",
+    "s3.c1": "Docker", "s3.c2": "Swarm + rede", "s3.c3": "Caddy",
     "s4.h": "Imagem, registry, app", "s4.tag": "Setup 2-5/6", "s4.p": "Domínio global e email pro Let's Encrypt. Imagem e tag, ex. <code>ghcr.io/user/app:1.0.0</code>; privada? faça login no Docker Hub, GHCR, GitLab ou outro registry. Depois nome, porta, variáveis (cole um <code>.env</code> inteiro) e HTTPS. <b>Criar app e fazer deploy</b>.",
     "s5.h": "Deploy ao vivo", "s5.tag": "Setup 6/6", "s5.p": "Cada fase e o log do build, em streaming. No fim, <b>Sua app está no ar</b>, com um botão pra abrir.",
     "s5.c1": "Baixando a imagem", "s5.c2": "Iniciando o container", "s5.c3": "Health checks", "s5.c4": "No ar",
-    "feat.eyebrow": "Recursos", "feat.title": "Tudo o que você faria por SSH.", "feat.lead": "O dokk não substitui o Dokku. Ele opera o Dokku, com os mesmos comandos que você digitaria, e mostra o que está acontecendo.",
+    "feat.eyebrow": "Recursos", "feat.title": "Tudo o que você faria por SSH.", "feat.lead": "Cada app é um serviço do Swarm atrás do Caddy. O dokk opera o Docker por você e mostra o que está acontecendo.",
     "feat.a.cap": "Detalhe da app - UI real", "feat.b.t": "Ao vivo, sem recarregar.", "feat.b.p": "Status, processos e consumo de cada app chegam por server-sent events. Nada pra atualizar na mão.",
     "feat.c.h": "Logs em streaming", "feat.c.p": "Seguir, pausar, limpar. Log de build por deploy, histórico de deploys, versões.",
     "feat.d.h": "Métricas do servidor", "feat.d.p": "CPU por núcleo, memória, disco. Cada card mostra a fatia da máquina que a app usa.",
     "feat.e.paste": "COLE O .ENV", "feat.e.h": "Editor de variáveis", "feat.e.p": "Adicione, edite, revele, copie. Cole um arquivo inteiro e ele vira linhas. Reinicia ao salvar, se você quiser.",
-    "feat.f.h": "Domínios e HTTPS", "feat.f.p": "Let's Encrypt direto do assistente. Validade em cada card, renovação em um clique, renovação automática.",
-    "feat.g.h": "Onboarding guiado", "feat.g.p": "Detecta o Dokku ou instala. Domínio, HTTPS, primeiro deploy. Do zero ao ar numa sentada só.",
+    "feat.f.h": "Domínios e HTTPS", "feat.f.p": "Let's Encrypt emitido e renovado pelo Caddy, nada para agendar. Certificado próprio pela CLI do servidor: <code>dokk certs set</code>.",
+    "feat.g.h": "Onboarding guiado", "feat.g.p": "Instala Docker, Swarm e Caddy se faltarem. Domínio, HTTPS, primeiro deploy. Do zero ao ar numa sentada só.",
     "feat.h.cap": "Registries - UI real", "feat.i.h": "Login de superusuário", "feat.i.p": "Cadastro na primeira execução ou <code>DOKK_USER</code> / <code>DOKK_PASSWORD</code>. Dados em <code>/var/lib/dokk</code>.",
     "feat.j.h": "Três idiomas", "feat.k.stamp": "Em breve", "feat.k.h": "Métodos de deploy", "feat.k.p": "Hoje, imagens Docker de qualquer registry. Depois, git push, Dockerfile e buildpacks.",
-    "req.eyebrow": "Requisitos", "req.title": "Qualquer Linux com root. É só isso.", "req.lead": "O dokk é um binário estático. Roda em qualquer distro e instala o Dokku em qualquer distro: com o bootstrap oficial no Ubuntu e no Debian, com Docker e o container oficial do Dokku nas demais.",
-    "req.any": "Qualquer Linux, amd64 e arm64", "req.any.p": "Caminhos testados: Ubuntu 22.04/24.04/26.04 e Debian 11/12/13. As outras distros usam a instalação via Docker.", "req.more": "e outras",
-    "req.t1": "Arquiteturas", "req.t2": "Instala o Dokku", "req.t2v": "Sim, em qualquer distro", "req.t3": "Dokku existente", "req.t3v": "Detectado e reaproveitado", "req.t4": "Método de instalação", "req.t4v": "bootstrap.sh oficial ou container oficial do Dokku",
-    "req.ram": "1 GB de RAM no mínimo", "req.ram.p": "O Dokku pede 1 GB ou mais. Com 2 GB dá pra rodar várias apps tranquilo.",
+    "req.eyebrow": "Requisitos", "req.title": "Qualquer Linux com root. É só isso.", "req.lead": "O dokk é um binário estático para qualquer distro. Instala o Docker com o script oficial onde é suportado; nas demais, instale o Docker e o dokk faz o resto.",
+    "req.any": "Qualquer Linux, amd64 e arm64", "req.any.p": "Testado no Ubuntu 22.04/24.04/26.04 e no Debian 11/12/13. Qualquer distro com Docker funciona.", "req.more": "e outras",
+    "req.t1": "Arquiteturas", "req.t2": "Instala o Docker", "req.t2v": "Script oficial get.docker.com", "req.t3": "Docker existente", "req.t3v": "Detectado e reaproveitado", "req.t4": "Roda sobre", "req.t4v": "Swarm de um nó + Caddy",
+    "req.ram": "1 GB de RAM no mínimo", "req.ram.p": "Com 2 GB dá pra rodar várias apps tranquilo.",
     "req.disk": "~10 GB de disco", "req.disk.p": "Imagens Docker e camadas de build somam. Mais se você guardar muitas tags.",
-    "req.root": "Root (sudo)", "req.root.p": "Necessário pra instalar o Dokku e rodar os comandos dele. O serviço roda como root.",
+    "req.root": "Root (sudo)", "req.root.p": "Necessário pra operar o Docker. O serviço roda como root.",
     "req.ports": "Portas 7070, 80, 443", "req.ports.p": "7070 pro painel (só localhost por padrão), 80/443 pras suas apps.",
     "faq.title": "O que todo mundo pergunta primeiro.",
-    "faq.q1": "O dokk substitui o Dokku?", "faq.a1": "<p>Não. O dokk é um painel em cima do Dokku. Cada ação na interface é um comando real do Dokku rodando no servidor, então você pode continuar usando a CLI <code>dokku</code>, os plugins e o git push junto. Se remover o dokk, suas apps continuam no ar.</p>",
-    "faq.q2": "Já tenho Dokku. Posso usar o dokk?", "faq.a2": "<p>Pode. O onboarding detecta a instalação existente e a versão, pula o instalador e lista as suas apps. Nada muda sem você pedir.</p>",
-    "faq.q3": "É seguro expor a porta 7070?", "faq.a3": "<p>Por padrão o dokk escuta em <code>127.0.0.1:7070</code>, então não é acessível de fora. O acesso seguro mais simples é um túnel SSH: <code>ssh -L 7070:127.0.0.1:7070 root@SERVIDOR</code> e abrir <code>http://localhost:7070</code>.</p><p>Se quiser na rede, coloque atrás de um reverse proxy com TLS (nginx, Caddy, o próprio Dokku) ou instale com <code>DOKK_ADDR=0.0.0.0:7070</code> e restrinja com firewall. O dokk tem login de superusuário, mas roda como root: trate como um acesso SSH.</p>",
-    "faq.q4": "Funciona mesmo na minha distro?", "faq.a4": "<p>Funciona. No Ubuntu e no Debian o dokk roda o <code>bootstrap.sh</code> oficial do Dokku. Nas outras (Fedora, RHEL, Rocky, Alma, Arch, openSUSE, Amazon Linux etc.) ele instala o Docker se precisar e sobe o container oficial do Dokku. Nos dois casos o painel é o mesmo.</p>",
-    "faq.q5": "Como atualizo ou desinstalo?", "faq.a5": "<p>Atualizar: rode a linha de instalação de novo. Ela baixa a release mais recente e reinicia o serviço. Fixe uma versão com <code>DOKK_VERSION=v0.1.0</code>.</p><p>Desinstalar: <code>systemctl disable --now dokk &amp;&amp; rm /usr/local/bin/dokk /etc/systemd/system/dokk.service</code>. Os dados ficam em <code>/var/lib/dokk</code>. O Dokku e as suas apps ficam intactos.</p>",
+    "faq.q1": "Dá pra ter staging e produção?", "faq.a1": "<p>Dá. Cada app tem ambientes: <code>prod</code> por padrão, mais <code>qa</code>, <code>staging</code>… Cada um com suas variáveis, domínios, versão, histórico, certificado e rede isolada. Nomes <code>a-z0-9</code>, até 16 caracteres, sem hífen. Na CLI, use <code>--env qa</code>.</p>",
+    "faq.q2": "Como rodo um banco de dados?", "faq.a2": "<p>Como uma app: ex. <code>postgres:17</code> com volume e sem domínio. As apps são isoladas por padrão, então crie uma rede compartilhada e conecte as duas: <code>dokk network create pgnet</code>, <code>dokk network connect pgnet pg</code>, <code>dokk network connect pgnet web</code>. Apps com volume atualizam em stop-first, com alguns segundos fora do ar, para duas instâncias nunca dividirem os dados.</p>",
+    "faq.q3": "É seguro expor a porta 7070?", "faq.a3": "<p>Por padrão o dokk escuta em <code>127.0.0.1:7070</code>, então não é acessível de fora. O acesso seguro mais simples é um túnel SSH: <code>ssh -L 7070:127.0.0.1:7070 root@SERVIDOR</code> e abrir <code>http://localhost:7070</code>.</p><p>Se quiser na rede, coloque atrás de um reverse proxy com TLS ou instale com <code>DOKK_ADDR=0.0.0.0:7070</code> e restrinja com firewall. O dokk tem login de superusuário, mas roda como root: trate como um acesso SSH.</p>",
+    "faq.q4": "Posso usar meu próprio certificado?", "faq.a4": "<p>Pode, só pelo servidor: <code>dokk certs set web --cert cert.pem --key key.pem</code> (<code>show</code>, <code>remove</code> para voltar ao Let's Encrypt). O painel mostra o tipo e a validade; a chave privada nunca passa pelo painel nem pela API.</p>",
+    "faq.q5": "Como atualizo ou desinstalo?", "faq.a5": "<p>Atualizar: rode a linha de instalação de novo. Ela baixa a release mais recente e reinicia o serviço. Fixe uma versão com <code>DOKK_VERSION=v0.1.0</code>.</p><p>Desinstalar: <code>systemctl disable --now dokk &amp;&amp; rm /usr/local/bin/dokk /etc/systemd/system/dokk.service</code>. Os dados ficam em <code>/var/lib/dokk</code>. Seus serviços do Swarm continuam rodando.</p>",
     "faq.q6": "O que o instalador faz exatamente?", "faq.a6": "<p>Detecta a arquitetura, baixa a release mais recente do GitHub, confere o sha256 com o <code>checksums.txt</code>, instala em <code>/usr/local/bin/dokk</code> e cria e sobe a unit systemd <code>dokk</code>. Com <code>DOKK_NO_SERVICE=1</code> ele pula o serviço. Você também pode baixar <code>dokk_linux_amd64.tar.gz</code> ou <code>dokk_linux_arm64.tar.gz</code> na página de releases e fazer na mão.</p>",
-    "thanks.eyebrow": "Construído sobre", "thanks.title": "Nos ombros de dois projetos muito bons.", "thanks.lead": "O dokk é uma camada fina. O trabalho pesado, e a maior parte do crédito, está aqui.",
-    "thanks.dokku": "O PaaS de código aberto que faz o trabalho de verdade: builds, deploys, nginx, certificados, gerência de processos. Cada ação do dokk é um comando do Dokku. O dokk só existe porque o Dokku e seus mantenedores o mantêm excelente há mais de uma década. Obrigado.",
+    "thanks.eyebrow": "Construído sobre", "thanks.title": "Em cima de projetos muito bons.", "thanks.lead": "O dokk é uma camada fina. O trabalho pesado, e a maior parte do crédito, está aqui.",
+    "thanks.engine": "O Docker Swarm roda cada app como um serviço com health checks e rollback; o Caddy roteia os domínios e obtém e renova os certificados. O dokk é o painel por cima.",
     "thanks.shablon.by": "de Gani Georgiev - MIT", "thanks.shablon": "Uma biblioteca de UI reativa minúscula e sem build. Todo o frontend do dokk é escrito com ela: sem bundler, sem runtime de framework, só módulos ES servidos pelo binário em Go. É um prazer trabalhar com ela, e este painel seria mais pesado e lento sem ela. Valeu, Gani.",
     "final.title": "Coloque algo no ar hoje à noite.", "final.lead": "Um comando num servidor novo. Uma aba do navegador pra todo o resto.",
-    "footer.left": "dokk - Licença MIT - construído sobre <a href=\"https://dokku.com\">Dokku</a> e <a href=\"https://github.com/ganigeorgiev/shablon\">shablon</a>"
+    "footer.left": "dokk - Licença MIT - construído sobre Docker, <a href=\"https://caddyserver.com\">Caddy</a> e <a href=\"https://github.com/ganigeorgiev/shablon\">shablon</a>"
   }};
 
   var LANGS = ["en", "es", "pt-BR"];

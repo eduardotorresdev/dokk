@@ -1410,7 +1410,7 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .page-app .back .icon { width: 20px; height: 20px; }
 .icon-back { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7.78 12.53a.75.75 0 0 1-1.06 0L2.47 8.28a.75.75 0 0 1 0-1.06l4.25-4.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L4.81 7h7.44a.75.75 0 0 1 0 1.5H4.81l2.97 2.97a.75.75 0 0 1 0 1.06Z'/%3E%3C/svg%3E"); }
 
-/* SSL na interna: selo + botão ghost compacto de renovar. */
+/* SSL na interna: selo somente leitura (tipo e validade). */
 .ssl-wrap { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; }
 .ssl-badge { --c: var(--ok); display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px;
     font-size: 12px; font-weight: 500; color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent);
@@ -1419,24 +1419,8 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .ssl-warn { --c: var(--warn); }
 .ssl-bad { --c: var(--bad); }
 .ssl-off { --c: var(--muted); }
-.ssl-renew { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 0; border-radius: 6px;
-    background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; transition: background .15s, color .15s; }
-.ssl-renew:hover:not(:disabled) { background: var(--surface); color: var(--fg); }
-.ssl-renew:disabled { opacity: .5; cursor: default; }
-.ssl-renew .icon { width: 11px; height: 11px; }
 .icon-lock { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 4a4 4 0 0 1 8 0v2h.25c.966 0 1.75.784 1.75 1.75v5.5A1.75 1.75 0 0 1 12.25 15h-8.5A1.75 1.75 0 0 1 2 13.25v-5.5C2 6.784 2.784 6 3.75 6H4Zm8.25 3.5h-8.5a.25.25 0 0 0-.25.25v5.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-5.5a.25.25 0 0 0-.25-.25ZM10.5 6V4a2.5 2.5 0 1 0-5 0v2Z'/%3E%3C/svg%3E"); }
 .icon-refresh { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z'/%3E%3C/svg%3E"); }
-
-/* Toggle de auto-renovação do SSL (ghost compacto, ao lado do Renovar). */
-.ssl-auto { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 7px; border: 0; border-radius: 6px;
-    background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; transition: background .15s, color .15s; }
-.ssl-auto:hover:not(:disabled) { background: var(--surface); color: var(--fg); }
-.ssl-auto:disabled { opacity: .5; cursor: default; }
-.ssl-auto-track { position: relative; width: 22px; height: 12px; border-radius: 999px; background: var(--off); transition: background .2s; }
-.ssl-auto-thumb { position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--card);
-    box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform .2s cubic-bezier(.3, 1.4, .5, 1); }
-.ssl-auto.on .ssl-auto-track { background: var(--accent); }
-.ssl-auto.on .ssl-auto-thumb { transform: translateX(10px); }
 
 /* CPU: cada núcleo é um big number próprio; o grupo não tem rótulo. */
 .stat-cores { display: contents; }
@@ -1508,6 +1492,11 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .detect-card { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
 .detect-head { display: flex; align-items: center; gap: 10px; }
 .detect-ok .detect-icon { width: 20px; height: 20px; color: var(--ok); }
+.engine-checks { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.engine-checks li { display: flex; align-items: center; gap: 8px; }
+.engine-checks li.ok { color: var(--fg); }
+.engine-checks li.ok .icon { color: var(--ok); }
+.engine-checks .icon { width: 14px; height: 14px; }
 .icon-check { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z'/%3E%3C/svg%3E"); }
 .code-block { margin: 0; padding: 12px 14px; border-radius: var(--radius); background: var(--surface); white-space: pre-wrap; word-break: break-all; }
 .deploy-status { display: flex; align-items: center; gap: 10px; }
@@ -1682,8 +1671,8 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 }
 
 /* app removal */
-/* card-destroying/badge-destroying: não confundir com o status "removing" do
-   dokku (container saindo), que já usa .card-removing/.badge-removing. */
+/* card-destroying/badge-destroying: não confundir com o status "removing"
+   (container saindo), que já usa .card-removing/.badge-removing. */
 .card-destroying { opacity: .5; filter: grayscale(.6); cursor: default; pointer-events: none; transition: opacity .3s; }
 .badge-destroying { --c: var(--muted); }
 .badge-destroying::before { display: none; }
@@ -1732,3 +1721,12 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .copy-row { display: grid; grid-template-columns: 96px 1fr auto; align-items: center; gap: 8px; font-size: 12.5px; }
 .copy-row code { min-width: 0; overflow-wrap: anywhere; padding: 3px 6px; border-radius: 6px; background: var(--surface); }
 .repo-provider { flex: none; width: auto; }
+
+/* Ambientes: badges por env no card, seletor no cabeçalho da app; redes. */
+.env-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
+.env-badge { font-size: 11px; padding: 1px 8px; text-decoration: none; font-family: var(--font-mono); }
+.env-select .input { padding: 4px 8px; font-size: 13px; width: auto; }
+.net-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.net { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.net .spacer { flex: 1; }
+.net-on .mono { color: var(--ok); }

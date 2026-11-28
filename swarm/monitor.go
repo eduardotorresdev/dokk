@@ -1,4 +1,4 @@
-package dokku
+package swarm
 
 import (
 	"context"
@@ -22,6 +22,16 @@ type AppWithHistory struct {
 	// Action é a ação em andamento na app (ex.: "destroy"), para a home
 	// mostrar o estado sem esperar a próxima coleta.
 	Action string `json:"action,omitempty"`
+	// Envs são todos os ambientes da app (o de cima, inclusive); os campos
+	// de cima são os do ambiente pedido (prod, ou o primeiro).
+	Envs []EnvApp `json:"envs,omitempty"`
+}
+
+// EnvApp é um ambiente na lista envs: Name é o nome do ambiente.
+type EnvApp struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	AppWithHistory
 }
 
 // Usage é quanto da máquina os containers da app consomem, em % (CPU sobre
@@ -37,8 +47,9 @@ type ChecksWithHistory struct {
 	History []string `json:"history"`
 }
 
-// Monitor consulta o dokku periodicamente, guarda o último estado de cada app
-// e o histórico dos últimos HistorySize status (em memória).
+// Monitor consulta o Swarm periodicamente, guarda o último estado de cada
+// ambiente e o histórico dos últimos HistorySize status (em memória). As
+// chaves internas são o nome do serviço (<app>-<env>, ver Ref.Service).
 type Monitor struct {
 	Client   *Client
 	Interval time.Duration
@@ -51,11 +62,11 @@ type Monitor struct {
 	// changed é fechado e substituído a cada coleta, acordando quem espera.
 	changed chan struct{}
 	poke    chan struct{}
-	// busy guarda a ação rodando em cada app (ver SetAction).
+	// busy guarda a ação rodando em cada ambiente (ver SetAction).
 	busy map[string]string
-	// removed guarda as apps tiradas por Remove: uma coleta que começou antes
-	// do destroy (ou que leu o cache velho de relatórios) ainda as traria de
-	// volta. Ficam escondidas até o dokku confirmar ou o prazo acabar.
+	// removed guarda os ambientes tirados por Remove: uma coleta que começou
+	// antes do remove ainda os traria de volta. Ficam escondidos até o Swarm
+	// confirmar ou o prazo acabar.
 	removed map[string]time.Time
 
 	// Cache da página interna, atualizado em segundo plano depois de cada
@@ -106,18 +117,19 @@ func (m *Monitor) refresh(ctx context.Context) {
 	defer m.notifyLocked()
 	m.lastErr = err
 	if err != nil {
-		log.Printf("dokku: falha ao listar apps: %v", err)
+		log.Printf("swarm: falha ao listar apps: %v", err)
 		return
 	}
 	apps = m.dropRemovedLocked(apps)
 	seen := map[string]bool{}
 	for _, a := range apps {
-		seen[a.Name] = true
-		h := append(m.history[a.Name], a.Checks.Status)
+		k := a.Ref().Service()
+		seen[k] = true
+		h := append(m.history[k], a.Checks.Status)
 		if len(h) > HistorySize {
 			h = h[len(h)-HistorySize:]
 		}
-		m.history[a.Name] = h
+		m.history[k] = h
 	}
 	for name := range m.history {
 		if !seen[name] {
@@ -127,12 +139,12 @@ func (m *Monitor) refresh(ctx context.Context) {
 	m.apps = apps
 }
 
-// RemovedTTL é por quanto tempo uma app removida fica escondida mesmo que a
-// coleta ainda a liste (o cache de relatórios do client dura ReportsMaxAge).
+// RemovedTTL é por quanto tempo um ambiente removido fica escondido mesmo
+// que a coleta ainda o liste.
 const RemovedTTL = 2 * ReportsMaxAge
 
-// dropRemovedLocked tira da coleta as apps removidas há pouco. A marca cai
-// quando o dokku já não lista a app ou quando o prazo acaba. Exige m.mu.
+// dropRemovedLocked tira da coleta os ambientes removidos há pouco. A marca
+// cai quando o Swarm já não lista o serviço ou quando o prazo acaba. Exige m.mu.
 func (m *Monitor) dropRemovedLocked(apps []App) []App {
 	if len(m.removed) == 0 {
 		return apps
@@ -140,8 +152,9 @@ func (m *Monitor) dropRemovedLocked(apps []App) []App {
 	listed := map[string]bool{}
 	out := make([]App, 0, len(apps))
 	for _, a := range apps {
-		listed[a.Name] = true
-		if at, ok := m.removed[a.Name]; ok && time.Since(at) < RemovedTTL {
+		k := a.Ref().Service()
+		listed[k] = true
+		if at, ok := m.removed[k]; ok && time.Since(at) < RemovedTTL {
 			continue
 		}
 		out = append(out, a)
@@ -160,45 +173,53 @@ func (m *Monitor) notifyLocked() {
 	m.changed = make(chan struct{})
 }
 
-// SetAction marca (ou, com label vazio, desmarca) a ação em andamento na
-// app e avisa os assinantes na hora.
-func (m *Monitor) SetAction(app, label string) {
+// SetAction marca (ou, com label vazio, desmarca) a ação em andamento no
+// ambiente e avisa os assinantes na hora.
+func (m *Monitor) SetAction(r Ref, label string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if label == "" {
-		delete(m.busy, app)
+		delete(m.busy, r.Service())
 	} else {
-		m.busy[app] = label
+		m.busy[r.Service()] = label
 	}
 	m.notifyLocked()
 }
 
-// Remove tira a app do snapshot imediatamente (depois de um destroy bem
-// sucedido), sem esperar a próxima coleta, e avisa os assinantes.
-func (m *Monitor) Remove(app string) {
+// remove tira do snapshot, na hora, os ambientes para os quais drop
+// devolve true (depois de um remove bem sucedido) e avisa os assinantes.
+func (m *Monitor) remove(drop func(App) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	apps := make([]App, 0, len(m.apps))
 	for _, a := range m.apps {
-		if a.Name != app {
+		if !drop(a) {
 			apps = append(apps, a)
+			continue
 		}
+		k := a.Ref().Service()
+		delete(m.history, k)
+		delete(m.busy, k)
+		m.removed[k] = time.Now()
 	}
 	if m.apps != nil {
 		m.apps = apps
 	}
-	delete(m.history, app)
-	delete(m.busy, app)
-	m.removed[app] = time.Now()
 	m.notifyLocked()
 }
 
-// Added desfaz a marca de Remove: uma app com o mesmo nome foi criada e
+// Remove tira todos os ambientes da app.
+func (m *Monitor) Remove(app string) { m.remove(func(a App) bool { return a.Name == app }) }
+
+// RemoveEnv tira um ambiente.
+func (m *Monitor) RemoveEnv(r Ref) { m.remove(func(a App) bool { return a.Ref() == r }) }
+
+// Added desfaz a marca de Remove: um ambiente com o mesmo nome foi criado e
 // deve aparecer na próxima coleta.
-func (m *Monitor) Added(app string) {
+func (m *Monitor) Added(r Ref) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.removed, app)
+	delete(m.removed, r.Service())
 }
 
 // Poke pede uma coleta fora do intervalo (depois de uma ação na app).
@@ -211,8 +232,37 @@ func (m *Monitor) Poke() {
 	}
 }
 
-// Apps devolve o último snapshot. Bloqueia até a primeira coleta terminar.
+// Apps devolve o último snapshot, uma entrada por app com os ambientes em
+// envs. Bloqueia até a primeira coleta terminar.
 func (m *Monitor) Apps(ctx context.Context) ([]AppWithHistory, error) {
+	flat, err := m.envs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []AppWithHistory{}
+	for i := 0; i < len(flat); {
+		j := i
+		for j < len(flat) && flat[j].Name == flat[i].Name {
+			j++
+		}
+		out = append(out, group(flat[i:j], 0))
+		i = j
+	}
+	return out, nil
+}
+
+// group monta a app com os campos do ambiente top e a lista envs.
+func group(envs []AppWithHistory, top int) AppWithHistory {
+	a := envs[top]
+	a.Envs = make([]EnvApp, len(envs))
+	for i, e := range envs {
+		a.Envs[i] = EnvApp{Name: e.Env, Status: e.Checks.Status, AppWithHistory: e}
+	}
+	return a
+}
+
+// envs devolve um AppWithHistory por ambiente, na ordem do ListApps.
+func (m *Monitor) envs(ctx context.Context) ([]AppWithHistory, error) {
 	select {
 	case <-m.refreshed:
 	case <-ctx.Done():
@@ -225,13 +275,14 @@ func (m *Monitor) Apps(ctx context.Context) ([]AppWithHistory, error) {
 	}
 	out := make([]AppWithHistory, len(m.apps))
 	for i, a := range m.apps {
+		k := a.Ref().Service()
 		out[i] = AppWithHistory{App: a, Checks: ChecksWithHistory{
 			Checks:  a.Checks,
-			History: append([]string(nil), m.history[a.Name]...),
+			History: append([]string(nil), m.history[k]...),
 		}}
-		out[i].Action = m.busy[a.Name]
+		out[i].Action = m.busy[k]
 		if m.details != nil {
-			out[i].Usage = appUsage(m.details.stats, a.Name)
+			out[i].Usage = appUsage(m.details.stats, k)
 		}
 	}
 	return out, nil
@@ -244,18 +295,35 @@ func (m *Monitor) Changed() <-chan struct{} {
 	return m.changed
 }
 
-// App devolve o último snapshot de uma app e se ela existe.
-func (m *Monitor) App(ctx context.Context, name string) (AppWithHistory, bool, error) {
-	apps, err := m.Apps(ctx)
+// App devolve o ambiente env da app (campos de cima) com todos os
+// ambientes em envs. ok=false se a app não existe; ambiente que não existe
+// numa app que existe vira EnvNotFoundError com os disponíveis.
+func (m *Monitor) App(ctx context.Context, name, env string) (AppWithHistory, bool, error) {
+	flat, err := m.envs(ctx)
 	if err != nil {
 		return AppWithHistory{}, false, err
 	}
-	for _, a := range apps {
+	var mine []AppWithHistory
+	top := -1
+	for _, a := range flat {
 		if a.Name == name {
-			return a, true, nil
+			if a.Env == env {
+				top = len(mine)
+			}
+			mine = append(mine, a)
 		}
 	}
-	return AppWithHistory{}, false, nil
+	if len(mine) == 0 {
+		return AppWithHistory{}, false, nil
+	}
+	if top < 0 {
+		avail := make([]string, len(mine))
+		for i, a := range mine {
+			avail[i] = a.Env
+		}
+		return AppWithHistory{}, true, &EnvNotFoundError{App: name, Env: env, Available: avail}
+	}
+	return group(mine, top), true, nil
 }
 
 // refreshDetails recoleta o cache da página interna; se uma coleta ainda
@@ -273,9 +341,9 @@ func (m *Monitor) refreshDetails(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	src, err := m.Client.CollectDetails(ctx, m.names())
+	src, err := m.Client.CollectDetails(ctx)
 	if err != nil {
-		log.Printf("dokku: falha ao coletar detalhes: %v", err)
+		log.Printf("swarm: falha ao coletar detalhes: %v", err)
 		return
 	}
 	m.mu.Lock()
@@ -288,19 +356,9 @@ func (m *Monitor) refreshDetails(ctx context.Context) {
 	}
 }
 
-func (m *Monitor) names() []string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	names := make([]string, len(m.apps))
-	for i, a := range m.apps {
-		names[i] = a.Name
-	}
-	return names
-}
-
-// Detail monta os detalhes de uma app a partir do cache. Só a primeira
+// Detail monta os detalhes de um ambiente a partir do cache. Só a primeira
 // chamada depois de subir o servidor espera a coleta inicial.
-func (m *Monitor) Detail(ctx context.Context, app string) (Detail, error) {
+func (m *Monitor) Detail(ctx context.Context, r Ref) (Detail, error) {
 	select {
 	case <-m.detailsReady:
 	case <-ctx.Done():
@@ -309,27 +367,25 @@ func (m *Monitor) Detail(ctx context.Context, app string) (Detail, error) {
 	m.mu.RLock()
 	src := m.details
 	m.mu.RUnlock()
-	return m.Client.BuildDetail(src, app, m.names()), nil
+	return m.Client.BuildDetail(src, r), nil
 }
 
-// RefreshConfig relê as variáveis de uma app para o cache (depois de um
-// config:set/unset), sem esperar a próxima coleta completa.
-func (m *Monitor) RefreshConfig(ctx context.Context, app string) {
-	vars, err := m.Client.Config(ctx, app)
+// RefreshConfig relê o serviço para o cache (depois de mudar variáveis),
+// sem esperar a próxima coleta completa.
+func (m *Monitor) RefreshConfig(ctx context.Context, r Ref) {
+	s, err := m.Client.get(ctx, r)
 	if err != nil {
 		return
 	}
-	// O cache de variáveis do client está velho: a próxima coleta relê tudo.
-	m.Client.Invalidate()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.details != nil {
-		m.details = m.details.withConfig(app, vars)
+		m.details = m.details.withService(s)
 	}
 }
 
-// Config devolve as variáveis de uma app (com valores) do cache.
-func (m *Monitor) Config(ctx context.Context, app string) (map[string]string, error) {
+// Config devolve as variáveis de um ambiente (com valores) do cache.
+func (m *Monitor) Config(ctx context.Context, r Ref) (map[string]string, error) {
 	select {
 	case <-m.detailsReady:
 	case <-ctx.Done():
@@ -337,20 +393,17 @@ func (m *Monitor) Config(ctx context.Context, app string) (map[string]string, er
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	vars := make(map[string]string, len(m.details.configs[app]))
-	for k, v := range m.details.configs[app] {
-		vars[k] = v
-	}
-	return vars, nil
+	s, _ := m.details.find(r)
+	return s.env(), nil
 }
 
-// appUsage soma o docker stats dos containers <app>.* (inclusive os que
-// ainda estão saindo, que também pesam na máquina).
-func appUsage(stats map[string]containerStats, app string) *Usage {
+// appUsage soma o docker stats dos containers das tasks (<serviço>.<slot>.<id>,
+// inclusive os que ainda estão saindo, que também pesam na máquina).
+func appUsage(stats map[string]containerStats, svc string) *Usage {
 	var u Usage
 	found := false
 	for name, s := range stats {
-		if !strings.HasPrefix(name, app+".") {
+		if !strings.HasPrefix(name, svc+".") {
 			continue
 		}
 		found = true

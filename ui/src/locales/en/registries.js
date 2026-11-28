@@ -11,7 +11,7 @@ export default {
     "registries.row.connected": "connected",
     "registries.row.logout.title": "Log out of registry",
     "registries.logout.confirm.title": "Log out of {server}?",
-    "registries.logout.confirm.text": "Dokku will no longer be able to pull private images from this registry. Apps already running keep running.",
+    "registries.logout.confirm.text": "The server will no longer be able to pull private images from this registry. Apps already running keep running.",
     "registries.logout.confirm.submit": "Log out",
     "registries.form.title": "Add registry",
     "registries.form.provider.label": "Provider",

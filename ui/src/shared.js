@@ -37,7 +37,7 @@ export function timeAgo(iso) {
 }
 
 const MAX_VERSION = 22
-export const HISTORY_SIZE = 24 // igual a dokku.HistorySize
+export const HISTORY_SIZE = 24 // igual a swarm.HistorySize
 
 // Encurta pelo meio para manter o começo (registry/repo) e o fim (tag).
 export function truncateMiddle(text, max) {
@@ -47,7 +47,7 @@ export function truncateMiddle(text, max) {
 }
 
 // Rótulo de cada ação em segundo plano enquanto roda.
-const ACTIONS = ["start", "stop", "restart", "config", "destroy", "rename", "install", "deploy", "ssl-renew"]
+const ACTIONS = ["start", "stop", "restart", "config", "destroy", "rename", "install", "deploy"]
 
 export function actionRunningLabel(name) {
     return ACTIONS.includes(name) ? tr(`common.action.running.${name}`) : tr("common.action.running.default")

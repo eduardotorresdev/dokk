@@ -11,7 +11,7 @@ export default {
     "registries.row.connected": "conectado",
     "registries.row.logout.title": "Cerrar sesión del registry",
     "registries.logout.confirm.title": "¿Cerrar sesión de {server}?",
-    "registries.logout.confirm.text": "Dokku ya no podrá descargar imágenes privadas de este registry. Las apps que ya están en línea siguen funcionando.",
+    "registries.logout.confirm.text": "El servidor ya no podrá descargar imágenes privadas de este registry. Las apps que ya están en línea siguen funcionando.",
     "registries.logout.confirm.submit": "Cerrar sesión",
     "registries.form.title": "Agregar registry",
     "registries.form.provider.label": "Proveedor",

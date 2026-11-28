@@ -1,4 +1,4 @@
-package dokku
+package swarm
 
 import (
 	"context"
@@ -48,13 +48,14 @@ func TestNormalizeRegistry(t *testing.T) {
 }
 
 func TestRegistries(t *testing.T) {
-	c := NewClient(&recRunner{})
-	c.HomeRoot = t.TempDir()
+	c := NewClient(&recRunner{}, "")
+	home := t.TempDir()
+	c.DockerConfig = filepath.Join(home, ".docker")
 	if list, err := c.Registries(); err != nil || list == nil || len(list) != 0 {
 		t.Fatalf("sem arquivo: %v %v", list, err)
 	}
-	must(t, os.MkdirAll(filepath.Join(c.HomeRoot, ".docker"), 0o700))
-	must(t, os.WriteFile(filepath.Join(c.HomeRoot, ".docker", "config.json"), []byte(`{"auths":{
+	must(t, os.MkdirAll(c.DockerConfig, 0o700))
+	must(t, os.WriteFile(filepath.Join(c.DockerConfig, "config.json"), []byte(`{"auths":{
 		"https://index.docker.io/v1/":{"auth":"`+b64("eduardo:x")+`"},
 		"ghcr.io":{"auth":"`+b64("bot:y")+`"},
 		"quay.io":{}}}`), 0o600))
@@ -71,16 +72,16 @@ func TestRegistries(t *testing.T) {
 
 func TestRegistryLogin(t *testing.T) {
 	r := &recRunner{}
-	c := NewClient(r)
+	c := NewClient(r, "")
 	must(t, c.RegistryLogin(context.Background(), "ghcr.io", "bot", "s3cr3t"))
 	call := r.calls[0]
-	if want := []string{"registry:login", "--global", "--password-stdin", "ghcr.io", "bot"}; !reflect.DeepEqual(call.args, want) {
+	if want := []string{"login", "--password-stdin", "-u", "bot", "ghcr.io"}; !reflect.DeepEqual(call.args, want) {
 		t.Fatalf("args: %v", call.args)
 	}
 	if call.stdin != "s3cr3t" || strings.Contains(strings.Join(call.args, " "), "s3cr3t") {
 		t.Fatalf("senha fora do stdin: %+v", call)
 	}
-	r.err = errors.New("dokku registry:login: exit 1: senha s3cr3t recusada")
+	r.err = errors.New("docker login: exit 1: senha s3cr3t recusada")
 	err := c.RegistryLogin(context.Background(), "ghcr.io", "bot", "s3cr3t")
 	if err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "***") {
 		t.Fatalf("erro vazou a senha: %v", err)
@@ -88,15 +89,15 @@ func TestRegistryLogin(t *testing.T) {
 	if err := c.RegistryLogin(context.Background(), "ghcr.io", "-bot", "x"); err == nil {
 		t.Fatal("usuário começando com - deveria falhar")
 	}
-	if _, err := NewClient(fakeRunner{}).runInput(context.Background(), "", "dokku"); err == nil {
+	if _, err := NewClient(fakeRunner{}, "").runInput(context.Background(), "", "docker"); err == nil {
 		t.Fatal("runner sem stdin deveria falhar")
 	}
 }
 
 func TestRegistryLogout(t *testing.T) {
 	r := &recRunner{}
-	must(t, NewClient(r).RegistryLogout(context.Background(), "https://ghcr.io/"))
-	if want := []string{"registry:logout", "--global", "ghcr.io"}; !reflect.DeepEqual(r.calls[0].args, want) {
+	must(t, NewClient(r, "").RegistryLogout(context.Background(), "https://ghcr.io/"))
+	if want := []string{"logout", "ghcr.io"}; !reflect.DeepEqual(r.calls[0].args, want) {
 		t.Fatalf("args: %v", r.calls[0].args)
 	}
 }

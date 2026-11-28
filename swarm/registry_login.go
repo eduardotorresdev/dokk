@@ -1,4 +1,4 @@
-package dokku
+package swarm
 
 import (
 	"context"
@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 )
 
-// Registry é um login global do dokku num registry (docker login do
-// usuário dokku). A senha nunca sai do servidor.
+// Registry é um login do docker do servidor num registry. A senha nunca
+// sai do servidor.
 type Registry struct {
 	Server   string `json:"server"`
 	Username string `json:"username"`
@@ -37,7 +38,7 @@ var registryRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$
 func ValidRegistry(s string) bool { return registryRe.MatchString(s) }
 
 // ValidRegistryUser e ValidRegistryPassword barram o que viraria flag ou
-// quebraria o stdin do registry:login.
+// quebraria o stdin do docker login.
 func ValidRegistryUser(u string) bool {
 	return u != "" && len(u) <= 256 && !strings.ContainsAny(u, " \t\r\n") && !strings.HasPrefix(u, "-")
 }
@@ -46,11 +47,11 @@ func ValidRegistryPassword(p string) bool {
 	return p != "" && len(p) <= 4096 && !strings.ContainsAny(p, "\r\n")
 }
 
-// Registries lista os logins de HomeRoot/.docker/config.json (auths),
+// Registries lista os logins do config.json do docker (auths),
 // ordenados por servidor. Sem arquivo: lista vazia, sem erro.
 func (c *Client) Registries() ([]Registry, error) {
 	out := []Registry{}
-	b, err := os.ReadFile(c.home() + "/.docker/config.json")
+	b, err := os.ReadFile(c.dockerConfigPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return out, nil
 	}
@@ -80,8 +81,8 @@ func (c *Client) Registries() ([]Registry, error) {
 	return out, nil
 }
 
-// RegistryLogin roda `registry:login --global --password-stdin <server> <user>`
-// com a senha no stdin. O erro nunca carrega a senha.
+// RegistryLogin roda `docker login --password-stdin -u <user> <server>` com
+// a senha no stdin. O erro nunca carrega a senha.
 func (c *Client) RegistryLogin(ctx context.Context, server, username, password string) error {
 	server = NormalizeRegistry(server)
 	switch {
@@ -92,19 +93,33 @@ func (c *Client) RegistryLogin(ctx context.Context, server, username, password s
 	case !ValidRegistryPassword(password):
 		return errors.New("senha ou token inválido")
 	}
-	_, err := c.runInput(ctx, password, "dokku", "registry:login", "--global", "--password-stdin", server, username)
+	_, err := c.runInput(ctx, password, "docker", "login", "--password-stdin", "-u", username, server)
 	if err != nil {
 		return &RegistryLoginError{Server: server, Stderr: strings.ReplaceAll(err.Error(), password, "***")}
 	}
 	return nil
 }
 
-// RegistryLogout roda `registry:logout --global <server>`.
+// RegistryLogout roda `docker logout <server>`.
 func (c *Client) RegistryLogout(ctx context.Context, server string) error {
 	server = NormalizeRegistry(server)
 	if !ValidRegistry(server) {
 		return errors.New("registry inválido")
 	}
-	_, err := c.Runner.Run(ctx, "dokku", "registry:logout", "--global", server)
+	_, err := c.Runner.Run(ctx, "docker", "logout", server)
 	return err
+}
+
+// DockerConfig é o diretório do config.json do docker; vazio = $DOCKER_CONFIG
+// ou ~/.docker (o mesmo que a CLI do docker usa).
+func (c *Client) dockerConfigPath() string {
+	dir := c.DockerConfig
+	if dir == "" {
+		dir = os.Getenv("DOCKER_CONFIG")
+	}
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".docker")
+	}
+	return filepath.Join(dir, "config.json")
 }

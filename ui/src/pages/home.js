@@ -206,6 +206,16 @@ function appCard(app) {
                 ? t.span({ className: "badge badge-destroying", title: () => tr("home.card.removing.title") }, t.span({ className: "spinner" }), t.span({ textContent: () => actionRunningLabel("destroy") }))
                 : statusBadge(status),
         ),
+        // Um badge pequeno por ambiente (só quando há mais de um); leva direto a ele.
+        app.envs?.length > 1 ? t.div({ className: "env-badges" }, ...app.envs.map((e) => {
+            const s = e.checks?.status ?? e.status ?? "unknown"
+            return t.a({
+                className: `badge badge-${s} env-badge`,
+                href: withBase(`/apps/${encodeURIComponent(app.name)}${e.name === "prod" ? "" : `?env=${e.name}`}`),
+                title: () => `${e.name}: ${statusLabel(s)}`,
+                textContent: e.name,
+            })
+        })) : null,
         t.div({ className: "card-domains-row" },
             t.div({ className: "card-domains" }, ...domains(app)),
             usage(app.usage)),
@@ -371,7 +381,7 @@ export function home() {
 
     // Primeira carga pelo fetch (pré-carregado no index.html); depois o
     // servidor empurra cada nova coleta via SSE.
-    // Sem apps (ou sem Dokku, quando /api/apps falha), pergunta ao servidor
+    // Sem apps (ou sem Docker, quando /api/apps falha), pergunta ao servidor
     // se o onboarding ainda é necessário e manda para lá.
     const checkOnboarding = () => fetch("/api/onboarding")
         .then((r) => r.ok ? r.json() : null)

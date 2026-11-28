@@ -86,7 +86,7 @@
     // ---------- estado: apps ----------
 
     // Uma app de exemplo: o que o monitor do dokk montaria a partir dos
-    // relatórios do Dokku e do docker.
+    // dados do docker/Swarm.
     const SEED = [
         {
             name: "shop-api", image: "ghcr.io/acme/api:1.8.2", domains: ["api.example.com"], procs: { web: 2 }, port: 5000,
@@ -112,21 +112,21 @@
         {
             name: "docs", image: "ghcr.io/acme/docs:2026.10.1", domains: ["docs.example.com"], procs: { web: 1 }, port: 80,
             deployedAgo: 3 * DAY + 5 * HOUR, cpu: 0.4, mem: 0.9, kind: "static",
-            env: { NGINX_GZIP: "on" },
+            env: { GZIP: "on" },
             versions: ["2026.10.1", "2026.09.3", "2026.09.2", "2026.09.1"],
         },
         {
             name: "status-page", image: "louislam/uptime-kuma:1.23.13", domains: ["status.example.com"], procs: { web: 1 }, port: 3001,
             deployedAgo: 12 * DAY, cpu: 1.6, mem: 2.2, kind: "status",
             env: { UPTIME_KUMA_PORT: "3001", TZ: "UTC" },
-            storage: [{ host: "/var/lib/dokku/data/storage/status-page/data", container: "/app/data", readonly: false }],
+            storage: [{ host: "/var/lib/dokk/storage/status-page/data", container: "/app/data", readonly: false }],
             versions: ["1.23.13", "1.23.12", "1.23.11", "1.23.10"],
         },
         {
             name: "grafana", image: "grafana/grafana:11.2.0", domains: ["grafana.example.com"], procs: { web: 1 }, port: 3000,
             deployedAgo: 6 * DAY + 3 * HOUR, cpu: 2.1, mem: 3.4, kind: "grafana",
             env: { GF_SERVER_ROOT_URL: "https://grafana.example.com", GF_SECURITY_ADMIN_PASSWORD: "s3cr3t-gr4f4n4" },
-            storage: [{ host: "/var/lib/dokku/data/storage/grafana/data", container: "/var/lib/grafana", readonly: false }],
+            storage: [{ host: "/var/lib/dokk/storage/grafana/data", container: "/var/lib/grafana", readonly: false }],
             versions: ["11.2.0", "11.1.4", "11.1.3", "11.0.1"],
         },
     ]
@@ -153,7 +153,7 @@
             lastCheck: now() - rand(1, 9) * SEC,
             usage: { cpu: s.cpu, mem: s.mem, baseCpu: s.cpu, baseMem: s.mem },
             kind: s.kind,
-            env: { ...(s.port ? { PORT: String(s.port) } : {}), ...s.env, DOKKU_APP_TYPE: "dockerfile" },
+            env: { ...(s.port ? { PORT: String(s.port) } : {}), ...s.env },
             services: s.services || [],
             storage: s.storage || [],
             tags: (s.versions || [tagOf(s.image)]).map((tag, i) => ({ tag, updated: deployedAt - 20 * MIN - i * rand(2, 9) * DAY })),
@@ -181,7 +181,7 @@
         return a
     }
 
-    // Um registro de build como o que o Dokku grava em data/builds/<app>/<id>.json,
+    // Um registro de build como o que o dokk grava por app,
     // com o roteiro do log (linhas e quando cada uma aparece).
     function makeBuild(a, source, image, startedAt, dur, finished) {
         const id = `${Math.floor(startedAt / 1000)}-${(buildSeq++).toString(36)}`
@@ -221,22 +221,15 @@
         layers.forEach((l, i) => add(1600 + i * 260, `${l}: Download complete`))
         layers.forEach((l, i) => add(2300 + i * 150, `${l}: Pull complete`))
         add(3100, `Digest: sha256:${hex(64)}`, `Status: Downloaded newer image for ${image}`)
-        add(3600, `-----> Building ${name} from Dockerfile`)
-        add(3900, "#0 building with \"default\" instance using docker driver", "#1 [internal] load build definition from Dockerfile", "#1 transferring dockerfile: 86B done", "#1 DONE 0.0s")
-        add(4700, `#2 [internal] load metadata for ${image}`, "#2 DONE 0.0s")
-        add(5300, `#3 [1/1] FROM ${image}`, "#3 CACHED")
-        add(5900, "#4 exporting to image", "#4 exporting layers done", `#4 writing image sha256:${hex(64)} done`, `#4 naming to docker.io/dokku/${name}:latest done`, "#4 DONE 0.1s")
-        add(7000, `-----> Releasing ${name}...`)
-        add(7400, `-----> Checking for predeploy task`, `       No predeploy task found, skipping`)
-        add(7900, `-----> Deploying ${name} via the docker-local scheduler...`)
-        add(8300, `-----> Deploying ${Object.keys(a.procs)[0] || "web"} (count=${Object.values(a.procs)[0]?.total || 1})`, `       Starting container ${name}.${Object.keys(a.procs)[0] || "web"}.1`)
-        add(9300, "=====> Processing deployment checks")
-        add(9700, `       Attempting pre-flight checks (${Object.keys(a.procs)[0] || "web"}.1)`, `       Waiting for 5 seconds (${Object.keys(a.procs)[0] || "web"}.1)`)
-        add(11200, `       Healthcheck succeeded name='port listening check' (${Object.keys(a.procs)[0] || "web"}.1)`, `       All checks successful (${Object.keys(a.procs)[0] || "web"}.1)`)
-        add(11800, `-----> Running post-deploy`, `-----> Checking for postdeploy task`, `       No postdeploy task found, skipping`)
-        if (a.domains.length) add(12300, `-----> Configuring ${a.domains[0]}...(using built-in template)`, a.ssl ? "-----> Creating https nginx.conf" : "-----> Creating http nginx.conf", "       Reloading nginx")
-        add(12900, "-----> Renaming containers", `       Renaming container ${name}.web.1 (${hex(12)}) to ${name}.web.1.${Math.floor(now() / 1000)}`)
-        add(13300, "=====> Application deployed:", ...(a.domains.length ? a.domains.map((d) => `       ${a.ssl ? "https" : "http"}://${d}`) : [`       (no domains: ${name} is an internal service)`]))
+        const proc = Object.keys(a.procs)[0] || "web"
+        add(3600, `-----> Updating service ${name}_${proc} to ${image}`)
+        add(4300, "       update order: start-first")
+        add(5600, `       ${proc}.1: preparing`, `       ${proc}.1: starting`)
+        add(9300, "=====> Health checks")
+        add(11200, `       ${proc}.1: healthy`, "       All checks successful")
+        if (a.domains.length) add(12300, `-----> Caddy: routing ${a.domains[0]}${a.ssl ? " (HTTPS)" : ""}`)
+        add(12900, `-----> Old task of ${name}_${proc} removed`)
+        add(13300, "=====> Application deployed:", ...(a.domains.length ? a.domains.map((d) => `       ${a.ssl ? "https" : "http"}://${d}`) : [`       (no domain)`]))
         return L
     }
 
@@ -252,7 +245,7 @@
         add(3000, "=====> Processing deployment checks")
         add(3600, "       Attempting pre-flight checks (web.1)", "       Waiting for 5 seconds (web.1)")
         add(6800, "       All checks successful (web.1)")
-        add(7600, "-----> Running post-deploy", "       Reloading nginx")
+        add(7600, "-----> Running post-deploy")
         add(8600, `=====> Application ${source === "ps:start" ? "started" : "restarted"}`)
         return L
     }
@@ -270,7 +263,7 @@
             "deploy-source": a.deployed || a.image ? "docker-image" : "",
             "git-sha": a.deployed ? a.image : "",
             "last-deploy-at": a.deployed ? iso(a.deployedAt) : null,
-            "proxy-type": "nginx",
+            "proxy-type": "caddy",
             domains: a.domains,
             ssl: a.ssl,
             processes: a.deployed ? a.procs : {},
@@ -298,7 +291,7 @@
                         process: p,
                         state: "running",
                         status: starting ? "Up 2 seconds (health: starting)" : `Up ${upFor(a.deployedAt)}`,
-                        image: `dokku/${a.name}:latest`,
+                        image: a.image,
                         created: iso(a.deployedAt),
                         cpu: `${cpu.toFixed(2)}%`,
                         memory: `${memMiB.toFixed(1)}MiB / 7.76GiB`,
@@ -312,7 +305,7 @@
                 const p = Object.keys(a.procs)[0]
                 containers.push({
                     name: `${a.name}.${p}.1.${Math.floor(now() / 1000)}`, process: p, state: "running", status: "Up 3 hours",
-                    image: `dokku/${a.name}:latest`, created: iso(a.deployedAt - 3 * HOUR), cpu: "0.08%", memory: "61.2MiB / 7.76GiB", "mem-perc": "0.77%", retiring: true,
+                    image: a.image, created: iso(a.deployedAt - 3 * HOUR), cpu: "0.08%", memory: "61.2MiB / 7.76GiB", "mem-perc": "0.77%", retiring: true,
                 })
             }
         }
@@ -324,7 +317,7 @@
             ports: a.port && a.domains.length ? [`http:80:${a.port}`, ...(a.ssl ? [`https:443:${a.port}`] : [])] : [],
             storage: a.storage,
             ssl: a.ssl
-                ? { enabled: true, "expires-at": iso(a.sslExpires), issuer: "Let's Encrypt R11", hostnames: a.domains }
+                ? { enabled: true, "expires-at": iso(a.sslExpires), issuer: "Let's Encrypt R11", hostnames: a.domains, kind: "auto" }
                 : { enabled: false, "expires-at": "", issuer: "", hostnames: [] },
             "config-keys": Object.keys(a.env).sort(),
             builds: a.builds.slice(0, 20).map(buildJSON),
@@ -380,7 +373,6 @@
         { server: "docker.io", username: "acmebot" },
         { server: "ghcr.io", username: "ana-acme" },
     ]
-    let autoRenew = true
 
     // ---------- eventos (SSE /api/events) ----------
 
@@ -438,7 +430,7 @@
             if (name === "stop") {
                 a.status = "suspended"
                 for (const p of Object.values(a.procs)) p.running = 0
-            } else if (name !== "ssl-renew") {
+            } else {
                 for (const p of Object.values(a.procs)) p.running = p.total
                 a.status = "starting"
                 setTimeout(() => { if (!a.busy && a.status === "starting") { a.status = "healthy"; changed() } }, 2500)
@@ -516,13 +508,11 @@
         return {
             needed: false,
             done: true,
-            "dokku-seen": true,
-            dokku: { installed: true, version: "0.35.12" },
-            host: { os: "ubuntu", "os-version": "24.04", arch: "amd64", root: true, "can-install": true, method: "bootstrap" },
+            host: { os: "ubuntu", "os-version": "24.04", arch: "amd64", root: true, "can-install": true },
+            engine: { docker: true, version: "27.3.1", swarm: true, network: true, proxy: true },
             "global-domains": [DOMAIN],
             "suggested-domain": DOMAIN,
-            letsencrypt: true,
-            "letsencrypt-email": true,
+            "acme-email": "ana@acme.dev",
             apps: apps.size,
             registries: registries.length,
             job: null,
@@ -544,7 +534,7 @@
             .map((b, i) => ({
                 sha: hex(40),
                 date: iso(b.started_at + 4 * SEC),
-                author: "Dokku",
+                author: "dokk",
                 message: `Deploy image ${b.image}`,
                 image: b.image,
                 current: i === 0,
@@ -562,16 +552,12 @@
         if (path === "/api/login" || path === "/api/setup") return ok({ name: "Ana", email: "ana@acme.dev" })
         if (path === "/api/logout") return ok({})
         if (path === "/api/host") return ok(hostJSON())
-        if (path === "/api/onboarding/seen") return ok({ "dokku-seen": true })
         if (path === "/api/onboarding" && method === "GET") return ok(onboardingStatus())
         if (path === "/api/onboarding/done") return ok({ done: true })
-        if (path === "/api/onboarding/dokku-seen") return ok({ "dokku-seen": true })
         if (path === "/api/onboarding/job") return ok({ job: null, lines: [], next: 0, truncated: false })
-        if (path.startsWith("/api/onboarding/")) return { status: 409, body: { error: "Dokku is already installed" } }
-        if (path === "/api/ssl/autorenew") {
-            if (method === "PUT") autoRenew = !!body?.enabled
-            return ok({ enabled: autoRenew })
-        }
+        if (path.startsWith("/api/onboarding/")) return { status: 409, body: { error: "the server is already set up" } }
+        if (path === "/api/github" || path === "/api/gitlab") return ok({})
+        if (path === "/api/networks" && method === "GET") return ok([{ name: "shared", apps: [], private: false }])
         if (path === "/api/registries") {
             if (method === "POST") {
                 const server = String(body?.server || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "").replace(/^(index\.)?docker\.io$|^registry-1\.docker\.io$|^hub\.docker\.com$/, "docker.io")
@@ -646,6 +632,7 @@
             if (!restart) return ok({})
             return run(runAction(a, "config", { ms: 7000, source: "ps:restart" }))
         }
+        if (rest === "repo" && method === "GET") return ok({ repo: null, installed: false, provider: null, tagFormat: "v{version}" })
         if (rest === "versions") return ok(versionsJSON(a))
         if (rest === "releases") return ok(releasesJSON(a))
         if (rest === "install" && method === "POST") {
@@ -678,10 +665,10 @@
             const b = a.builds.find((x) => x.id === m[1])
             return b ? { status: 200, text: buildText(b) } : { status: 404, body: { error: "log not found" } }
         }
-        if (["start", "stop", "restart", "ssl-renew"].includes(rest) && method === "POST") {
-            const ms = { start: 6500, stop: 4500, restart: 8000, "ssl-renew": 6000 }[rest]
+        if (["start", "stop", "restart"].includes(rest) && method === "POST") {
+            const ms = { start: 6500, stop: 4500, restart: 8000 }[rest]
             const source = { start: "ps:start", restart: "ps:restart" }[rest] || null
-            return run(runAction(a, rest, { ms, source, onDone: rest === "ssl-renew" ? () => { a.ssl = true; a.sslExpires = now() + 90 * DAY } : null }))
+            return run(runAction(a, rest, { ms, source, onDone: null }))
         }
         return err(404, "appNotFound")
     }
@@ -765,7 +752,7 @@
             const a = apps.get(decodeURIComponent(m[1]))
             if (!a) return null
             es._open()
-            // As últimas linhas primeiro (como `dokku logs --tail`), depois ao vivo.
+            // As últimas linhas primeiro (como `docker service logs --tail`), depois ao vivo.
             const t0 = now()
             const backlog = Array.from({ length: 140 }, (_, i) => logLine(a, t0 - (140 - i) * rand(1200, 3800)))
             backlog.sort((x, y) => x.t - y.t)

@@ -1,4 +1,4 @@
-package dokku
+package swarm
 
 import (
 	"crypto/tls"

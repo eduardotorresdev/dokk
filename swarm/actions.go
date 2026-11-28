@@ -1,0 +1,606 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Nome de variável aceito (evita injetar flags ou "=").
+var configKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func ValidConfigKey(k string) bool { return configKey.MatchString(k) }
+
+var appName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+func ValidAppName(n string) bool { return appName.MatchString(n) }
+
+// placeholderImage segura o serviço de uma app criada sem imagem: com zero
+// réplicas e --no-resolve-image nada é baixado nem roda.
+const placeholderImage = "busybox:latest"
+
+// deployTimeout é quanto um deploy espera as tasks subirem.
+const deployTimeout = 5 * time.Minute
+
+// Spec é o que o dokk define num serviço. Criar, renomear e criar ambiente
+// passam todos por createArgs.
+type Spec struct {
+	Ref      Ref
+	Image    string
+	Env      map[string]string
+	Labels   map[string]string
+	Mounts   []Mount
+	Networks []string // redes do usuário, além da privada
+	Ports    []string // "8080:80[/udp]" publicadas no host (mode=host)
+	Replicas int
+}
+
+// updateOrder: com volume o container antigo para antes (dois processos no
+// mesmo diretório de dados corrompem um banco); sem volume, start-first.
+func updateOrder(mounts int) string {
+	if mounts > 0 {
+		return "stop-first"
+	}
+	return "start-first"
+}
+
+func mountArg(m Mount) string {
+	typ := "volume"
+	if strings.HasPrefix(m.Host, "/") {
+		typ = "bind"
+	}
+	s := "type=" + typ + ",source=" + m.Host + ",target=" + m.Container
+	if m.Readonly {
+		s += ",readonly"
+	}
+	return s
+}
+
+func createArgs(s Spec) []string {
+	args := []string{"service", "create", "--detach", "--with-registry-auth",
+		"--name", s.Ref.Service(),
+		"--label", LabelApp + "=" + s.Ref.App, "--label", LabelEnv + "=" + s.Ref.Env,
+		"--network", s.Ref.Network(),
+		"--replicas", strconv.Itoa(s.Replicas),
+		"--update-order", updateOrder(len(s.Mounts)), "--update-failure-action", "rollback", "--update-monitor", "10s",
+		"--rollback-order", updateOrder(len(s.Mounts)),
+	}
+	for _, k := range sortedKeys(s.Labels) {
+		args = append(args, "--label", k+"="+s.Labels[k])
+	}
+	for _, n := range s.Networks {
+		args = append(args, "--network", n)
+	}
+	for _, k := range sortedKeys(s.Env) {
+		args = append(args, "--env", k+"="+s.Env[k])
+	}
+	for _, m := range s.Mounts {
+		args = append(args, "--mount", mountArg(m))
+	}
+	for _, p := range s.Ports {
+		args = append(args, "--publish", publishArg(p))
+	}
+	image := s.Image
+	if image == "" {
+		image = placeholderImage
+		args = append(args, "--no-resolve-image")
+	}
+	return append(args, image)
+}
+
+// publishArg: "8080:80/tcp" → mode=host (sem a malha de ingress).
+func publishArg(p string) string {
+	ports, proto, _ := strings.Cut(p, "/")
+	pub, target, _ := strings.Cut(ports, ":")
+	s := "published=" + pub + ",target=" + target + ",mode=host"
+	if proto != "" {
+		s += ",protocol=" + proto
+	}
+	return s
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// specOf reconstrói a Spec de um serviço existente (rename recria o
+// serviço com o mesmo spec). nets mapeia ID → nome das redes.
+func specOf(s service, nets map[string]string) Spec {
+	sp := Spec{Ref: s.ref(), Env: s.env(), Labels: map[string]string{}, Replicas: s.replicas(), Mounts: mountsOf(s), Ports: portsOf(s)}
+	for k, v := range s.Spec.Labels {
+		if k != LabelApp && k != LabelEnv && strings.HasPrefix(k, "dokk.") {
+			sp.Labels[k] = v
+		}
+	}
+	if sp.Labels[LabelImage] != "" {
+		sp.Image = s.Spec.TaskTemplate.ContainerSpec.Image
+	}
+	for _, n := range s.Spec.TaskTemplate.Networks {
+		if name := nets[n.Target]; name != "" && name != sp.Ref.Network() {
+			sp.Networks = append(sp.Networks, name)
+		}
+	}
+	return sp
+}
+
+func mountsOf(s service) []Mount {
+	out := []Mount{}
+	for _, m := range s.Spec.TaskTemplate.ContainerSpec.Mounts {
+		out = append(out, Mount{Host: m.Source, Container: m.Target, Readonly: m.ReadOnly})
+	}
+	return out
+}
+
+func portsOf(s service) []string {
+	out := []string{}
+	if s.Spec.EndpointSpec == nil {
+		return out
+	}
+	for _, p := range s.Spec.EndpointSpec.Ports {
+		v := fmt.Sprintf("%d:%d", p.PublishedPort, p.TargetPort)
+		if p.Protocol != "" && p.Protocol != "tcp" {
+			v += "/" + p.Protocol
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// get devolve o serviço do ambiente ou EnvNotFoundError com os ambientes
+// que a app tem.
+func (c *Client) get(ctx context.Context, r Ref) (service, error) {
+	s, ok, err := c.inspect(ctx, r.Service())
+	if err != nil {
+		return s, err
+	}
+	if !ok || s.ref() != r {
+		envs, _ := c.Envs(ctx, r.App)
+		return s, &EnvNotFoundError{App: r.App, Env: r.Env, Available: envs}
+	}
+	return s, nil
+}
+
+// Envs lista os ambientes de uma app (prod primeiro).
+func (c *Client) Envs(ctx context.Context, app string) ([]string, error) {
+	snap, err := c.services(ctx)
+	if err != nil {
+		return nil, err
+	}
+	envs := []string{}
+	for _, s := range snap.services {
+		if r := s.ref(); r.App == app && r.Valid() {
+			envs = append(envs, r.Env)
+		}
+	}
+	sort.Slice(envs, func(i, j int) bool { return envLess(envs[i], envs[j]) })
+	return envs, nil
+}
+
+// Config devolve as variáveis do ambiente com os valores.
+func (c *Client) Config(ctx context.Context, r Ref) (map[string]string, error) {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return s.env(), nil
+}
+
+// update roda `docker service update` e espera o rollout. Um rollout que o
+// Swarm reverteu (task caiu, HEALTHCHECK falhou) vira DeployRolledBackError.
+// wait=false volta logo depois de agendar.
+func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) error {
+	before, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	argv := append([]string{"service", "update", "--with-registry-auth"}, args...)
+	if !wait {
+		_, err := c.Runner.Run(ctx, "docker", append(argv, "--detach", r.Service())...)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, deployTimeout)
+	defer cancel()
+	// --detach=false espera o Swarm convergir (ou reverter) e sai 0 nos dois.
+	if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach=false", "--quiet", r.Service())...); err != nil {
+		return err
+	}
+	after, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	if u := after.UpdateStatus; u != nil && strings.HasPrefix(u.State, "rollback") && startedAfter(after, before) {
+		return &DeployRolledBackError{Service: r.Service(), Message: u.Message}
+	}
+	return c.waitRunning(ctx, r)
+}
+
+func startedAfter(after, before service) bool {
+	a := after.UpdateStatus
+	if a == nil || a.StartedAt == nil {
+		return false
+	}
+	b := before.UpdateStatus
+	return b == nil || b.StartedAt == nil || a.StartedAt.After(*b.StartedAt)
+}
+
+// waitRunning espera as réplicas pedidas rodarem. Tasks falhando em
+// sequência (imagem quebrada no primeiro deploy, sem versão anterior para
+// voltar) viram DeployFailedError com o erro da task.
+func (c *Client) waitRunning(ctx context.Context, r Ref) error {
+	for {
+		s, err := c.get(ctx, r)
+		if err != nil {
+			return err
+		}
+		want := s.replicas()
+		out, err := c.Runner.Run(ctx, "docker", "service", "ps", r.Service(), "--no-trunc", "--format", "{{.DesiredState}}|{{.CurrentState}}|{{.Error}}")
+		if err != nil {
+			return err
+		}
+		running, failed, lastErr := 0, 0, ""
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			f := strings.SplitN(l, "|", 3)
+			if len(f) < 3 {
+				continue
+			}
+			switch {
+			case f[0] == "Running" && strings.HasPrefix(f[1], "Running"):
+				running++
+			case strings.HasPrefix(f[1], "Failed") || strings.HasPrefix(f[1], "Rejected"):
+				failed++
+				if lastErr == "" {
+					lastErr = strings.Trim(f[2], `"`)
+				}
+			}
+		}
+		if running >= want {
+			return nil
+		}
+		if failed >= 3 {
+			return &DeployFailedError{Service: r.Service(), Message: lastErr}
+		}
+		select {
+		case <-ctx.Done():
+			return &DeployFailedError{Service: r.Service(), Message: "timeout: " + lastErr}
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// Install põe a imagem no ar (start-first, ou stop-first com volume) e
+// registra no histórico. Rollback é instalar uma imagem do histórico.
+func (c *Client) Install(ctx context.Context, r Ref, image string) error {
+	if _, ok := ParseImage(image); !ok {
+		return fmt.Errorf("imagem inválida: %q", image)
+	}
+	started := time.Now().UTC()
+	err := c.update(ctx, r, true, "--image", image, "--replicas", "1",
+		"--label-add", LabelImage+"="+image,
+		"--label-add", LabelDeployedAt+"="+started.Format(time.RFC3339))
+	c.record(r, Deploy{Image: image, Kind: "install", StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
+	// Num rollback o label volta junto com a imagem (mesmo update do spec).
+	return err
+}
+
+func deployStatus(err error) string {
+	if err != nil {
+		return "failed"
+	}
+	return "succeeded"
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// Rebuild reinicia as tasks com a mesma imagem (novo pull do digest).
+func (c *Client) Rebuild(ctx context.Context, r Ref) error {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	started := time.Now().UTC()
+	err = c.update(ctx, r, true, "--force", "--replicas", "1")
+	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
+	return err
+}
+
+// SetConfig grava uma variável (o Swarm sempre recria as tasks; com
+// restart=false não espera o rollout).
+func (c *Client) SetConfig(ctx context.Context, r Ref, key, value string, restart bool) error {
+	return c.SetConfigs(ctx, r, map[string]string{key: value}, restart)
+}
+
+// SetConfigs grava várias variáveis de uma vez. O erro nunca traz valores.
+func (c *Client) SetConfigs(ctx context.Context, r Ref, vars map[string]string, restart bool) error {
+	keys := sortedKeys(vars)
+	args := []string{}
+	for _, k := range keys {
+		if !ValidConfigKey(k) {
+			return fmt.Errorf("nome de variável inválido: %q", k)
+		}
+		args = append(args, "--env-add", k+"="+vars[k])
+	}
+	if err := c.update(ctx, r, restart, args...); err != nil {
+		var nf *EnvNotFoundError
+		if errors.As(err, &nf) {
+			return err
+		}
+		return &ConfigSetError{Keys: keys}
+	}
+	return nil
+}
+
+func (c *Client) UnsetConfig(ctx context.Context, r Ref, key string, restart bool) error {
+	if !ValidConfigKey(key) {
+		return fmt.Errorf("nome de variável inválido: %q", key)
+	}
+	if err := c.update(ctx, r, restart, "--env-rm", key); err != nil {
+		var nf *EnvNotFoundError
+		if errors.As(err, &nf) {
+			return err
+		}
+		return &ConfigSetError{Keys: []string{key}}
+	}
+	return nil
+}
+
+// PsAction: start/stop escalam para 1/0; restart força novas tasks.
+func (c *Client) PsAction(ctx context.Context, r Ref, action string) error {
+	switch action {
+	case "start":
+		return c.update(ctx, r, true, "--replicas", "1")
+	case "stop":
+		return c.update(ctx, r, true, "--replicas", "0")
+	case "restart":
+		return c.update(ctx, r, true, "--force")
+	}
+	return fmt.Errorf("ação desconhecida: %q", action)
+}
+
+// SetPort troca a porta do container para onde o Caddy manda.
+func (c *Client) SetPort(ctx context.Context, r Ref, port int) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("porta inválida: %d", port)
+	}
+	if err := c.update(ctx, r, false, "--label-add", LabelPort+"="+strconv.Itoa(port)); err != nil {
+		return err
+	}
+	return c.SyncProxy(ctx)
+}
+
+// SetDomains troca os domínios do ambiente e regenera o Caddyfile. Se o
+// Caddy recusar a config, os domínios antigos voltam.
+func (c *Client) SetDomains(ctx context.Context, r Ref, domains []string) error {
+	for _, d := range domains {
+		if !ValidDomain(d) {
+			return fmt.Errorf("domínio inválido: %q", d)
+		}
+	}
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	old := s.Spec.Labels[LabelDomains]
+	set := func(v string) error {
+		if v == "" {
+			return c.update(ctx, r, false, "--label-rm", LabelDomains)
+		}
+		return c.update(ctx, r, false, "--label-add", LabelDomains+"="+v)
+	}
+	if err := set(strings.Join(domains, " ")); err != nil {
+		return err
+	}
+	if err := c.SyncProxy(ctx); err != nil {
+		set(old)
+		return err
+	}
+	return nil
+}
+
+// SetMounts troca os volumes. A ordem de update acompanha (stop-first com
+// volume, start-first sem).
+func (c *Client) SetMounts(ctx context.Context, r Ref, mounts []Mount) error {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	args := []string{"--update-order", updateOrder(len(mounts)), "--rollback-order", updateOrder(len(mounts))}
+	for _, m := range s.Spec.TaskTemplate.ContainerSpec.Mounts {
+		args = append(args, "--mount-rm", m.Target)
+	}
+	for _, m := range mounts {
+		if !validMount(m) {
+			return fmt.Errorf("volume inválido: %q:%q", m.Host, m.Container)
+		}
+		args = append(args, "--mount-add", mountArg(m))
+	}
+	return c.update(ctx, r, s.Spec.Labels[LabelImage] != "", args...)
+}
+
+var volumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+var absPath = regexp.MustCompile(`^/[A-Za-z0-9_./-]*$`)
+
+// validMount: origem é volume nomeado ou caminho absoluto, destino absoluto,
+// sem vírgula ou "=" (que quebrariam o --mount).
+func validMount(m Mount) bool {
+	return (volumeName.MatchString(m.Host) || absPath.MatchString(m.Host)) && absPath.MatchString(m.Container) && m.Container != "/"
+}
+
+// Destroy remove todos os ambientes da app.
+func (c *Client) Destroy(ctx context.Context, app string) error {
+	envs, err := c.Envs(ctx, app)
+	if err != nil {
+		return err
+	}
+	for _, env := range envs {
+		if err := c.removeEnv(ctx, Ref{app, env}); err != nil {
+			return err
+		}
+	}
+	return c.SyncProxy(ctx)
+}
+
+// RemoveEnv remove um ambiente (o último leva a app junto).
+func (c *Client) RemoveEnv(ctx context.Context, r Ref) error {
+	if _, err := c.get(ctx, r); err != nil {
+		return err
+	}
+	if err := c.removeEnv(ctx, r); err != nil {
+		return err
+	}
+	return c.SyncProxy(ctx)
+}
+
+func (c *Client) removeEnv(ctx context.Context, r Ref) error {
+	if _, err := c.Runner.Run(ctx, "docker", "service", "rm", r.Service()); err != nil && !strings.Contains(err.Error(), "not found") {
+		return err
+	}
+	// O Caddy sai da rede antes de ela ser removida.
+	if err := c.SyncProxy(ctx); err != nil {
+		return err
+	}
+	c.removeNetwork(ctx, r.Network())
+	c.dropHistory(r)
+	c.removeCertFiles(r)
+	return nil
+}
+
+// removeNetwork tenta por alguns segundos: as tasks do serviço removido
+// ainda estão saindo da rede.
+func (c *Client) removeNetwork(ctx context.Context, name string) {
+	for i := 0; i < 15; i++ {
+		_, err := c.Runner.Run(ctx, "docker", "network", "rm", name)
+		if err == nil || strings.Contains(err.Error(), "not found") {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (c *Client) createNetwork(ctx context.Context, r Ref) error {
+	_, err := c.Runner.Run(ctx, "docker", "network", "create", "--driver", "overlay", "--attachable",
+		"--label", LabelApp+"="+r.App, "--label", LabelEnv+"="+r.Env, r.Network())
+	if err != nil && strings.Contains(err.Error(), "already exists") {
+		return nil
+	}
+	return err
+}
+
+// CreateEnv cria o serviço do ambiente (sem imagem: zero réplicas) com o
+// domínio padrão e a rede privada.
+func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
+	if !r.Valid() {
+		return fmt.Errorf("nome inválido: %q", r.Service())
+	}
+	if _, ok, err := c.inspect(ctx, r.Service()); err != nil || ok {
+		if ok {
+			return &EnvExistsError{App: r.App, Env: r.Env}
+		}
+		return err
+	}
+	if err := c.createNetwork(ctx, r); err != nil {
+		return err
+	}
+	labels := map[string]string{}
+	if d := c.DefaultDomain(r); d != "" {
+		labels[LabelDomains] = d
+	}
+	_, err := c.Runner.Run(ctx, "docker", createArgs(Spec{Ref: r, Labels: labels})...)
+	if err != nil {
+		return err
+	}
+	return c.SyncProxy(ctx)
+}
+
+// CreateApp cria a app com o ambiente prod.
+func (c *Client) CreateApp(ctx context.Context, name string) error {
+	return c.CreateEnv(ctx, Ref{name, DefaultEnv})
+}
+
+// DefaultDomain: <app>.<global> em prod, <app>-<env>.<global> nos outros.
+func (c *Client) DefaultDomain(r Ref) string {
+	g := c.Settings().Domain
+	if g == "" {
+		return ""
+	}
+	if r.Env == DefaultEnv {
+		return r.App + "." + g
+	}
+	return r.Service() + "." + g
+}
+
+// Rename recria cada ambiente com o mesmo spec sob o nome novo (o Swarm
+// não renomeia serviços). Volumes nomeados são reaproveitados.
+func (c *Client) Rename(ctx context.Context, app, to string) error {
+	if !ValidAppName(to) {
+		return fmt.Errorf("nome inválido: %q", to)
+	}
+	envs, err := c.Envs(ctx, app)
+	if err != nil {
+		return err
+	}
+	nets, err := c.networkNames(ctx)
+	if err != nil {
+		return err
+	}
+	for _, env := range envs {
+		from, next := Ref{app, env}, Ref{to, env}
+		if !next.Valid() {
+			return fmt.Errorf("nome inválido: %q", next.Service())
+		}
+		s, err := c.get(ctx, from)
+		if err != nil {
+			return err
+		}
+		sp := specOf(s, nets)
+		sp.Ref = next
+		// Domínio padrão acompanha o nome; domínio escolhido fica.
+		if sp.Labels[LabelDomains] == c.DefaultDomain(from) {
+			if d := c.DefaultDomain(next); d != "" {
+				sp.Labels[LabelDomains] = d
+			}
+		}
+		if err := c.createNetwork(ctx, next); err != nil {
+			return err
+		}
+		if _, err := c.Runner.Run(ctx, "docker", createArgs(sp)...); err != nil {
+			return err
+		}
+		if sp.Image != "" && sp.Replicas > 0 {
+			wctx, cancel := context.WithTimeout(ctx, deployTimeout)
+			err := c.waitRunning(wctx, next)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+		c.renameHistory(from, next)
+		c.renameCertFiles(from, next)
+		if _, err := c.Runner.Run(ctx, "docker", "service", "rm", from.Service()); err != nil {
+			return err
+		}
+		if err := c.SyncProxy(ctx); err != nil {
+			return err
+		}
+		c.removeNetwork(ctx, from.Network())
+	}
+	return nil
+}

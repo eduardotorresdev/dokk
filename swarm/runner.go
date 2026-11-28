@@ -1,6 +1,6 @@
-// Package dokku conversa com um servidor Dokku executando os comandos da CLI
-// no próprio servidor e converte os relatórios em structs.
-package dokku
+// Package swarm conversa com o Docker Swarm do servidor executando a CLI do
+// docker e converte as saídas em structs.
+package swarm
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Runner executa um comando (dokku, docker) e devolve o stdout.
+// Runner executa um comando (docker) e devolve o stdout.
 type Runner interface {
 	Run(ctx context.Context, name string, args ...string) (string, error)
 }

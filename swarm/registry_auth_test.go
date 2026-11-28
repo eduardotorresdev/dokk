@@ -1,4 +1,4 @@
-package dokku
+package swarm
 
 import (
 	"context"
@@ -88,7 +88,7 @@ func TestRegistryWWWAuthenticate(t *testing.T) {
 	os.MkdirAll(filepath.Join(home, ".docker"), 0o700)
 	cfg, _ := json.Marshal(map[string]any{"auths": map[string]any{host: map[string]string{"auth": basic}}})
 	os.WriteFile(filepath.Join(home, ".docker", "config.json"), cfg, 0o600)
-	c := &Client{Runner: &recRunner{}, HomeRoot: home}
+	c := &Client{Runner: &recRunner{}, DockerConfig: filepath.Join(home, ".docker")}
 	ref := ImageRef{Registry: host, Repo: "grp/sub/app"}
 
 	for _, m := range []string{"bearer", "basic", "open"} {

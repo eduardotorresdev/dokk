@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const LANGS = ["en", "es", "pt-BR"]
 const NAMESPACES = ["app", "auth", "common", "errors", "home", "onboarding", "registries", "settings"]
-const BUILT = ["common.status.", "common.action.running.", "onboarding.job.step.", "onboarding.dokku.reason.", "errors."]
+const BUILT = ["common.status.", "common.action.running.", "onboarding.job.step.", "onboarding.engine.reason.", "onboarding.engine.part.", "errors."]
 
 const src = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "../src"))
 const root = join(src, "locales")

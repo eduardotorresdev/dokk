@@ -1,7 +1,7 @@
 // Textos das telas de acesso: login e criação do superusuário (es).
 export default {
     "auth.login.title": "Iniciar sesión",
-    "auth.login.subtitle": "Accede al panel de tus apps en Dokku.",
+    "auth.login.subtitle": "Accede al panel de tus apps.",
     "auth.login.oauth.step": "Solicitud de acceso",
     "auth.login.oauth.title": "Inicia sesión para autorizar {client}",
     "auth.login.oauth.subtitle": "{client} pide acceso a este dokk. Inicia sesión para revisar la solicitud.",

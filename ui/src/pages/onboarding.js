@@ -10,14 +10,13 @@ import ptBR from "../locales/pt-BR/onboarding.js"
 register({ en, es, "pt-BR": ptBR })
 
 const SAVE_KEY = "dokk:onboarding"
-const INSTALL_TAG = "v0.38.31" // igual a dokku.InstallTag
 const MAX_TERM_LINES = 2000
 const RESUME_MS = 15 * 60 * 1000 // retoma o deploy salvo só até 15 min depois
 const PREPARE_MS = 2500 // tempo mínimo da animação "Preparando o ambiente"
 
 // Rótulos são getters: lidos dentro de bindings, seguem o idioma ativo.
 const STEPS = [
-    { key: "dokku", get label() { return tr("onboarding.steps.dokku") } },
+    { key: "engine", get label() { return tr("onboarding.steps.engine") } },
     { key: "configure", get label() { return tr("onboarding.steps.configure") } },
     { key: "method", get label() { return tr("onboarding.steps.method") } },
     { key: "image", get label() { return tr("onboarding.steps.image") } },
@@ -25,7 +24,7 @@ const STEPS = [
     { key: "deploy", get label() { return tr("onboarding.steps.deploy") } },
 ]
 
-// Métodos de deploy do Dokku; por enquanto só a imagem pronta funciona.
+// Métodos de deploy; por enquanto só a imagem pronta funciona.
 // icon: traços SVG (viewBox 24) desenhados em methodIcon.
 const METHODS = [
     {
@@ -72,7 +71,7 @@ const DEPLOY_PHASES = [
 const PHASE_CHECK = '<path d="m5 12.5 4.5 4.5L19 7.5"/>'
 const PHASE_FAIL = '<path d="M6 6l12 12M18 6 6 18"/>'
 
-// Fase atual (índice em DEPLOY_PHASES) a partir das marcas do Dokku no log;
+// Fase atual (índice em DEPLOY_PHASES) a partir das marcas no log do deploy;
 // a última marca encontrada vence.
 function phaseFromLog(text) {
     const s = text.toLowerCase()
@@ -102,12 +101,15 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 const enc = encodeURIComponent
 
+// Servidor pronto para receber apps: Docker, Swarm, rede "dokk" e Caddy.
+const ready = (s) => { const e = s?.engine; return !!(e?.docker && e.swarm && e.network && e.proxy) }
+
 // Passos das tarefas (Job.step) que o servidor manda como código.
-const JOB_STEPS = ["fetch-latest", "docker", "install", "verify", "domain", "ssh-key", "letsencrypt-plugin", "letsencrypt"]
+const JOB_STEPS = ["docker", "swarm", "network", "proxy", "domain", "acme-email"]
 const jobStep = (code) => !code ? tr("onboarding.job.preparing") : JOB_STEPS.includes(code) ? tr(`onboarding.job.step.${code}`) : code
 
 // Erros guardados para mostrar depois: texto do servidor (string, já
-// traduzido ou cru do dokku) ou { key, params } gerado aqui, traduzido na
+// traduzido ou cru do docker) ou { key, params } gerado aqui, traduzido na
 // hora de mostrar para seguir a troca de idioma.
 
 // Progresso salvo na aba: recarregar a página retoma o acompanhamento do deploy.
@@ -204,7 +206,7 @@ function envEditor(rows) {
 }
 
 // Primeira tela do assistente: servidor com ondas saindo enquanto o status
-// do Dokku chega.
+// do servidor chega.
 function preparing() {
     const icon = t.span({ className: "prepare-icon", "html-aria-hidden": "true" })
     icon.innerHTML = `<span class="prepare-ring"></span><span class="prepare-ring"></span>
@@ -256,11 +258,11 @@ export function onboarding() {
         loading: true,
         loadError: "",
         status: null,
-        fresh: false, // o Dokku foi instalado agora (mostra o passo Configuração)
-        seen: null, // GET /api/onboarding/seen: null até responder
-        skipDokku: false,
-        methodChosen: false, // o passo Imagem Docker só entra no stepper depois do método // o Dokku já foi detectado/instalado antes: some o passo Dokku
-        step: "dokku",
+        fresh: false, // o servidor foi preparado agora (mostra o passo Configuração)
+        seen: null, // servidor já pronto (Docker, Swarm, rede e Caddy): null até o status chegar
+        skipEngine: false, // servidor já pronto: some o passo Servidor
+        methodChosen: false, // o passo Imagem Docker só entra no stepper depois do método
+        step: "engine",
         mode: "", // "job": acompanhando install/configure
         job: null,
         jobError: "",
@@ -289,9 +291,6 @@ export function onboarding() {
         data.step = step
     }
 
-    // Lembra no servidor que o Dokku já foi visto, para o próximo "Nova app"
-    // começar direto no método de deploy.
-    const markSeen = () => api("POST", "/api/onboarding/dokku-seen", {}).catch(() => {})
 
     async function loadStatus() {
         const res = await fetch("/api/onboarding", { cache: "no-store" })
@@ -349,7 +348,6 @@ export function onboarding() {
                 }
                 await loadStatus().catch(() => {})
                 if (body.job.kind === "install") {
-                    markSeen()
                     data.fresh = true
                     go("configure")
                 } else go("method")
@@ -370,11 +368,11 @@ export function onboarding() {
             watchJob(job)
         } catch (err) {
             data.error = err.message
-            // A instalação falhou depois do pacote do dokku entrar: o retry
-            // volta 409 "já está instalado". Segue para a configuração.
+            // O servidor ficou pronto mesmo com o erro (ex.: 409 "já está
+            // pronto"): segue para a configuração.
             if (kind === "install") {
                 const s = await loadStatus().catch(() => null)
-                if (s?.dokku?.installed) {
+                if (ready(s)) {
                     data.fresh = true
                     go("configure")
                 }
@@ -416,60 +414,64 @@ export function onboarding() {
         )
     }
 
-    // ---------- passo: Dokku ----------
+    // ---------- passo: Servidor (Docker, Swarm, rede e Caddy) ----------
 
-    function dokkuStep() {
+    function engineStep() {
         const s = data.status
-        if (s.dokku.installed) markSeen()
-        if (s.dokku.installed && !data.fresh) {
+        const e = s.engine || {}
+        if (ready(s) && !data.fresh) {
             // Detectado: segue sozinho em 1,5s, a menos que o usuário mexa.
-            const cancel = later(() => data.step === "dokku" && go("method"), 1500)
-            const card = t.div({ className: "wizard-card detect-card detect-ok", onpointerdown: cancel, onkeydown: cancel },
+            const cancel = later(() => data.step === "engine" && go("method"), 1500)
+            return t.div({ className: "wizard-card detect-card detect-ok", onpointerdown: cancel, onkeydown: cancel },
                 t.div({ className: "detect-head" },
                     t.span({ className: "detect-icon icon icon-check" }),
-                    t.h2({ textContent: () => tr("onboarding.dokku.detected.title") }),
+                    t.h2({ textContent: () => tr("onboarding.engine.detected.title") }),
                 ),
-                t.p({ textContent: () => tr("onboarding.dokku.detected.text", { version: s.dokku.version }) }),
+                t.p({ textContent: () => tr("onboarding.engine.detected.text", { version: e.version || "" }) }),
                 t.div({ className: "wizard-actions" },
                     t.button({ type: "button", className: "btn btn-primary", textContent: () => tr("common.continue"), onclick: () => { cancel(); go("method") } }),
                 ),
             )
-            return card
         }
-        if (s.dokku.installed && data.fresh) {
+        if (ready(s)) {
             return t.div({ className: "wizard-card detect-card detect-ok" },
-                t.h2({ textContent: () => tr("onboarding.dokku.installed.title") }),
-                t.p({ textContent: () => tr("onboarding.dokku.installed.text", { version: s.dokku.version }) }),
+                t.h2({ textContent: () => tr("onboarding.engine.installed.title") }),
+                t.p({ textContent: () => tr("onboarding.engine.installed.text", { version: e.version || "" }) }),
                 t.div({ className: "wizard-actions" },
                     t.button({ type: "button", className: "btn btn-primary", textContent: () => tr("common.continue"), onclick: () => go("configure") }),
                 ),
             )
         }
         const host = s.host || {}
-        if (!host["can-install"]) {
+        // O que já existe aparece marcado; o install cuida do resto.
+        const parts = [["docker", e.docker], ["swarm", e.swarm], ["network", e.network], ["proxy", e.proxy]]
+        const checklist = t.ul({ className: "engine-checks" }, ...parts.map(([k, ok]) => t.li({ className: ok ? "ok" : "" },
+            t.span({ className: `icon ${ok ? "icon-check" : "icon-install"}` }), t.span({ textContent: () => tr(`onboarding.engine.part.${k}`) }))))
+        if (!e.docker && !host["can-install"]) {
             // O código do motivo é traduzido aqui; sem ele, vale o texto do servidor.
             const code = host["reason-code"]
             const reason = () => ["os", "arch", "root"].includes(code)
-                ? tr(`onboarding.dokku.reason.${code}`, { name: host["reason-arg"] || "" })
-                : host.reason || tr("onboarding.dokku.cannotInstall")
+                ? tr(`onboarding.engine.reason.${code}`, { name: host["reason-arg"] || "" })
+                : host.reason || tr("onboarding.engine.cannotInstall")
             return t.div({ className: "wizard-card" },
-                t.h2({ textContent: () => tr("onboarding.dokku.install.title") }),
+                t.h2({ textContent: () => tr("onboarding.engine.install.title") }),
                 t.p({ className: "form-error", textContent: reason }),
-                t.p({ className: "muted", textContent: () => tr("onboarding.dokku.manual") }),
-                t.pre({ className: "code-block mono", textContent: `wget -NP . https://dokku.com/install/${INSTALL_TAG}/bootstrap.sh\nsudo DOKKU_TAG=${INSTALL_TAG} bash bootstrap.sh` }),
+                t.p({ className: "muted", textContent: () => tr("onboarding.engine.manual") }),
+                t.pre({ className: "code-block mono", textContent: "curl -fsSL https://get.docker.com | sudo sh" }),
                 t.div({ className: "wizard-actions" },
-                    t.button({ type: "button", className: "btn btn-primary", textContent: () => tr("onboarding.dokku.recheck"), onclick: reload }),
+                    t.button({ type: "button", className: "btn btn-primary", textContent: () => tr("onboarding.engine.recheck"), onclick: reload }),
                 ),
             )
         }
         return t.div({ className: "wizard-card" },
-            t.h2({ textContent: () => tr("onboarding.dokku.install.title") }),
-            t.p({ textContent: () => tr(host.method === "docker" ? "onboarding.dokku.install.textDocker" : "onboarding.dokku.install.text") }),
+            t.h2({ textContent: () => tr("onboarding.engine.install.title") }),
+            t.p({ textContent: () => tr("onboarding.engine.install.text") }),
+            checklist,
             t.p({ className: "muted mono", textContent: `${host.os} ${host["os-version"]} · ${host.arch}` }),
             t.p({ className: "form-error", role: "alert", hidden: () => !data.error, textContent: () => errText(data.error) }),
             t.div({ className: "wizard-actions" },
                 t.button({ type: "button", className: "btn btn-primary", disabled: () => data.busy, onclick: () => startJob("install") },
-                    () => data.busy ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("onboarding.dokku.install.busy") })] : [t.span({ className: "icon icon-install" }), t.span({ textContent: () => tr("onboarding.dokku.install.submit") })]),
+                    () => data.busy ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("onboarding.engine.install.busy") })] : [t.span({ className: "icon icon-install" }), t.span({ textContent: () => tr("onboarding.engine.install.submit") })]),
             ),
         )
     }
@@ -478,11 +480,11 @@ export function onboarding() {
 
     function configureStep() {
         const s = data.status
-        const ui = store({ domain: s["suggested-domain"] || s["global-domains"]?.[0] || "", email: "", key: "" })
+        const ui = store({ domain: s["suggested-domain"] || s["global-domains"]?.[0] || "", email: s["acme-email"] || "" })
         const submit = (e) => {
             e.preventDefault()
-            const body = { domain: ui.domain.trim().toLowerCase(), "ssh-key": ui.key.trim(), "letsencrypt-email": ui.email.trim() }
-            if (!body.domain && !body["ssh-key"] && !body["letsencrypt-email"]) return go("method")
+            const body = { domain: ui.domain.trim().toLowerCase(), "acme-email": ui.email.trim() }
+            if (!body.domain && !body["acme-email"]) return go("method")
             startJob("configure", body)
         }
         return t.form({ className: "wizard-card", onsubmit: submit },
@@ -496,13 +498,6 @@ export function onboarding() {
                 t.span({ textContent: () => tr("onboarding.configure.email.label") }),
                 t.input({ className: "input", type: "email", placeholder: () => tr("onboarding.configure.email.placeholder"), value: ui.email, oninput: (e) => ui.email = e.target.value }),
                 t.small({ className: "muted", textContent: () => tr("onboarding.configure.email.hint") }),
-            ),
-            t.details({ className: "wizard-details" },
-                t.summary({ textContent: () => tr("onboarding.configure.ssh.title") }),
-                t.label({ className: "field" },
-                    t.span({ textContent: () => tr("onboarding.configure.ssh.label") }),
-                    t.textarea({ className: "input mono", rows: 3, placeholder: () => tr("onboarding.configure.ssh.placeholder"), spellcheck: false, oninput: (e) => ui.key = e.target.value }),
-                ),
             ),
             t.p({ className: "form-error", role: "alert", hidden: () => !data.error, textContent: () => errText(data.error) }),
             t.div({ className: "wizard-actions" },
@@ -659,7 +654,7 @@ export function onboarding() {
     function appStep() {
         const s = data.status
         const domain = s["global-domains"]?.[0] || ""
-        // Sem e-mail global o letsencrypt:enable falha: só oferece com ele.
+        // HTTPS automático precisa de um domínio que aponte para o servidor.
         const canSSL = !!domain
         const envRows = store({ list: [{ key: "", value: "" }] })
         const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", ssl: true, nameError: null })
@@ -1000,7 +995,7 @@ export function onboarding() {
     // ---------- moldura ----------
 
     const visibleSteps = () => STEPS.filter((s) =>
-        (s.key !== "configure" || data.fresh) && (s.key !== "dokku" || !data.skipDokku) &&
+        (s.key !== "configure" || data.fresh) && (s.key !== "engine" || !data.skipEngine) &&
         (s.key !== "image" || data.methodChosen || ["app", "deploy"].includes(data.step)))
 
     let stepperLive = false
@@ -1036,13 +1031,8 @@ export function onboarding() {
 
     const body = t.div({ className: "wizard-body" })
     const render = () => {
-        // Até o /seen responder (alguns ms) não desenha nada, para não piscar
-        // um passo errado. Quem já viu o Dokku vai direto ao método, que não
-        // depende do status; quem não viu espera o status com a animação.
-        if (data.seen === null) return t.div({ className: "wizard-placeholder" })
-        if (data.loading && !(data.seen && data.step === "method")) {
-            return data.seen ? t.div({ className: "wizard-card skeleton", "html-aria-busy": "true" }) : preparing()
-        }
+        // Primeira carga mostra a animação; recargas, um skeleton.
+        if (data.loading) return data.seen === null ? preparing() : t.div({ className: "wizard-card skeleton", "html-aria-busy": "true" })
         if (data.loadError) {
             return t.div({ className: "wizard-card" },
                 t.p({ className: "form-error", textContent: () => tr("onboarding.loadError", { message: data.loadError }) }),
@@ -1050,7 +1040,7 @@ export function onboarding() {
             )
         }
         if (data.mode === "job") return jobView()
-        return { dokku: dokkuStep, configure: configureStep, method: methodStep, image: imageStep, app: appStep, deploy: deployStep }[data.step]()
+        return { engine: engineStep, configure: configureStep, method: methodStep, image: imageStep, app: appStep, deploy: deployStep }[data.step]()
     }
     // Só troca o card quando muda de passo (os campos não são recriados a
     // cada tecla); o que muda dentro do passo é reativo no próprio card.
@@ -1070,7 +1060,7 @@ export function onboarding() {
         const started = Date.now()
         try {
             const s = await loadStatus()
-            const wait = s["dokku-seen"] || data.seen ? 0 : minMs - (Date.now() - started)
+            const wait = ready(s) ? 0 : minMs - (Date.now() - started)
             if (wait > 0) await new Promise((resolve) => later(resolve, wait))
         } catch (err) {
             data.loadError = err.message
@@ -1079,52 +1069,31 @@ export function onboarding() {
         }
     }
 
-    // Primeira carga: o /seen escolhe o primeiro passo na hora; o status
-    // completo chega depois e pode retomar tarefa ou deploy salvo.
-    fetch("/api/onboarding/seen", { cache: "no-store" })
-        .then((r) => r.ok ? r.json() : {})
-        .catch(() => ({}))
-        .then((body) => {
-            if (body["dokku-seen"] && data.step === "dokku") {
-                data.skipDokku = true
-                data.step = "method"
-            }
-            data.seen = !!body["dokku-seen"]
-            // Os passos que já existem ao abrir não animam; só os que surgem
-            // depois (ex.: Imagem Docker ao escolher o método).
-            requestAnimationFrame(() => requestAnimationFrame(() => stepperLive = true))
-        })
+    // Primeira carga: servidor pronto vai direto ao método; senão retoma
+    // tarefa, deploy salvo ou o passo Servidor.
     reload(PREPARE_MS).then(() => {
         const s = data.status
         if (!s) return
-        // Marcado como visto, mas o Dokku sumiu do servidor: volta ao passo.
-        if (!s.dokku.installed) {
-            data.skipDokku = false
-            data.step = "dokku"
-        }
+        data.skipEngine = ready(s)
         if (s.job?.running) {
-            data.fresh = s.job.kind === "install" || !s.dokku.installed || data.fresh
+            data.fresh = true
+            data.skipEngine = false
             data.job = s.job
-            data.step = s.job.kind === "install" ? "dokku" : "configure"
+            data.step = s.job.kind === "install" ? "engine" : "configure"
             data.mode = "job"
-            return
-        }
-        if (s.dokku.installed && saved?.step === "deploy" && saved.app) {
+        } else if (ready(s) && saved?.step === "deploy" && saved.app) {
             data.created = true
             startDeploy(saved.app, saved.image, "")
-            return
-        }
-        // A instalação terminou com a aba fechada: segue para a configuração.
-        if (s.job?.kind === "install" && !s.job.error && s.dokku.installed && !s.done) {
+        } else if (s.job?.kind === "install" && !s.job.error && ready(s) && !s.done) {
+            // A preparação terminou com a aba fechada: segue para a configuração.
             data.fresh = true
+            data.skipEngine = false
             data.step = "configure"
-            return
-        }
-        // O Dokku já foi visto antes: nem mostra o passo de detecção.
-        if (s["dokku-seen"]) {
-            data.skipDokku = true
-            data.step = "method"
-        }
+        } else if (data.skipEngine) data.step = "method"
+        data.seen = data.skipEngine
+        // Os passos que já existem ao abrir não animam; só os que surgem
+        // depois (ex.: Imagem Docker ao escolher o método).
+        requestAnimationFrame(() => requestAnimationFrame(() => stepperLive = true))
     })
 
     const page = t.main({ className: "page page-onboarding" },
@@ -1132,16 +1101,16 @@ export function onboarding() {
             t.div({},
                 // Primeiro onboarding configura o servidor; depois disso (o
                 // "Nova app" do painel) é só criar uma app.
-                t.h1({ textContent: () => data.skipDokku ? tr("onboarding.newApp.title") : tr("onboarding.title") }),
-                t.p({ className: "muted page-sub", textContent: () => data.skipDokku ? tr("onboarding.newApp.subtitle") : tr("onboarding.subtitle") }),
+                t.h1({ textContent: () => data.skipEngine ? tr("onboarding.newApp.title") : tr("onboarding.title") }),
+                t.p({ className: "muted page-sub", textContent: () => data.skipEngine ? tr("onboarding.newApp.subtitle") : tr("onboarding.subtitle") }),
             ),
             // Idioma escolhido aqui (sem recriar o passo: os textos são bindings);
             // no "Criar nova app" do painel ele já foi escolhido, então some.
             t.div({ className: "page-head-actions" },
-                t.div({ hidden: () => data.skipDokku }, langSelect()),
+                t.div({ hidden: () => data.skipEngine }, langSelect()),
                 t.button({
-                    type: "button", className: "ghost", textContent: () => data.skipDokku ? tr("common.cancel") : tr("onboarding.skipSetup"), onclick: skip,
-                    hidden: () => !data.status?.dokku?.installed,
+                    type: "button", className: "ghost", textContent: () => data.skipEngine ? tr("common.cancel") : tr("onboarding.skipSetup"), onclick: skip,
+                    hidden: () => !ready(data.status),
                 }),
             ),
         ),
@@ -1149,7 +1118,7 @@ export function onboarding() {
         body,
     )
     // No "Criar nova app" do painel a aba também diz isso, não "Configuração".
-    const titleSub = watch(() => setPageTitle(data.skipDokku ? tr("common.page.newApp") : ""))
+    const titleSub = watch(() => setPageTitle(data.skipEngine ? tr("common.page.newApp") : ""))
     page.destroy = () => {
         destroyed = true
         titleSub.unwatch()

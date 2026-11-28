@@ -30,7 +30,7 @@ var (
 	errKeyRe = regexp.MustCompile(`\bkey:\s*"([a-z]+\.[^"]+)"`)
 	// Chaves montadas em tempo de execução ("prefixo" + código) só valem
 	// para estes conjuntos fechados, que têm fallback na UI.
-	builtKeyPrefixes = []string{"common.status.", "common.action.running.", "onboarding.job.step.", "onboarding.dokku.reason.", "errors."}
+	builtKeyPrefixes = []string{"common.status.", "common.action.running.", "onboarding.job.step.", "onboarding.engine.reason.", "onboarding.engine.part.", "errors."}
 	uiNamespaces     = []string{"app", "auth", "common", "errors", "home", "onboarding", "registries", "settings"}
 )
 

@@ -125,7 +125,7 @@ function loginDialog() {
     })
 }
 
-// Página Registries: lista os logins globais do Dokku; adicionar é num dialog.
+// Página Registries: lista os logins de registry do servidor; adicionar é num dialog.
 export function registries() {
     const ui = store({ list: [], loading: true, loadError: "" })
 

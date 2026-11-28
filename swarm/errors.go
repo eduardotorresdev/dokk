@@ -1,0 +1,107 @@
+package swarm
+
+import (
+	"errors"
+	"strings"
+)
+
+// Erros escritos pelo próprio dokk. Ficam tipados e em texto técnico neutro
+// para o pacote main traduzir pelo catálogo antes de mostrar ao usuário.
+
+// ConfigSetError: atualizar variáveis falhou. O stderr é descartado de
+// propósito porque repete os argumentos, que carregam o valor do secret.
+type ConfigSetError struct {
+	Keys []string
+}
+
+func (e *ConfigSetError) Error() string {
+	return "config set " + strings.Join(e.Keys, " ") + " failed"
+}
+
+// RegistryStatusError: a API do registry respondeu com status diferente de 200.
+type RegistryStatusError struct {
+	Status string
+}
+
+func (e *RegistryStatusError) Error() string { return "registry: HTTP " + e.Status }
+
+// RegistryLoginError: docker login falhou; Stderr já vem sem a senha.
+type RegistryLoginError struct {
+	Server, Stderr string
+}
+
+func (e *RegistryLoginError) Error() string {
+	return "docker login " + e.Server + ": " + e.Stderr
+}
+
+// DockerConfigError: o config.json do docker não pôde ser lido.
+type DockerConfigError struct {
+	Err error
+}
+
+func (e *DockerConfigError) Error() string { return "docker config.json: " + e.Err.Error() }
+func (e *DockerConfigError) Unwrap() error { return e.Err }
+
+// ErrNoVersion: `docker version` rodou mas não devolveu uma versão.
+var ErrNoVersion = errors.New("docker version: no output")
+
+// EnvNotFoundError: o ambiente pedido não existe; Available lista os que a
+// app tem (vazio = a app não existe).
+type EnvNotFoundError struct {
+	App, Env  string
+	Available []string
+}
+
+func (e *EnvNotFoundError) Error() string {
+	return "env " + e.Env + " not found in app " + e.App + " (available: " + strings.Join(e.Available, ", ") + ")"
+}
+
+// EnvExistsError: o ambiente já existe.
+type EnvExistsError struct{ App, Env string }
+
+func (e *EnvExistsError) Error() string { return "env " + e.Env + " already exists in app " + e.App }
+
+// DeployRolledBackError: o Swarm reverteu o update (task caiu ou o
+// HEALTHCHECK falhou); a versão anterior continua no ar.
+type DeployRolledBackError struct{ Service, Message string }
+
+func (e *DeployRolledBackError) Error() string {
+	return "deploy of " + e.Service + " rolled back: " + e.Message
+}
+
+// DeployFailedError: as tasks não subiram (sem versão anterior para voltar).
+type DeployFailedError struct{ Service, Message string }
+
+func (e *DeployFailedError) Error() string { return "deploy of " + e.Service + " failed: " + e.Message }
+
+// CaddyConfigError: `caddy validate` recusou o Caddyfile gerado; o anterior
+// continua valendo.
+type CaddyConfigError struct{ Output string }
+
+func (e *CaddyConfigError) Error() string { return "caddy rejected the config: " + e.Output }
+
+// NetworkInUseError: a rede ainda tem apps conectadas.
+type NetworkInUseError struct {
+	Network string
+	Apps    []string
+}
+
+func (e *NetworkInUseError) Error() string {
+	return "network " + e.Network + " is in use by " + strings.Join(e.Apps, ", ")
+}
+
+// NetworkNotFoundError: a rede não existe ou não é do dokk.
+type NetworkNotFoundError struct{ Network string }
+
+func (e *NetworkNotFoundError) Error() string { return "network " + e.Network + " not found" }
+
+// InvalidNameError: nome de app, ambiente ou rede fora da regra.
+type InvalidNameError struct{ Kind, Name string }
+
+func (e *InvalidNameError) Error() string { return "invalid " + e.Kind + " name: " + e.Name }
+
+// CertError: o par cert/chave foi recusado. Reason é "mismatch",
+// "not-covering", "expired" ou "parse".
+type CertError struct{ Reason, Detail string }
+
+func (e *CertError) Error() string { return "certificate " + e.Reason + ": " + e.Detail }
