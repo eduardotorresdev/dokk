@@ -66,7 +66,7 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 - Do not create a release or install unless the user asked for it. Confirm the app and the version before installing in production.
 - Never pass `skip_hooks` (CLI `--no-hooks`) unless the user explicitly asks: hooks such as a database backup before install would be skipped. When the app has hooks, `skip_hooks` is refused without `confirm` set to the app name (the CLI asks for the app name or `--yes`).
 - Every tool refuses a parameter it does not have (for example `environment` instead of `env`) with an error naming it, and nothing is applied. The HTTP API does the same for unknown JSON fields on the app, environment and network routes (`400`). Tool answers that change something name the environment they acted on (`web/qa`).
-- Removing an app or an environment keeps its named volumes on the server, with the data. To delete them, run `docker volume rm <name>` on the server.
+- Removing an app or an environment keeps its named volumes and its bind-mount directories under `<data>/storage/<app>` (default `/var/lib/dokk/storage/<app>`) on the server, with the data. To delete them, run `docker volume rm <name>` and `rm -r /var/lib/dokk/storage/<app>` on the server.
 - `exec` runs inside the app's container, never on the host. `mode: "enter"` (default) uses a running container; `mode: "run"` starts a throwaway one from the app's image.
 - Registry login belongs to the machine (`docker login ghcr.io`, `podman login registry.gitlab.com`). When a push is refused, the error names the command to run.
 - Errors say what to do next (for example "call the login tool with the panel url"). Read them before retrying.
@@ -89,7 +89,7 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 | `logs_policy_show` / `logs_policy_set` / `logs_policy_reset` | `app?`, `env?` (+ `max_age` like `14d`, `max_size` like `200MB`, for set) | Log retention by age and size: the global default, or the override of one environment when `app` is given (see Logs) |
 | `start_app` / `stop_app` / `restart_app` | `app`, `env?` | Run the action and wait (start/restart: until healthy) |
 | `exec` | `app`, `command` (string → `sh -c`, or argv list), `env?`, `mode?`, `process?` | Command inside the app's container |
-| `list_envs` / `create_env` / `remove_env` | `app` (+ `env` for create/remove; remove also requires `confirm` = `<app>-<env>`) | Environments of an app; a new one has no domain. Removing keeps named volumes on the server (`docker volume rm <name>` there deletes the data) |
+| `list_envs` / `create_env` / `remove_env` | `app` (+ `env` for create/remove; remove also requires `confirm` = `<app>-<env>`) | Environments of an app; a new one has no domain. Removing keeps named volumes and `<data>/storage/<app>` on the server (`docker volume rm <name>` / `rm -r` there deletes the data) |
 | `list_networks` / `create_network` / `remove_network` | (the network for create/remove) | Shared networks |
 | `connect_network` / `disconnect_network` | the network, `app`, `env?` | Put an app environment on a shared network, or take it off |
 | `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |

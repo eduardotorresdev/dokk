@@ -173,7 +173,7 @@ Fluxo de release:
 
 Regras:
 - Não crie release, não instale, não mude domínios, porta, volumes, certificado, redes, ambientes nem a retenção dos logs sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
-- remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>". Os volumes nomeados FICAM no servidor (os dados não são apagados); para apagar: docker volume rm <nome>, no servidor.
+- remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>". Os volumes nomeados e a pasta <dados>/storage/<app> (bind-mounts) FICAM no servidor (os dados não são apagados); para apagar: docker volume rm <nome> e rm -r /var/lib/dokk/storage/<app>, no servidor.
 - skip_hooks: NUNCA use sem o usuário pedir explicitamente, e só vale com confirm igual ao nome da app. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
 - exec roda DENTRO do container da app, não no host. mode "run" sobe um container descartável.
 - Builder (docker buildx, podman ou auto) é desta máquina: config {action:get|set|unset, key:"builder"}. Login no registry é da máquina (docker login / podman login); o erro diz o comando.
@@ -263,7 +263,7 @@ var mcpTools = []map[string]any{
 	{"name": "show_cert", "description": "Certificado do ambiente: tipo (auto ou custom), domínios, emissor e validade. Nunca mostra a chave.", "inputSchema": appSchema(nil)},
 	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env; sem domínio: set_domains depois, se precisar).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
-	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis, histórico e logs guardados). Os volumes nomeados ficam no servidor, com os dados; para apagar, docker volume rm <nome> no servidor. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
+	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis, histórico e logs guardados). Os volumes nomeados e a pasta <dados>/storage/<app> ficam no servidor, com os dados; para apagar, docker volume rm <nome> e rm -r /var/lib/dokk/storage/<app> no servidor. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
 	{"name": "list_networks", "description": "Lista as redes e os ambientes ligados a cada uma (como <app>-<env>, o nome DNS dentro da rede).", "inputSchema": schema(map[string]any{})},
 	{"name": "create_network", "description": "Cria uma rede para apps se alcançarem.", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
 	{"name": "remove_network", "description": "Remove uma rede sem apps ligadas (em uso, o erro diz quem está nela).", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
@@ -790,7 +790,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if err := c.RemoveEnv(ctx, a.App, a.Env); err != nil {
 			return toolErr("não consegui remover o ambiente "+a.Env, err)
 		}
-		return toolText(fmt.Sprintf("Remoção do ambiente %s de %s iniciada. Os volumes nomeados ficam no servidor (docker volume rm <nome> para apagar os dados).", a.Env, a.App), false)
+		return toolText(fmt.Sprintf("Remoção do ambiente %s de %s iniciada. Os volumes nomeados e a pasta <dados>/storage/<app> ficam no servidor (docker volume rm <nome> e rm -r /var/lib/dokk/storage/<app> para apagar os dados).", a.Env, a.App), false)
 	case "list_networks":
 		l, err := c.Networks(ctx)
 		if err != nil {

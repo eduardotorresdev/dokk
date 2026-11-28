@@ -910,7 +910,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 	}
 	// Mesma confirmação da API: o nome do serviço, <app>-<amb>.
 	if service := app + "-" + env; !*yes {
-		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis, histórico e logs guardados).\n Os volumes nomeados ficam no servidor, com os dados; para apagar: docker volume rm <nome>, no servidor.\n Digite %s para confirmar: ",
+		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis, histórico e logs guardados).\n Os volumes nomeados e a pasta <dados>/storage/<app> ficam no servidor, com os dados; para apagar: docker volume rm <nome> e rm -r /var/lib/dokk/storage/<app>, no servidor.\n Digite %s para confirmar: ",
 			c.err.bad("!"), c.err.bold(env), c.err.bold(app), service)
 		line, _ := bufio.NewReader(c.stdin).ReadString('\n')
 		if strings.TrimSpace(line) != service {
@@ -921,7 +921,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 	if err := cl.RemoveEnv(ctx, app, env); err != nil {
 		return c.fail("Não consegui remover o ambiente "+env+" de "+app, err)
 	}
-	c.ui().Success("Remoção do ambiente %s de %s iniciada %s", c.err.accent(env), c.err.bold(app), c.err.muted("(os volumes nomeados ficam: docker volume rm <nome> no servidor)"))
+	c.ui().Success("Remoção do ambiente %s de %s iniciada %s", c.err.accent(env), c.err.bold(app), c.err.muted("(os volumes nomeados e <dados>/storage/<app> ficam: docker volume rm <nome> / rm -r no servidor)"))
 	return 0
 }
 

@@ -102,7 +102,7 @@ dokk is a static binary and runs on any Linux. Docker is installed with the offi
 
 Every app has environments; `prod` is the default and the one shown when no environment is given. Each environment has its own env vars, domains, installed version, history/rollback, certificate and private network. Names match `^[a-z0-9]{1,16}$`: lowercase letters and digits, up to 16 characters, **no hyphen** (`qa`, `staging2`).
 
-In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. Removing an app or an environment keeps its named volumes on the server, with the data; delete them there with `docker volume rm <name>`.
+In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. Removing an app or an environment keeps its named volumes and its bind-mount directories under `<data>/storage/<app>` on the server, with the data; delete them there with `docker volume rm <name>` and `rm -r /var/lib/dokk/storage/<app>`.
 
 Editing a variable restarts the environment and waits for it. If it was running and does not come up with the new value, the value is not kept and the previous version comes back. If it was already down, the value is stored even if it stays down, so it can be fixed one variable at a time. If it is stopped, the value is stored without being tried.
 
@@ -113,7 +113,7 @@ On the CLI:
 ```sh
 dokk env list web
 dokk env create web qa
-dokk env remove web qa [--yes]   # asks for confirmation; named volumes stay (docker volume rm <name> on the server deletes them)
+dokk env remove web qa [--yes]   # asks for confirmation; named volumes and <data>/storage/<app> stay (docker volume rm <name> / rm -r on the server deletes them)
 ```
 
 Per-app CLI commands take `--env <env>` after the command (default `prod`), e.g. `dokk install web 1.4.0 --env qa`. There is no global form (`dokk --env qa …`).
