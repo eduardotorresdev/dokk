@@ -392,10 +392,11 @@ function versionsPanel(name, data) {
 }
 
 // CRUD das variáveis. Os valores só são buscados quando a aba abre e ficam
-// mascarados até clicar no olho. Salvar pode reiniciar a app (padrão) ou só
-// gravar para o próximo deploy.
+// mascarados até clicar no olho. Salvar ou remover é uma ação acompanhada
+// (o Swarm recria os containers): se ele reverter, o erro vira aviso e o
+// valor anterior continua.
 function secretsPanel(name, data, reload) {
-    const ui = store({ values: null, shown: {}, editing: "", key: "", value: "", restart: true, busy: false, error: "" })
+    const ui = store({ values: null, shown: {}, editing: "", key: "", value: "", busy: false, error: "" })
 
     const fetchValues = async () => {
         try { ui.values = await (await fetch(appApi(name, "/config"), { cache: "no-store" })).json() } catch (err) { ui.error = err.message }
@@ -407,11 +408,19 @@ function secretsPanel(name, data, reload) {
         ui.error = ""
         requestAnimationFrame(() => el.querySelector(".secret-form input:not([disabled])")?.focus())
     }
+    let pending = "" // started-at da ação desta aba
     const after = async (res) => {
-        if (res?.running) data.action = res
+        data.action = res
+        pending = res["started-at"]
         ui.editing = ""
-        await Promise.all([fetchValues(), reload()])
+        await reload()
     }
+    const sub = watch(() => data.action, (a) => {
+        if (!pending || !a || a.running || a["started-at"] !== pending) return
+        pending = ""
+        if (a.error) toast(a.error, { kind: "error", ms: 8000 })
+        fetchValues()
+    })
     const save = async (e) => {
         e.preventDefault()
         const key = ui.key.trim()
@@ -419,19 +428,18 @@ function secretsPanel(name, data, reload) {
         if (ui.editing === "+" && ui.values && key in ui.values) return ui.error = { key: "app.vars.error.exists", params: { key } }
         ui.busy = true
         try {
-            await after(await api("PUT", appApi(name, `/config/${key}`), { value: ui.value, restart: ui.restart }))
+            await after(await api("PUT", appApi(name, `/config/${key}`), { value: ui.value }))
         } catch (err) { ui.error = err.message } finally { ui.busy = false }
     }
     const remove = async (key) => {
-        const restart = ui.restart
         if (!await confirmDialog({
             title: tr("app.vars.remove.confirm.title", { key }),
-            text: restart ? tr("app.vars.remove.confirm.restart") : tr("app.vars.remove.confirm.noRestart"),
+            text: tr("app.vars.remove.confirm.text"),
             confirm: tr("common.remove"),
             danger: true,
         })) return
         try {
-            await after(await api("DELETE", appApi(name, `/config/${key}`, restart ? { restart: 1 } : {})))
+            await after(await api("DELETE", appApi(name, `/config/${key}`)))
         } catch (err) { ui.error = err.message }
     }
     const copy = (key) => navigator.clipboard?.writeText(ui.values?.[key] ?? "")
@@ -451,12 +459,9 @@ function secretsPanel(name, data, reload) {
         ),
     )
 
-    const el = t.div({ className: "secrets" },
+    const el = t.div({ className: "secrets", onunmount: () => sub.unwatch() },
         t.div({ className: "secrets-head" },
-            t.label({ className: "check" },
-                t.input({ type: "checkbox", checked: () => ui.restart, onchange: (e) => ui.restart = e.target.checked }),
-                t.span({ textContent: () => tr("app.vars.restartOnSave") }),
-            ),
+            t.span({ className: "muted", textContent: () => tr("app.vars.hint") }),
             t.div({ className: "spacer" }),
             t.button({ type: "button", className: "btn btn-primary", onclick: () => edit("+"), disabled: () => !!data.action?.running },
                 t.span({ className: "icon icon-plus" }), t.span({ textContent: () => tr("app.vars.new") })),

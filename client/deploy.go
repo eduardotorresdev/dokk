@@ -297,10 +297,13 @@ func (c *Client) Deploy(ctx context.Context, o InstallOptions) (InstallResult, e
 	return res, nil
 }
 
-// SetConfig grava uma variável da app sem restart (vale no próximo deploy).
+// SetConfig grava uma variável da app e espera o rollout (o painel recria
+// as tasks; revertido, a ação termina com erro e o valor antigo fica).
 func (c *Client) SetConfig(ctx context.Context, app, key, value string) error {
-	_, err := c.Do(ctx, http.MethodPut, appPath(app, "config", key), map[string]any{"value": value, "restart": false})
-	return err
+	if _, err := c.Do(ctx, http.MethodPut, appPath(app, "config", key), map[string]string{"value": value}); err != nil {
+		return err
+	}
+	return c.WaitAction(ctx, app, 0, false, nil)
 }
 
 // ExpandPlaceholders troca {version} {tag} {image} {sha} em s.
@@ -353,7 +356,7 @@ func (c *Client) applyConfig(ctx context.Context, o InstallOptions, res InstallR
 			return err
 		}
 	}
-	o.Reporter.Done("sem restart", nil)
+	o.Reporter.Done("", nil)
 	return nil
 }
 

@@ -34,7 +34,7 @@ type AppConfig struct {
 		Dockerfile string `json:"dockerfile"`
 	} `json:"build"`
 	Hooks Hooks `json:"hooks"`
-	// Config são variáveis gravadas (sem restart) antes de cada install, para
+	// Config são variáveis gravadas antes de cada install, para
 	// a nova imagem já subir com elas. Placeholders: {version} {tag} {image} {sha}.
 	Config map[string]string `json:"config"`
 }

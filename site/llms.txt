@@ -168,7 +168,7 @@ dokk network connect webnet web
 ```
 
 - `POST /api/apps` body: `name`, `image?`, `port?`, `env?` (the variables). With `image` it deploys right away; without it, deploy later with `POST /api/apps/{name}/deploy` `{"image":"repo:tag"}`. Creating without an image lets you set volumes and restore data before the first start.
-- One variable later: `PUT /api/apps/{name}/config/{key}` with `{"value":"…"}`; remove with `DELETE /api/apps/{name}/config/{key}`; read with `GET /api/apps/{name}/config`.
+- One variable later: `PUT /api/apps/{name}/config/{key}` with `{"value":"…"}`; remove with `DELETE /api/apps/{name}/config/{key}`; read with `GET /api/apps/{name}/config`. Both writes answer `202` with an action: Swarm recreates the containers on every variable change, so poll `GET /api/apps/{name}` until `action.running` is false. If the new containers fail, Swarm rolls back, `action.error` says so, the old value stays and the failed attempt shows in the deploy history (kind `config`, variable name only). There is no "save without restart".
 - Volumes over the API: `PUT /api/apps/{name}/mounts` with `{"mounts":[{"host":"/abs/path","container":"/abs/path","readonly":false}]}` (replaces the list). `host` is an absolute path on the server or a Docker volume name.
 - Use the same major version of the database image as the old service (`dokku <db>:info`).
 - Later versions of the image: `dokk install <app> <tag>`; history and going back: `dokk versions <app>`, `dokk rollback <app> --version <id>`.

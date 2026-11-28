@@ -349,7 +349,7 @@ The parser covers only this subset of YAML: maps (block and `{ a: b }`), strings
 
 `--no-hooks` skips them only after typing the app name (or with `--yes` in scripts); the MCP `skip_hooks` parameter is meant to be used only when the user asks.
 
-**`config`** sets app variables before each install, without a restart, so the new image already starts with them. Placeholders: `{version}` (semver, e.g. `2.9.1`), `{tag}` (git tag, e.g. `back@2.9.1`), `{image}` and `{sha}` (the release commit).
+**`config`** sets app variables before each install, so the new image already starts with them. Each change is a rollout the CLI waits for; a value the app rejects is rolled back and aborts the install. Placeholders: `{version}` (semver, e.g. `2.9.1`), `{tag}` (git tag, e.g. `back@2.9.1`), `{image}` and `{sha}` (the release commit).
 
 ### Builder
 

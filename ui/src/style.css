@@ -1069,7 +1069,6 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .input:disabled { background: var(--surface); color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
-.check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
 .form-error { margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--bad) 10%, var(--bg)); color: var(--bad); font-size: 13px; }
 .form-error[hidden] { display: none; }
 

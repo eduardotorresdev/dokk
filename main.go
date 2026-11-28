@@ -317,7 +317,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			err = client.SetPort(c, ref, body.Port)
 		}
 		if err == nil && len(body.Env) > 0 {
-			err = client.SetConfigs(c, ref, body.Env, false)
+			err = client.SetConfigs(c, ref, body.Env)
 		}
 		monitor.Refresh(c)
 		if err != nil {
@@ -347,30 +347,30 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		writeJSON(w, http.StatusOK, vars)
 	})
 
+	// Variáveis: no Swarm toda mudança recria as tasks, então é sempre ação
+	// acompanhada. Revertida, o cache relê o valor antigo.
+	config := func(w http.ResponseWriter, r *http.Request, ref swarm.Ref, fn func(context.Context) error) {
+		run(w, r, ref, "config", func(c context.Context) error {
+			err := fn(c)
+			monitor.RefreshConfig(c, ref)
+			return err
+		})
+	}
+
 	mux.HandleFunc("PUT /api/apps/{name}/config/{key}", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
 		if !ok {
 			return
 		}
 		var body struct {
-			Value   string `json:"value"`
-			Restart bool   `json:"restart"`
+			Value string `json:"value"`
 		}
 		key := r.PathValue("key")
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || !swarm.ValidConfigKey(key) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidConfig")
 			return
 		}
-		if !body.Restart {
-			if err := client.SetConfig(r.Context(), app.Ref(), key, body.Value, false); err != nil {
-				writeErr(w, r, err)
-				return
-			}
-			monitor.RefreshConfig(r.Context(), app.Ref())
-			writeJSON(w, http.StatusOK, map[string]string{})
-			return
-		}
-		run(w, r, app.Ref(), "config", func(c context.Context) error { return client.SetConfig(c, app.Ref(), key, body.Value, true) })
+		config(w, r, app.Ref(), func(c context.Context) error { return client.SetConfig(c, app.Ref(), key, body.Value) })
 	})
 
 	mux.HandleFunc("DELETE /api/apps/{name}/config/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -383,17 +383,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeError(w, r, http.StatusBadRequest, "err.invalidConfig")
 			return
 		}
-		restart := r.URL.Query().Get("restart") == "1"
-		if !restart {
-			if err := client.UnsetConfig(r.Context(), app.Ref(), key, false); err != nil {
-				writeErr(w, r, err)
-				return
-			}
-			monitor.RefreshConfig(r.Context(), app.Ref())
-			writeJSON(w, http.StatusOK, map[string]string{})
-			return
-		}
-		run(w, r, app.Ref(), "config", func(c context.Context) error { return client.UnsetConfig(c, app.Ref(), key, true) })
+		config(w, r, app.Ref(), func(c context.Context) error { return client.UnsetConfig(c, app.Ref(), key) })
 	})
 
 	mux.HandleFunc("GET /api/apps/{name}/versions", func(w http.ResponseWriter, r *http.Request) {

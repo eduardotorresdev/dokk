@@ -74,12 +74,11 @@ func (f *fakeDokk) server(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("PUT /api/apps/pbs-back/config/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			Value   string
-			Restart *bool
+			Value string
 		}
 		json.NewDecoder(r.Body).Decode(&b)
 		f.mu.Lock()
-		f.events = append(f.events, fmt.Sprintf("config %s=%s restart=%v", r.PathValue("key"), b.Value, b.Restart != nil && *b.Restart))
+		f.events = append(f.events, fmt.Sprintf("config %s=%s", r.PathValue("key"), b.Value))
 		f.mu.Unlock()
 		io.WriteString(w, "{}")
 	})
@@ -368,8 +367,8 @@ func TestInstallAppliesConfigBeforeInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"config PBS_BUILD_VERSION=2.9.1 restart=false",
-		"config PBS_REF=back@2.9.1 sha-back@2.9.1 ghcr.io/e/pbs/back:2.9.1 restart=false",
+		"config PBS_BUILD_VERSION=2.9.1",
+		"config PBS_REF=back@2.9.1 sha-back@2.9.1 ghcr.io/e/pbs/back:2.9.1",
 		"install ghcr.io/e/pbs/back:2.9.1",
 	}
 	if !slices.Equal(f.events, want) {

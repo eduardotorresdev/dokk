@@ -22,6 +22,7 @@ type scriptRunner struct {
 	mu    sync.Mutex
 	rules map[string]string
 	calls []string
+	on    func(cmd string) // antes de responder, com mu travado
 }
 
 func (s *scriptRunner) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -29,6 +30,9 @@ func (s *scriptRunner) Run(_ context.Context, name string, args ...string) (stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, cmd)
+	if s.on != nil {
+		s.on(cmd)
+	}
 	best := ""
 	for k := range s.rules {
 		if strings.HasPrefix(cmd, k) && len(k) > len(best) {
@@ -384,5 +388,64 @@ func TestRoutingWriteIsVisibleAtOnce(t *testing.T) {
 	}
 	if got := read(); len(got.App.Domains) != 1 || got.App.Domains[0] != "qa.example.com" {
 		t.Errorf("domínios logo depois do PUT = %v", got.App.Domains)
+	}
+}
+
+// Editar variável é sempre ação acompanhada (202): espera o rollout e, se o
+// Swarm reverter, termina com erro, o valor antigo continua e a tentativa
+// fica no histórico sem o valor. O "restart" opcional não existe mais.
+func TestConfigWaitsForRollout(t *testing.T) {
+	mux, run, actions, client := apiFixture(t)
+	qa := swarm.Ref{App: "web", Env: "qa"}
+	run.mu.Lock()
+	run.rules["docker service ps"] = "t1 Running 1 minute ago\n"
+	run.mu.Unlock()
+	for _, c := range []struct{ method, path, body string }{
+		{"PUT", "/api/apps/web/config/KEY?env=qa", `{"value":"1"}`},
+		{"DELETE", "/api/apps/web/config/KEY?env=qa&restart=0", ``},
+	} {
+		w := call(mux, c.method, c.path, c.body)
+		if w.Code != 202 || !strings.Contains(w.Body.String(), `"name":"config"`) {
+			t.Fatalf("%s %s = %d %s", c.method, c.path, w.Code, w.Body)
+		}
+		if a := waitAction(t, actions, qa); a.Error != "" {
+			t.Fatalf("%s: %s", c.method, a.Error)
+		}
+	}
+	if len(run.called("service update", "--detach=false")) != 2 || len(run.called("service update", "--detach ")) != 0 {
+		t.Errorf("update sem esperar o rollout: %v", run.called("service update"))
+	}
+
+	// O Swarm reverte: a spec volta à anterior (WHO=qa) com UpdateStatus de rollback.
+	rolled := strings.TrimSuffix(svc("qa", "n1"), "}") + `,"UpdateStatus":{"State":"rollback_completed","StartedAt":"2026-01-02T00:00:00Z","Message":"rollback completed"}}`
+	run.mu.Lock()
+	run.on = func(cmd string) {
+		if strings.HasPrefix(cmd, "docker service update") {
+			run.rules["docker service inspect web-qa"] = "[" + rolled + "]"
+		}
+	}
+	run.mu.Unlock()
+	if w := call(mux, "PUT", "/api/apps/web/config/WHO?env=qa", `{"value":"s3cret"}`); w.Code != 202 {
+		t.Fatalf("PUT = %d %s", w.Code, w.Body)
+	}
+	a := waitAction(t, actions, qa)
+	if !strings.Contains(a.Error, "previous version keeps running") || strings.Contains(a.Error, "s3cret") {
+		t.Errorf("erro da ação = %q", a.Error)
+	}
+	if w := call(mux, "GET", "/api/apps/web/config?env=qa", ""); !strings.Contains(w.Body.String(), `"WHO":"qa"`) || strings.Contains(w.Body.String(), "s3cret") {
+		t.Errorf("config depois do rollback = %s", w.Body)
+	}
+	var hist map[string][]swarm.Deploy
+	b, _ := os.ReadFile(filepath.Join(client.DataDir, "deploys.json"))
+	json.Unmarshal(b, &hist)
+	if last := hist["web-qa"][len(hist["web-qa"])-1]; last.Kind != "config" || last.Status != "failed" || last.By != "edu" || !strings.HasPrefix(last.Log, "WHO: ") || strings.Contains(string(b), "s3cret") {
+		t.Errorf("registro da tentativa = %+v", last)
+	}
+	var d struct {
+		Detail struct{ Builds []swarm.Build }
+	}
+	json.Unmarshal(call(mux, "GET", "/api/apps/web?env=qa", "").Body.Bytes(), &d)
+	if len(d.Detail.Builds) == 0 || d.Detail.Builds[0].Kind != "config" || d.Detail.Builds[0].Status != "failed" {
+		t.Errorf("builds = %+v", d.Detail.Builds)
 	}
 }

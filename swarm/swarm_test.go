@@ -347,10 +347,10 @@ func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
 	c := NewClient(s, t.TempDir())
 	ctx := context.Background()
 	const head = "docker service update --with-registry-auth --update-failure-action rollback --update-order stop-first --rollback-order stop-first "
-	must(t, c.SetConfig(ctx, r, "A", "1", false))
+	must(t, c.SetConfig(ctx, r, "A", "1"))
 	must(t, c.SetPort(ctx, r, 5432))
 	must(t, c.SetDomains(ctx, r, []string{"db.example.com"}))
-	for _, want := range []string{head + "--env-add A=1 --detach db-prod", head + "--label-add dokk.port=5432 --detach db-prod", head + "--label-add dokk.domains=db.example.com --detach db-prod"} {
+	for _, want := range []string{head + "--env-add A=1 --detach=false --quiet db-prod", head + "--label-add dokk.port=5432 --detach db-prod", head + "--label-add dokk.domains=db.example.com --detach db-prod"} {
 		if !contains(s.calls, want) {
 			t.Errorf("faltou %q: %v", want, s.calls)
 		}
@@ -365,8 +365,8 @@ func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
 	}}
 	var rb *DeployRolledBackError
 	for name, fn := range map[string]func() error{
-		"SetConfig":   func() error { return c.SetConfig(ctx, r, "A", "2", false) },
-		"UnsetConfig": func() error { return c.UnsetConfig(ctx, r, "A", false) },
+		"SetConfig":   func() error { return c.SetConfig(WithActor(ctx, "edu"), r, "A", "s3cret") },
+		"UnsetConfig": func() error { return c.UnsetConfig(ctx, r, "A") },
 		"SetPort":     func() error { return c.SetPort(ctx, r, 5433) },
 		"SetDomains":  func() error { return c.SetDomains(ctx, r, []string{"x.example.com"}) },
 		"Connect":     func() error { return c.Connect(ctx, "backend", r) },
@@ -376,6 +376,19 @@ func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
 		if err := fn(); !errors.As(err, &rb) {
 			t.Errorf("%s: esperava rollback: %v", name, err)
 		}
+	}
+	// A variável recusada fica no histórico: falha, quem pediu, só o nome.
+	var failed []Deploy
+	for _, d := range c.deploys(r) {
+		if d.Kind != "config" || d.Status != "failed" || strings.Contains(d.Log, "s3cret") {
+			t.Errorf("registro de config = %+v", d)
+		}
+		if d.By == "edu" && strings.HasPrefix(d.Log, "A: ") && d.Image == "postgres:16" {
+			failed = append(failed, d)
+		}
+	}
+	if len(failed) != 1 || len(c.deploys(r)) != 2 {
+		t.Errorf("histórico de config = %+v", c.deploys(r))
 	}
 	if !contains(s.calls, head+"--network-add backend --detach=false --quiet db-prod") {
 		t.Errorf("connect sem registry auth/rollback: %v", s.calls)

@@ -399,14 +399,14 @@ func (c *Client) Rebuild(ctx context.Context, r Ref) error {
 	return err
 }
 
-// SetConfig grava uma variável (o Swarm sempre recria as tasks; com
-// restart=false não espera o rollout).
-func (c *Client) SetConfig(ctx context.Context, r Ref, key, value string, restart bool) error {
-	return c.SetConfigs(ctx, r, map[string]string{key: value}, restart)
+// SetConfig grava uma variável e espera o rollout: no Swarm toda mudança de
+// variável recria as tasks.
+func (c *Client) SetConfig(ctx context.Context, r Ref, key, value string) error {
+	return c.SetConfigs(ctx, r, map[string]string{key: value})
 }
 
 // SetConfigs grava várias variáveis de uma vez. O erro nunca traz valores.
-func (c *Client) SetConfigs(ctx context.Context, r Ref, vars map[string]string, restart bool) error {
+func (c *Client) SetConfigs(ctx context.Context, r Ref, vars map[string]string) error {
 	keys := sortedKeys(vars)
 	args := []string{}
 	for _, k := range keys {
@@ -415,30 +415,39 @@ func (c *Client) SetConfigs(ctx context.Context, r Ref, vars map[string]string, 
 		}
 		args = append(args, "--env-add", k+"="+vars[k])
 	}
-	if err := c.update(ctx, r, restart, args...); err != nil {
-		var nf *EnvNotFoundError
-		var rb *DeployRolledBackError
-		if errors.As(err, &nf) || errors.As(err, &rb) {
-			return err
-		}
-		return &ConfigSetError{Keys: keys}
-	}
-	return nil
+	return c.config(ctx, r, keys, args...)
 }
 
-func (c *Client) UnsetConfig(ctx context.Context, r Ref, key string, restart bool) error {
+func (c *Client) UnsetConfig(ctx context.Context, r Ref, key string) error {
 	if !ValidConfigKey(key) {
 		return fmt.Errorf("nome de variável inválido: %q", key)
 	}
-	if err := c.update(ctx, r, restart, "--env-rm", key); err != nil {
-		var nf *EnvNotFoundError
-		var rb *DeployRolledBackError
-		if errors.As(err, &nf) || errors.As(err, &rb) {
-			return err
-		}
-		return &ConfigSetError{Keys: []string{key}}
+	return c.config(ctx, r, []string{key}, "--env-rm", key)
+}
+
+// config aplica a mudança de variáveis e espera o rollout. Revertido pelo
+// Swarm, o valor recusado some junto (a spec anterior volta) e a tentativa
+// fica no histórico só com os nomes. Sem task rodando antes não há para
+// onde voltar: a spec nova fica, senão uma app caída nunca seria consertada
+// uma variável por vez.
+func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...string) error {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return err
 	}
-	return nil
+	started := time.Now().UTC()
+	err = c.update(ctx, r, true, args...)
+	if err == nil {
+		return nil
+	}
+	var rb *DeployRolledBackError
+	var df *DeployFailedError
+	if !errors.As(err, &rb) && !errors.As(err, &df) {
+		// O stderr do docker repete os argumentos (o valor).
+		err = &ConfigSetError{Keys: keys}
+	}
+	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "config", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: strings.Join(keys, " ") + ": " + err.Error()})
+	return err
 }
 
 // PsAction: start/stop escalam para 1/0; restart força novas tasks.

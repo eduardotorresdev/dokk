@@ -661,10 +661,8 @@
         let m
         if ((m = rest.match(/^config\/([A-Za-z_][A-Za-z0-9_]*)$/))) {
             const key = m[1]
-            const restart = method === "PUT" ? !!body?.restart : query.get("restart") === "1"
             if (method === "PUT") a.env[key] = String(body?.value ?? "")
             else if (method === "DELETE") delete a.env[key]
-            if (!restart) return ok({})
             return run(runAction(a, "config", { ms: 7000 }))
         }
         if (rest === "repo" && method === "GET") return ok({ repo: null, installed: false, provider: null, tagFormat: "v{version}" })
