@@ -106,6 +106,8 @@ In the panel, pick the environment next to the app name (the URL becomes `/apps/
 
 Editing a variable restarts the environment and waits for it. If it was running and does not come up with the new value, the value is not kept and the previous version comes back. If it was already down, the value is stored even if it stays down, so it can be fixed one variable at a time. If it is stopped, the value is stored without being tried.
 
+**When a deploy counts as up.** Every rollout (install, deploy, rollback, rebuild, variable edit, restart) is watched by Swarm for **30 s** after the new container starts (`--update-monitor 30s`): a container that dies in that window is rolled back. Then, for an environment that has a domain (so Caddy is on its network) and a port, dokk checks that the port really opens: a TCP connect to `<service>:<port>` from inside the Caddy container (`nc -z -w 2`), once a second for up to **30 s**. These numbers are fixed (not configurable). The action shows "Checking the port (up to 30 s)…" while it runs. If the port never opens, the deploy failed with "the container started but port N never opened": an app that was running goes back to the previous version (and the action ends only when it answers again), and the attempt goes to the deploy history as `failed`; a first deploy, or an app that was down or stopped, has nothing to go back to and just reports the failure (the container keeps running). An environment without a domain is only watched by Swarm, and one without a port is never failed by the check; changing only the port or the domains does not restart anything and is not checked. Timing at the edge: replacing a running app, the check starts after Swarm's 30 s window, so a port that opens within about 60 s of the container start passes (an app opening it at 25–35 s passes). On a first deploy, a start, or over an app that was down, the check starts once the container has been running 5 s, so the port must open within about 35 s: an app opening it at 25–30 s passes, at 35 s it is at the limit and may fail, at 45 s it fails.
+
 On the CLI:
 
 ```sh
@@ -283,6 +285,8 @@ make dev            # UI dev server (cd ui && npm run dev)
 make check          # go vet, go test, UI syntax + i18n checks
 make build-linux    # static linux/amd64 binary in bin/
 ```
+
+`dokk version`, the MCP `serverInfo.version` and `GET /api/host` (`version`) say which build is running: a release tag, or `git describe` from `make build`, or, with a plain `go build` in a regular clone, `dev+<commit>` (`-dirty` with uncommitted changes). Go does not stamp the commit in a `git worktree`, so build there with `make build`.
 
 ## CLI and MCP
 

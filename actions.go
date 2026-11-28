@@ -16,7 +16,10 @@ type Action struct {
 	Error   string `json:"error,omitempty"`
 	// Note é um aviso de uma ação que deu certo (ex.: variável gravada numa
 	// app parada, sem ser testada).
-	Note       string    `json:"note,omitempty"`
+	Note string `json:"note,omitempty"`
+	// Step é a etapa em que a ação está (swarm.StepPort...); vazio = a etapa
+	// principal. Some quando a ação termina.
+	Step       string    `json:"step,omitempty"`
 	StartedAt  time.Time `json:"started-at"`
 	FinishedAt time.Time `json:"finished-at,omitzero"`
 }
@@ -28,15 +31,17 @@ type actionLog struct {
 
 func newActions() *actionLog { return &actionLog{last: map[swarm.Ref]*Action{}} }
 
-// start registra a ação; falha se já houver outra rodando no mesmo ambiente.
-func (l *actionLog) start(app swarm.Ref, name string) bool {
+// start registra a ação e a devolve (para o finish); nil se já houver outra
+// rodando no mesmo ambiente.
+func (l *actionLog) start(app swarm.Ref, name string) *Action {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if a := l.last[app]; a != nil && a.Running {
-		return false
+		return nil
 	}
-	l.last[app] = &Action{Name: name, Running: true, StartedAt: time.Now()}
-	return true
+	a := &Action{Name: name, Running: true, StartedAt: time.Now()}
+	l.last[app] = a
+	return a
 }
 
 // busy diz se algum ambiente da app tem ação rodando.
@@ -51,14 +56,13 @@ func (l *actionLog) busy(app string) bool {
 	return false
 }
 
-func (l *actionLog) finish(app swarm.Ref, err error) {
+// finish encerra a ação que start devolveu, e só ela: se o ambiente foi
+// removido e recriado no meio, a ação nova no mesmo nome não é tocada.
+func (l *actionLog) finish(a *Action, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	a := l.last[app]
-	if a == nil {
-		return
-	}
 	a.Running = false
+	a.Step = ""
 	a.FinishedAt = time.Now()
 	if err != nil {
 		a.Error = err.Error()
@@ -90,6 +94,14 @@ func (l *actionLog) dropApp(app string) {
 		if r.App == app {
 			delete(l.last, r)
 		}
+	}
+}
+
+func (l *actionLog) step(app swarm.Ref, step string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.last[app]; a != nil && a.Running {
+		a.Step = step
 	}
 }
 

@@ -81,14 +81,21 @@ func (e *EnvExistsError) Error() string { return "env " + e.Env + " already exis
 
 // DeployRolledBackError: o Swarm reverteu o update (task caiu ou o
 // HEALTHCHECK falhou) ou o dokk voltou a spec anterior (Client.revert).
-type DeployRolledBackError struct{ Service, Message string }
+// Port > 0: a causa foi a porta que nunca abriu (Client.probe).
+type DeployRolledBackError struct {
+	Service, Message string
+	Port             int
+}
 
 func (e *DeployRolledBackError) Error() string {
 	return "deploy of " + e.Service + " rolled back: " + e.Message
 }
 
 // DeployFailedError: as tasks não subiram (sem versão anterior para voltar).
-type DeployFailedError struct{ Service, Message string }
+type DeployFailedError struct {
+	Service, Message string
+	Port             int
+}
 
 func (e *DeployFailedError) Error() string { return "deploy of " + e.Service + " failed: " + e.Message }
 

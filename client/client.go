@@ -171,6 +171,7 @@ type Action struct {
 	Name    string `json:"name"`
 	Running bool   `json:"running"`
 	Error   string `json:"error,omitempty"`
+	Step    string `json:"step,omitempty"` // etapa da ação em andamento (ex.: "port")
 }
 
 // AppStatus é a resposta de GET /api/apps/{name}.
@@ -352,6 +353,9 @@ func (c *Client) WaitAction(ctx context.Context, name string, every time.Duratio
 		state := s.App.Checks.Status
 		if running {
 			state = s.Action.Name + "…"
+			if s.Action.Step == "port" {
+				state = s.Action.Name + ": conferindo a porta (até 30 s)…"
+			}
 		}
 		if state != last && progress != nil && state != "" {
 			progress(state)

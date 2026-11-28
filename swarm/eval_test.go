@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,7 +159,7 @@ func TestConfigRevertsWhenSwarmDoesNot(t *testing.T) {
 		if !errors.As(err, &rb) || strings.Contains(err.Error(), "s3cret") {
 			t.Fatalf("%s: erro = %v", name, err)
 		}
-		if !s.called("docker service rollback --detach web-prod") {
+		if !s.called("docker service rollback --detach=false --quiet web-prod") {
 			t.Fatalf("%s: a spec anterior não voltou: %v", name, s.calls)
 		}
 		if h := c.deploys(r); len(h) != 1 || h[0].Kind != "config" || h[0].Status != "failed" || strings.Contains(h[0].Log, "s3cret") {
@@ -308,7 +309,7 @@ func TestSetPortRevertsOnProxyFailure(t *testing.T) {
 	if err := c.SetPort(context.Background(), Ref{"web", "prod"}, 8080); !errors.As(err, &ce) {
 		t.Fatalf("erro = %v", err)
 	}
-	set, back := index(s.calls, "docker service update --with-registry-auth --update-failure-action rollback --update-order start-first --rollback-order start-first --label-add dokk.port=8080"), -1
+	set, back := index(s.calls, "docker service update --with-registry-auth --update-monitor 30s --update-failure-action rollback --update-order start-first --rollback-order start-first --label-add dokk.port=8080"), -1
 	for i, call := range s.calls {
 		if strings.Contains(call, "--label-add dokk.port=3000") {
 			back = i
@@ -413,9 +414,30 @@ func TestConfigCacheIsKeyedByServiceID(t *testing.T) {
 	}
 	// Removido pelo dokk: sai do cache na hora.
 	m.details = &DetailSource{services: []service{cur}}
-	m.Remove("web")
+	m.Remove("web", "new")
 	if _, ok := m.details.find(r); ok {
 		t.Fatal("o cache guardou as variáveis de uma app removida")
+	}
+}
+
+// A remoção que termina depois de a app ter sido recriada com o mesmo nome só
+// tira o serviço que removeu: a app nova continua na lista, sem marca que a
+// esconda nas coletas seguintes.
+func TestRemoveSparesRecreatedService(t *testing.T) {
+	m := NewMonitor(NewClient(&script{}, t.TempDir()), time.Hour)
+	fresh := []App{{Name: "web", Env: "prod", ServiceID: "new"}, {Name: "web", Env: "qa", ServiceID: "qa2"}}
+	m.apps = slices.Clone(fresh)
+	m.Remove("web", "old")
+	m.RemoveEnv(Ref{"web", "qa"}, "qa1")
+	if len(m.apps) != 2 || len(m.removed) != 0 {
+		t.Fatalf("a remoção atrasada escondeu a app nova: %+v %+v", m.apps, m.removed)
+	}
+	if got := m.dropRemovedLocked(fresh); len(got) != 2 {
+		t.Fatalf("coleta seguinte = %+v", got)
+	}
+	m.Remove("web", "new")
+	if len(m.apps) != 1 || m.apps[0].Env != "qa" {
+		t.Fatalf("remover o serviço certo = %+v", m.apps)
 	}
 }
 

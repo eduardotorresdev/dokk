@@ -152,8 +152,14 @@ func errMsg(lang string, err error) string {
 	case errors.As(err, &envDup):
 		return msgLang(lang, "err.envExists", envDup.Env)
 	case errors.As(err, &rb):
+		if rb.Port > 0 {
+			return msgLang(lang, "err.deployRolledBack", msgLang(lang, "err.portClosed", rb.Port))
+		}
 		return msgLang(lang, "err.deployRolledBack", rb.Message)
 	case errors.As(err, &df):
+		if df.Port > 0 {
+			return msgLang(lang, "err.deployFailed", msgLang(lang, "err.portClosed", df.Port))
+		}
 		return msgLang(lang, "err.deployFailed", df.Message)
 	case errors.As(err, &caddy):
 		return msgLang(lang, "err.caddyConfig", caddy.Output)
@@ -325,6 +331,7 @@ var catalog = map[string]map[string]string{
 		"err.certNotCovering":         "the certificate does not cover the app's domains",
 		"err.certExpired":             "the certificate has expired",
 		"err.certNotYetValid":         "the certificate is not valid yet",
+		"err.portClosed":              "the container started but port %d never opened",
 		"err.certDomains":             "the environment's custom certificate does not cover this domain; replace or remove the certificate first (dokk certs)",
 		"err.certParse":               "could not read the certificate or the key",
 		"err.certInQuery":             "send the certificate and the key in the request body, never in the URL",
@@ -436,6 +443,7 @@ var catalog = map[string]map[string]string{
 		"err.certNotCovering":         "el certificado no cubre los dominios de la app",
 		"err.certExpired":             "el certificado ha caducado",
 		"err.certNotYetValid":         "el certificado todavía no es válido",
+		"err.portClosed":              "el contenedor arrancó pero el puerto %d nunca abrió",
 		"err.certDomains":             "el certificado propio del entorno no cubre este dominio; cambia o quita el certificado antes (dokk certs)",
 		"err.certParse":               "no se pudo leer el certificado o la clave",
 		"err.certInQuery":             "envía el certificado y la clave en el cuerpo de la solicitud, nunca en la URL",
@@ -547,6 +555,7 @@ var catalog = map[string]map[string]string{
 		"err.certNotCovering":         "o certificado não cobre os domínios da app",
 		"err.certExpired":             "o certificado expirou",
 		"err.certNotYetValid":         "o certificado ainda não é válido",
+		"err.portClosed":              "o container subiu mas a porta %d nunca abriu",
 		"err.certDomains":             "o certificado próprio do ambiente não cobre este domínio; troque ou remova o certificado antes (dokk certs)",
 		"err.certParse":               "não foi possível ler o certificado ou a chave",
 		"err.certInQuery":             "envie o certificado e a chave no corpo da requisição, nunca na URL",

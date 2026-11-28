@@ -82,7 +82,7 @@ function appActions(name, data) {
         if (!data.app) return [skeleton(t.button({ type: "button", className: "btn", textContent: () => tr("app.actions.restart.submit") }))]
         if (action?.running) {
             return [t.button({ type: "button", className: "btn", disabled: true },
-                t.span({ className: "spinner" }), t.span({ textContent: () => actionRunningLabel(action.name) }))]
+                t.span({ className: "spinner" }), t.span({ textContent: () => action.step === "port" ? tr("app.actions.step.port") : actionRunningLabel(action.name) }))]
         }
         const off = data.app.checks.status === "suspended"
         return [
@@ -292,6 +292,8 @@ function describeBuild(b) {
         case "rebuild": return tr("app.build.rebuild", { image })
         case "rollback": return tr("app.build.rollback", { image })
         case "config": return tr("app.build.config", { image })
+        case "start": return tr("app.build.start", { image })
+        case "restart": return tr("app.build.restart", { image })
         default: return b.source || b.kind
     }
 }

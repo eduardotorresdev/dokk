@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,41 @@ const placeholderImage = "busybox:latest"
 
 // deployTimeout é quanto um deploy espera as tasks subirem.
 var deployTimeout = 5 * time.Minute
+
+// updateMonitor é por quanto tempo o Swarm vigia as tasks novas depois de
+// subirem: uma imagem que morre nesse intervalo é revertida por ele.
+const updateMonitor = "30s"
+
+// stableFor é por quanto tempo uma task precisa ser vista rodando para contar
+// quando não há rollout do Swarm vigiando (app que estava caída ou parada):
+// uma task em laço de queda passa por "Running" a cada tentativa.
+var stableFor = 5 * time.Second
+
+// waitPoll é o intervalo entre as leituras das tasks no waitRunning.
+var waitPoll = 2 * time.Second
+
+// A sondagem da porta (ProbePort) depois de um rollout: prazo e intervalo.
+var (
+	probeTimeout = 30 * time.Second
+	probeEvery   = time.Second
+)
+
+// StepPort é a etapa "conferindo a porta" de uma ação (ver WithProgress).
+const StepPort = "port"
+
+type progressKey struct{}
+
+// WithProgress registra quem quer saber em que etapa a operação está (a
+// ação da API guarda e mostra). As etapas são nomes curtos, como StepPort.
+func WithProgress(ctx context.Context, fn func(step string)) context.Context {
+	return context.WithValue(ctx, progressKey{}, fn)
+}
+
+func progress(ctx context.Context, step string) {
+	if fn, ok := ctx.Value(progressKey{}).(func(string)); ok {
+		fn(step)
+	}
+}
 
 // Spec é o que o dokk define num serviço. Criar, renomear e criar ambiente
 // passam todos por createArgs.
@@ -70,7 +106,7 @@ func createArgs(s Spec) []string {
 		"--label", LabelApp + "=" + s.Ref.App, "--label", LabelEnv + "=" + s.Ref.Env,
 		"--network", s.Ref.Network(),
 		"--replicas", strconv.Itoa(s.Replicas),
-		"--update-order", updateOrder(len(s.Mounts)), "--update-failure-action", "rollback", "--update-monitor", "10s",
+		"--update-order", updateOrder(len(s.Mounts)), "--update-failure-action", "rollback", "--update-monitor", updateMonitor,
 		"--rollback-order", updateOrder(len(s.Mounts)),
 	}
 	for _, k := range sortedKeys(s.Labels) {
@@ -204,11 +240,11 @@ func (c *Client) Config(ctx context.Context, r Ref) (map[string]string, error) {
 // Se o Swarm dá o update por concluído e as tasks caem depois (ou o prazo do
 // deploy acaba), o dokk volta a spec anterior ele mesmo (revert).
 func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) error {
-	before, err := c.get(ctx, r)
+	before, err := c.settled(ctx, r)
 	if err != nil {
 		return err
 	}
-	argv := []string{"service", "update", "--with-registry-auth"}
+	argv := []string{"service", "update", "--with-registry-auth", "--update-monitor", updateMonitor}
 	if !contains(args, "--update-failure-action") {
 		argv = append(argv, "--update-failure-action", "rollback")
 	}
@@ -236,34 +272,105 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 		if err := c.runUpdate(ctx, append(argv, "--detach", r.Service())); err != nil {
 			return err
 		}
-		return c.waitRunning(ctx, r, old)
+		if err := c.waitRunning(ctx, r, old, &before); err != nil {
+			return err
+		}
+		// Sem versão anterior no ar não há para onde voltar: só o erro.
+		return c.probe(ctx, r)
 	}
 	// --detach=false espera o Swarm convergir (ou reverter) e sai 0 nos dois.
 	if err := c.runUpdate(ctx, append(argv, "--detach=false", "--quiet", r.Service())); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
 			// O Swarm aceitou a spec e não convergiu no prazo.
-			return c.revert(parent, r, "timeout")
+			return c.revert(parent, r, &DeployFailedError{Message: "timeout"})
 		}
 		return err
 	}
 	if err := c.rolledBack(ctx, r, before); err != nil {
 		return err
 	}
-	err = c.waitRunning(ctx, r, old)
+	if err = c.waitRunning(ctx, r, old, nil); err == nil {
+		err = c.probe(ctx, r)
+	}
 	var df *DeployFailedError
 	if errors.As(err, &df) && parent.Err() == nil {
-		return c.revert(parent, r, df.Message)
+		return c.revert(parent, r, df)
 	}
 	return err
 }
 
+// settled lê o serviço depois que um rollback em curso no Swarm termina: um
+// update feito no meio dele é engolido (o rollback volta para a spec de antes
+// dele) e o docker ainda sai 0. Espera no máximo deployTimeout.
+func (c *Client) settled(ctx context.Context, r Ref) (service, error) {
+	deadline := time.Now().Add(deployTimeout)
+	for {
+		s, err := c.get(ctx, r)
+		if err != nil || s.UpdateStatus == nil || s.UpdateStatus.State != "rollback_started" || time.Now().After(deadline) {
+			return s, err
+		}
+		select {
+		case <-ctx.Done():
+			return s, ctx.Err()
+		case <-time.After(waitPoll):
+		}
+	}
+}
+
+// probe confere, depois de um rollout que o Swarm deu por bom, que a porta
+// configurada abre de verdade: um processo que fica de pé sem escutar passa
+// pelo Swarm e deixaria o domínio respondendo 502. Só vale para quem tem
+// porta configurada e o Caddy na rede (ou seja, um domínio servido); app sem
+// domínio, sem porta ou parada nunca falha por aqui.
+func (c *Client) probe(ctx context.Context, r Ref) error {
+	s, err := c.get(ctx, r)
+	if err != nil {
+		return err
+	}
+	port, _ := strconv.Atoi(s.Spec.Labels[LabelPort])
+	if port == 0 || s.replicas() == 0 || len(s.domains()) == 0 {
+		return nil
+	}
+	if nets, err := c.caddyNetworks(ctx); err != nil || !nets[r.Network()] {
+		return nil
+	}
+	progress(ctx, StepPort)
+	if c.ProbePort(ctx, r.Service(), port, probeTimeout) {
+		return nil
+	}
+	return &DeployFailedError{Service: r.Service(), Message: fmt.Sprintf("port %d never opened", port), Port: port}
+}
+
+// ProbePort tenta abrir uma conexão TCP em host:port de dentro do container
+// do Caddy (é dele que o tráfego sai), repetindo até timeout. host é o nome
+// de um serviço numa rede em que o Caddy está. Basta conectar: não exige HTTP.
+func (c *Client) ProbePort(ctx context.Context, host string, port int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		// nc do busybox, que a imagem caddy:2-alpine traz.
+		if _, err := c.Runner.Run(ctx, "docker", "exec", CaddyContainer, "nc", "-z", "-w", "2", host, strconv.Itoa(port)); err == nil {
+			return true
+		}
+		if !time.Now().Add(probeEvery).Before(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(probeEvery):
+		}
+	}
+}
+
 // revert volta a spec anterior de um serviço que estava no ar quando o Swarm
 // não reverteu sozinho. Vira o mesmo DeployRolledBackError do rollback do Swarm.
-func (c *Client) revert(ctx context.Context, r Ref, why string) error {
-	if _, err := c.Runner.Run(ctx, "docker", "service", "rollback", "--detach", r.Service()); err != nil {
-		return &DeployFailedError{Service: r.Service(), Message: why}
+// Espera o rollback convergir: quando a ação termina, a versão anterior já
+// responde (com start-first a task antiga já tinha saído).
+func (c *Client) revert(ctx context.Context, r Ref, why *DeployFailedError) error {
+	if _, err := c.Runner.Run(ctx, "docker", "service", "rollback", "--detach=false", "--quiet", r.Service()); err != nil {
+		return &DeployFailedError{Service: r.Service(), Message: why.Message, Port: why.Port}
 	}
-	return &DeployRolledBackError{Service: r.Service(), Message: why}
+	return &DeployRolledBackError{Service: r.Service(), Message: why.Message, Port: why.Port}
 }
 
 // runUpdate repete o update que o Swarm recusa com "update out of sequence":
@@ -323,7 +430,13 @@ func startedAfter(after, before service) bool {
 // sequência (imagem quebrada ou que sai sozinha no primeiro deploy, sem
 // versão anterior para voltar) viram DeployFailedError com o erro da task.
 // As tasks em ignore (anteriores ao update) não contam como falha.
-func (c *Client) waitRunning(ctx context.Context, r Ref, ignore map[string]bool) error {
+// before != nil: o serviço não tinha task rodando antes do update (caído,
+// parado ou novo), então ninguém esperou o Swarm. Só vale como "no ar" a task
+// vista rodando por stableFor, e, se o update abriu um rollout, só depois de
+// o Swarm dar o rollout por concluído (ele vigia as tasks novas); um rollout
+// que o Swarm reverteu ou pausou é falha.
+func (c *Client) waitRunning(ctx context.Context, r Ref, ignore map[string]bool, before *service) error {
+	seen := map[string]time.Time{}
 	for {
 		s, err := c.get(ctx, r)
 		if err != nil {
@@ -343,7 +456,12 @@ func (c *Client) waitRunning(ctx context.Context, r Ref, ignore map[string]bool)
 			id, f := f[0], f[1:]
 			switch {
 			case f[0] == "Running" && strings.HasPrefix(f[1], "Running"):
-				running++
+				if seen[id].IsZero() {
+					seen[id] = time.Now()
+				}
+				if before == nil || time.Since(seen[id]) >= stableFor {
+					running++
+				}
 			case ignore[id]:
 			case strings.HasPrefix(f[1], "Failed") || strings.HasPrefix(f[1], "Rejected") || strings.HasPrefix(f[1], "Complete"):
 				failed++
@@ -355,7 +473,14 @@ func (c *Client) waitRunning(ctx context.Context, r Ref, ignore map[string]bool)
 				}
 			}
 		}
-		if running >= want {
+		rollout := ""
+		if u := s.UpdateStatus; before != nil && u != nil && startedAfter(s, *before) {
+			rollout = u.State
+		}
+		if strings.HasPrefix(rollout, "rollback") || rollout == "paused" {
+			return &DeployFailedError{Service: r.Service(), Message: cmp.Or(lastErr, s.UpdateStatus.Message)}
+		}
+		if running >= want && (rollout == "" || rollout == "completed") {
 			return nil
 		}
 		if failed >= 3 {
@@ -364,7 +489,7 @@ func (c *Client) waitRunning(ctx context.Context, r Ref, ignore map[string]bool)
 		select {
 		case <-ctx.Done():
 			return &DeployFailedError{Service: r.Service(), Message: "timeout: " + lastErr}
-		case <-time.After(2 * time.Second):
+		case <-time.After(waitPoll):
 		}
 	}
 }
@@ -489,13 +614,29 @@ func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...strin
 	started := time.Now().UTC()
 	err = c.update(ctx, r, true, args...)
 	if err == nil {
-		return nil
+		// Serviço que estava num rollback (em curso ou pausado): sucesso só com
+		// o valor na spec, porque o Swarm pode ter engolido o update e o docker
+		// ainda sai 0.
+		if u := s.UpdateStatus; u == nil || u.State != "rollback_started" && u.State != "rollback_paused" {
+			return nil
+		}
+		now, e := c.get(ctx, r)
+		if e == nil && applied(now.env(), args) {
+			return nil
+		}
+		err = &ConfigSetError{Keys: keys}
 	}
 	var rb *DeployRolledBackError
 	var df *DeployFailedError
 	switch {
 	case errors.As(err, &df) && down:
-		err = &ConfigStoredError{Keys: keys, Message: df.Message}
+		// "Gravado" só se o Swarm não desfez: com failure-action continue ele
+		// não reverte, mas um rollback que já vinha em curso pode.
+		if now, e := c.get(ctx, r); e != nil || now.UpdateStatus != nil && strings.HasPrefix(now.UpdateStatus.State, "rollback") {
+			err = &ConfigSetError{Keys: keys}
+		} else {
+			err = &ConfigStoredError{Keys: keys, Message: df.Message}
+		}
 	case errors.As(err, &rb), errors.As(err, &df):
 	default:
 		// O stderr do docker repete os argumentos (o valor).
@@ -505,15 +646,42 @@ func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...strin
 	return err
 }
 
+// applied diz se env (a spec) tem as mudanças --env-add/--env-rm de args.
+func applied(env map[string]string, args []string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		k, v, _ := strings.Cut(args[i+1], "=")
+		got, ok := env[k]
+		if args[i] == "--env-add" && (!ok || got != v) || args[i] == "--env-rm" && ok {
+			return false
+		}
+	}
+	return true
+}
+
 // PsAction: start/stop escalam para 1/0; restart força novas tasks.
 func (c *Client) PsAction(ctx context.Context, r Ref, action string) error {
 	switch action {
-	case "start":
-		return c.update(ctx, r, true, "--replicas", "1")
+	case "start", "restart":
+		s, err := c.get(ctx, r)
+		if err != nil {
+			return err
+		}
+		started := time.Now().UTC()
+		if action == "start" {
+			err = c.update(ctx, r, true, "--replicas", "1")
+		} else {
+			err = c.update(ctx, r, true, "--force")
+		}
+		// A app que não subiu fica no histórico com o motivo (o que deu certo
+		// não: não é uma versão nova).
+		var rb *DeployRolledBackError
+		var df *DeployFailedError
+		if errors.As(err, &rb) || errors.As(err, &df) {
+			c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: action, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: "failed", Log: err.Error()})
+		}
+		return err
 	case "stop":
 		return c.update(ctx, r, true, "--replicas", "0")
-	case "restart":
-		return c.update(ctx, r, true, "--force")
 	}
 	return fmt.Errorf("ação desconhecida: %q", action)
 }
@@ -679,11 +847,14 @@ func (c *Client) removeEnv(ctx context.Context, r Ref) error {
 }
 
 // removeNetwork tenta por alguns segundos: as tasks do serviço removido
-// ainda estão saindo da rede.
+// ainda estão saindo da rede. Só volta quando o nome sumiu também do nó: o
+// `network rm` sai 0 e a cópia local fica ~15s, e um create com o mesmo nome
+// nesse meio acha a rede velha ("network … not found").
 func (c *Client) removeNetwork(ctx context.Context, name string) {
-	for i := 0; i < 15; i++ {
-		_, err := c.Runner.Run(ctx, "docker", "network", "rm", name)
-		if err == nil || strings.Contains(err.Error(), "not found") {
+	for i := 0; i < 30; i++ {
+		c.Runner.Run(ctx, "docker", "network", "rm", name)
+		// inspect sem ID: saiu do manager e do nó.
+		if id, _ := c.Runner.Run(ctx, "docker", "network", "inspect", "--format", "{{.Id}}", name); strings.TrimSpace(id) == "" {
 			return
 		}
 		select {
@@ -709,7 +880,7 @@ func (c *Client) createNetwork(ctx context.Context, r Ref) error {
 func (c *Client) createService(ctx context.Context, sp Spec) error {
 	for i := 0; ; i++ {
 		_, err := c.Runner.Run(ctx, "docker", createArgs(sp)...)
-		if err == nil || i == 5 || !strings.Contains(err.Error(), "network") || !strings.Contains(err.Error(), "not found") {
+		if err == nil || i == 15 || !strings.Contains(err.Error(), "network") || !strings.Contains(err.Error(), "not found") {
 			return err
 		}
 		select {
@@ -805,7 +976,7 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		}
 		if sp.Image != "" && sp.Replicas > 0 {
 			wctx, cancel := context.WithTimeout(ctx, deployTimeout)
-			err := c.waitRunning(wctx, next, nil)
+			err := c.waitRunning(wctx, next, nil, nil)
 			cancel()
 			if err != nil {
 				return err

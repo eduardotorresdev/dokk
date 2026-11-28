@@ -58,11 +58,14 @@ type Monitor struct {
 	Client   *Client
 	Interval time.Duration
 
-	mu        sync.RWMutex
-	apps      []App
-	history   map[string][]string
-	lastErr   error
-	refreshed chan struct{}
+	// refreshing põe as coletas em fila: uma que começou antes de um create
+	// não pode terminar depois da coleta dele e apagar a app nova do snapshot.
+	refreshing sync.Mutex
+	mu         sync.RWMutex
+	apps       []App
+	history    map[string][]string
+	lastErr    error
+	refreshed  chan struct{}
 	// changed é fechado e substituído a cada coleta, acordando quem espera.
 	changed chan struct{}
 	poke    chan struct{}
@@ -143,6 +146,8 @@ func (m *Monitor) Run(ctx context.Context) {
 }
 
 func (m *Monitor) refresh(ctx context.Context) {
+	m.refreshing.Lock()
+	defer m.refreshing.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	apps, err := m.Client.ListApps(ctx)
@@ -250,11 +255,16 @@ func (m *Monitor) remove(drop func(App) bool) {
 	m.notifyLocked()
 }
 
-// Remove tira todos os ambientes da app.
-func (m *Monitor) Remove(app string) { m.remove(func(a App) bool { return a.Name == app }) }
+// Remove tira os ambientes da app que eram os serviços ids (os que a ação
+// removeu): um serviço novo com o mesmo nome, criado no meio, não é escondido.
+func (m *Monitor) Remove(app string, ids ...string) {
+	m.remove(func(a App) bool { return a.Name == app && slices.Contains(ids, a.ServiceID) })
+}
 
-// RemoveEnv tira um ambiente.
-func (m *Monitor) RemoveEnv(r Ref) { m.remove(func(a App) bool { return a.Ref() == r }) }
+// RemoveEnv tira um ambiente, se ainda for o serviço id.
+func (m *Monitor) RemoveEnv(r Ref, id string) {
+	m.remove(func(a App) bool { return a.Ref() == r && a.ServiceID == id })
+}
 
 // Added desfaz a marca de Remove: um ambiente com o mesmo nome foi criado e
 // deve aparecer na próxima coleta.

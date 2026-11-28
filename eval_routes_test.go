@@ -132,8 +132,10 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		}
 	}
 	// Conflito entre query e corpo é recusado, não resolvido para um dos dois.
-	if w := call(mux, "POST", "/api/networks/free/connect?env=qa", `{"app":"web","env":"prod"}`); w.Code != 400 {
-		t.Errorf("env da query diferente do corpo = %d %s", w.Code, w.Body)
+	for _, p := range []string{"/api/networks/free/connect?env=qa", "/api/networks/shared/disconnect?env=qa"} {
+		if w := call(mux, "POST", p, `{"app":"web","env":"prod"}`); w.Code != 400 {
+			t.Errorf("%s: env da query diferente do corpo = %d %s", p, w.Code, w.Body)
+		}
 	}
 	for _, write := range []string{"service update", "service rm", "service create", "service rollback"} {
 		for _, name := range []string{"web-prod", "api-prod"} {

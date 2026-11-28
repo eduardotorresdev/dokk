@@ -26,8 +26,10 @@ check-ui:
 
 check: vet test check-ui
 
+# A versão vai por -ldflags: o Go só embute o commit sozinho num clone comum
+# (num git worktree, em que .git é um arquivo, não embute).
 build: ui/node_modules
-	go build -o bin/dokk .
+	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o bin/dokk .
 
 build-linux: ui/node_modules
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o bin/dokk-linux-amd64 .

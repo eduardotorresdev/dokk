@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,7 +26,33 @@ import (
 )
 
 // version é preenchido no build de release (-ldflags "-X main.version=v1.2.3").
+// Num build comum (go build) ganha o commit que o Go embute: ver withRevision.
 var version = "dev"
+
+func init() { version = withRevision(version, debug.ReadBuildInfo) }
+
+// withRevision junta ao "dev" o commit do build (e -dirty se havia mudança
+// sem commit): dá para saber qual código está rodando. Sem essa informação
+// (go run, build fora do git) fica como está.
+func withRevision(v string, read func() (*debug.BuildInfo, bool)) string {
+	info, ok := read()
+	if v != "dev" || !ok || info == nil {
+		return v
+	}
+	rev, dirty := "", ""
+	for _, s := range info.Settings {
+		switch {
+		case s.Key == "vcs.revision":
+			rev = s.Value
+		case s.Key == "vcs.modified" && s.Value == "true":
+			dirty = "-dirty"
+		}
+	}
+	if rev == "" {
+		return v
+	}
+	return v + "+" + rev[:min(12, len(rev))] + dirty
+}
 
 //go:embed ui/index.html ui/assets ui/src ui/node_modules/shablon
 var uiFiles embed.FS
@@ -102,7 +129,11 @@ func main() {
 	})
 	mux.HandleFunc("GET /api/host", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, host.get())
+		// version: qual build está rodando (commit, ver withRevision).
+		writeJSON(w, http.StatusOK, struct {
+			HostStats
+			Version string `json:"version"`
+		}{host.get(), version})
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
@@ -228,7 +259,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	// outra ação rodando no ambiente.
 	// lang é o idioma de quem disparou: o erro guardado na ação sai traduzido.
 	start := func(lang string, ref swarm.Ref, label string, fn func(context.Context) error) (*Action, bool) {
-		if !actions.start(ref, label) {
+		act := actions.start(ref, label)
+		if act == nil {
 			return nil, false
 		}
 		monitor.SetAction(ref, label)
@@ -236,13 +268,18 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		go func() {
 			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 			defer cancel()
+			// A etapa (ex.: conferindo a porta) aparece na ação, na hora.
+			pctx := swarm.WithProgress(actx, func(step string) {
+				actions.step(ref, step)
+				monitor.SetAction(ref, label)
+			})
 			// Quem pediu vai para o histórico de deploys.
-			err := fn(swarm.WithActor(actx, actor()))
+			err := fn(swarm.WithActor(pctx, actor()))
 			if err != nil {
 				log.Printf("%s %s: %v", label, ref.Service(), err)
 				err = errors.New(errMsg(lang, err))
 			}
-			actions.finish(ref, err)
+			actions.finish(act, err)
 			monitor.SetAction(ref, "")
 			monitor.Poke()
 		}()
@@ -303,6 +340,12 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		}
 		if exists {
 			writeError(w, r, http.StatusConflict, "err.appExists")
+			return
+		}
+		// Um destroy desse nome ainda rodando (o serviço já saiu, a limpeza
+		// não): criar agora misturaria as duas apps.
+		if actions.busy(body.Name) {
+			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
 		}
 		c, cancel := context.WithTimeout(r.Context(), 60*time.Second)
@@ -590,6 +633,11 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		ref := swarm.Ref{App: name, Env: body.Name}
+		// O ambiente com esse nome pode estar no meio da remoção.
+		if a := actions.get(ref); a != nil && a.Running {
+			writeError(w, r, http.StatusConflict, "err.actionRunning")
+			return
+		}
 		c, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
 		if err := client.CreateEnv(c, ref); err != nil {
@@ -608,7 +656,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeError(w, r, http.StatusBadRequest, "err.invalidEnvName")
 			return
 		}
-		if _, ok, err := monitor.App(r.Context(), ref.App, ref.Env); err != nil || !ok {
+		cur, ok, err := monitor.App(r.Context(), ref.App, ref.Env)
+		if err != nil || !ok {
 			if err != nil {
 				writeErr(w, r, err)
 			} else {
@@ -632,7 +681,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			err := client.RemoveEnv(c, ref)
 			if err == nil {
 				// Some da lista na hora, antes de a ação terminar.
-				monitor.RemoveEnv(ref)
+				monitor.RemoveEnv(ref, cur.ServiceID)
 				actions.drop(ref)
 			}
 			return err
@@ -808,7 +857,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		for _, e := range app.Envs {
 			monitor.Added(swarm.Ref{App: body.To, Env: e.Name})
 		}
-		if actions.busy(app.Name) {
+		if actions.busy(app.Name) || actions.busy(body.To) {
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
 		}
@@ -821,10 +870,9 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			actions.alias(app.Ref(), to)
 			err := client.Rename(c, app.Name, body.To)
 			if err == nil {
-				actions.finish(to, nil)
 				actions.dropApp(app.Name)
 				// O nome antigo some na hora (e o cache dele junto).
-				monitor.Remove(app.Name)
+				monitor.Remove(app.Name, serviceIDs(app)...)
 			}
 			return err
 		})
@@ -872,7 +920,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			if err == nil {
 				// Some da lista na hora (SSE inclusive), antes de a ação
 				// terminar: quem a consulta já não acha a app.
-				monitor.Remove(app.Name)
+				monitor.Remove(app.Name, serviceIDs(app)...)
 				actions.dropApp(app.Name)
 			}
 			return err
@@ -961,6 +1009,15 @@ func appExists(ctx context.Context, m *swarm.Monitor, name string) (bool, error)
 		return true, nil
 	}
 	return ok, err
+}
+
+// serviceIDs: os serviços dos ambientes da app, como a requisição os viu.
+func serviceIDs(app swarm.AppWithHistory) []string {
+	ids := make([]string, len(app.Envs))
+	for i, e := range app.Envs {
+		ids[i] = e.ServiceID
+	}
+	return ids
 }
 
 // uiHandler serve a UI embutida. Arquivos reais (src, assets, node_modules)

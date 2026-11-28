@@ -84,7 +84,7 @@ func TestUpdateOrder(t *testing.T) {
 	s := &script{rules: map[string]string{"docker service inspect": svcJSON(t, Ref{"web", "prod"}, nil, "")}}
 	c := NewClient(s, t.TempDir())
 	must(t, c.SetMounts(context.Background(), Ref{"web", "prod"}, []Mount{{Host: "/srv/web", Container: "/data"}}))
-	if !s.called("docker service update --with-registry-auth --update-failure-action rollback --update-order stop-first --rollback-order stop-first --mount-add type=bind,source=/srv/web,target=/data") {
+	if !s.called("docker service update --with-registry-auth --update-monitor 30s --update-failure-action rollback --update-order stop-first --rollback-order stop-first --mount-add type=bind,source=/srv/web,target=/data") {
 		t.Fatalf("calls: %v", s.calls)
 	}
 }
@@ -396,7 +396,7 @@ func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
 	}}
 	c := NewClient(s, t.TempDir())
 	ctx := context.Background()
-	const head = "docker service update --with-registry-auth --update-failure-action rollback --update-order stop-first --rollback-order stop-first "
+	const head = "docker service update --with-registry-auth --update-monitor 30s --update-failure-action rollback --update-order stop-first --rollback-order stop-first "
 	must(t, c.SetConfig(ctx, r, "A", "1"))
 	must(t, c.SetPort(ctx, r, 5432))
 	must(t, c.SetDomains(ctx, r, []string{"db.example.com"}))
@@ -467,7 +467,7 @@ func TestRollbackToVersion(t *testing.T) {
 	s.rules["docker service inspect"] = "[" + mustJSON(t, svc) + "]"
 
 	must(t, c.Rollback(WithActor(context.Background(), "bia"), r, v[1].ID))
-	if !s.called("docker service update --with-registry-auth --update-failure-action rollback --update-order start-first --rollback-order start-first --image app:1 --replicas 1 --label-add dokk.image=app:1") {
+	if !s.called("docker service update --with-registry-auth --update-monitor 30s --update-failure-action rollback --update-order start-first --rollback-order start-first --image app:1 --replicas 1 --label-add dokk.image=app:1") {
 		t.Fatalf("calls: %v", s.calls)
 	}
 	h := c.deploys(r)
