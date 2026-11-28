@@ -32,7 +32,7 @@ dokk is one Go binary with the UI embedded. Run it on a server and you get:
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
 - **Environments.** `prod` by default, plus `qa`, `staging`… each with its own vars, domains, version, history, certificate and network.
 - **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the CLI, the API or the MCP; the panel has no screen for them.
-- **Login.** A superuser created on first run.
+- **Users and permissions.** The first admin is created on first run and invites the others: admins, or members who only see the apps shared with them, to view or to operate (see [Users and permissions](#users-and-permissions)).
 - **Three languages.** English, Español, Português (BR).
 
 Each app is a Swarm service on one node; there is no multi-node scheduling. Deploy methods other than Docker image (git push, Dockerfile, buildpacks) are coming soon.
@@ -89,7 +89,7 @@ dokk is a static binary and runs on any Linux. Docker is installed with the offi
 ## What happens after you install
 
 1. **Open the panel.** It listens on `127.0.0.1:7070` by default: `ssh -L 7070:127.0.0.1:7070 root@SERVER`, then <http://localhost:7070>. If you installed with `DOKK_ADDR=0.0.0.0:7070`, open `http://SERVER:7070` directly (see [Security](#security)).
-2. **First run: create superuser.** Name, email, password. This account manages the panel and can only be created once.
+2. **First run: create superuser.** Name, email, password. This account is the first admin and can only be created this way once; other people come in by invitation.
 3. **Setup 1/6, Server.** Checks Docker, Swarm and Caddy. What is missing is installed with one click, with the log streamed.
 4. **Setup 2/6, Configuration.** Optional global domain (only prefilled as a suggestion, `app.your-domain`, when you add a domain to an app; `ip.sslip.io` works with no DNS) and an email for Let's Encrypt.
 5. **Setup 3/6, Deploy method.** Docker image today.
@@ -220,6 +220,32 @@ An agent uses the MCP tools `set_cert {app, env?, cert_file, key_file}` (paths o
 
 The `dokk certs` commands read the files and talk to the local Docker, so they work on the server itself, not through `dokk login`; from another machine use the API or the MCP tools.
 
+## Users and permissions
+
+There are two roles. An **admin** can do everything. A **member** only sees the apps an admin shared with them, each at one level that is valid for every environment of that app:
+
+| | View | Operate |
+| --- | --- | --- |
+| Status, logs, build logs, deploy history, versions, domains, networks | yes | yes |
+| Environment variables | names only | names and values, edit |
+| Deploy, install, rollback, start, stop, restart, `exec` | no | yes |
+| Domains and port | no | yes |
+
+An app that was not shared is invisible to the member: it is missing from the list and from the links and networks of other apps, and every route answers the same `404` as an app that does not exist. Creating, renaming and removing apps, environments, volumes, networks, certificates, registries, GitHub/GitLab and the users themselves are admin only.
+
+- **Invite.** Settings → Users → Invite: choose the role and, for a member, the level per app. dokk shows a link once; send it yourself (dokk sends no email). The link works once and expires in 7 days; only its hash is stored.
+- **Edit or remove.** An admin changes the role and the per-app access, or removes the user; both take effect on the next request. The last admin cannot be removed or demoted.
+- **API tokens** belong to the user who created them and can do what that user can do right now. Removing the user or changing their password revokes their tokens and sessions at once.
+- **Password.** Everyone changes their own in Settings (the current password is required). Nobody can reset someone else's password through the panel, the API or the MCP. If a password is lost, on the server:
+
+```bash
+dokk user reset-password ana@example.com [--data /var/lib/dokk]   # prints a temporary password
+```
+
+Run it as the same system user as the panel (the file it rewrites, `users.json`, must stay readable by the panel). The running panel picks the change up without a restart.
+
+Users live in `<data>/users.json` (mode `0600`). An installation from before multiple users is migrated on start: the superuser in `auth.json` becomes the first admin with the same password, open sessions and API tokens keep working, and the old file is kept as `auth.json.migrated`.
+
 ## Configuration
 
 ### Flags
@@ -227,7 +253,7 @@ The `dokk certs` commands read the files and talk to the local Docker, so they w
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-addr` | `127.0.0.1:7070` | HTTP listen address. |
-| `-data` | `/var/lib/dokk` | Data directory (superuser, sessions, preferences). |
+| `-data` | `/var/lib/dokk` | Data directory (users, API tokens, preferences). |
 | `-interval` | `5s` | Interval between status checks. |
 | `-base-path` | *(empty = root)* | Serve the panel under a URL sub-path, e.g. `/panel` (see [Behind a reverse proxy on a sub-path](#behind-a-reverse-proxy-on-a-sub-path)). Also `DOKK_BASE_PATH`. |
 | `-gitlab-insecure-tls` | `false` | Skip TLS certificate verification for the configured GitLab host and its subdomains (e.g. its registry), for a self-managed GitLab with an expired or self-signed certificate. Logs a warning at startup. Also `DOKK_GITLAB_INSECURE_TLS=1`. |
@@ -297,7 +323,8 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 - dokk runs as root and controls Docker. Treat access to the panel like SSH access to the server.
 - The default bind is `127.0.0.1:7070`. The recommended way in is an SSH tunnel (`ssh -L 7070:127.0.0.1:7070 root@SERVER`).
 - If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a dokk app) and restrict with a firewall. Session cookies are marked `Secure` when the request arrives over HTTPS (directly or via `X-Forwarded-Proto: https`).
-- The superuser can only be created once. Choose a strong password; failed logins are limited to 8 attempts per IP every 15 minutes.
+- The first admin can only be created once, on first run. Choose strong passwords; failed logins are limited to 8 attempts per IP every 15 minutes.
+- Give members the lowest level that works: `operate` lets them read the app's variable values and run commands inside its containers. Sessions and tokens are tied to the user's password: changing it, or removing the user, revokes them immediately.
 - Registry credentials stay on the server and are never sent back to the browser.
 - Certificate private keys go in only (`dokk certs set` on the server, `PUT /api/apps/{name}/cert`, the MCP tool `set_cert`): accepted in the request body, stored as a `0600` file, never logged and never returned by any endpoint or tool.
 - Stored app logs (`<data>/logs`) are `0600` files readable by root only. Reading them takes the same login as the rest of the app; the retention policy is changed on the server, over the API or the MCP, never from a screen of the panel.
@@ -359,9 +386,10 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | `dokk mounts set <app> [host:container[:ro]…] [--env e]` | `set_mounts {app, mounts, env?}` | Replaces the environment's volumes (recreates the container) |
 | `dokk certs set <app> --cert <file> --key <file>` / `certs remove <app>` / `certs show <app>`, each with `[--env e] [--data <dir>]` | `set_cert {app, cert_file, key_file, env?}` / `remove_cert` / `show_cert` | Custom certificate (see [HTTPS](#https-and-certificates)). The CLI command runs on the server; the tools go through the API |
 | `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)); not the app's variables |
+| `dokk user reset-password <email> [--data <dir>]` | none, on purpose | On the server only: sets a temporary password and revokes the user's sessions and tokens (see [Users and permissions](#users-and-permissions)) |
 | `dokk help` | `tools/list` | List of commands |
 
-Everything the CLI does has an MCP tool; the only commands without one are those about this machine (`logout`, `whoami`, `config list`, `version`, `help` and `mcp` itself). Creating an app and editing its environment variables is done in the panel (or the HTTP API); neither the CLI nor the MCP has a command for them. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
+Everything the CLI does has an MCP tool; the only commands without one are those about this machine (`logout`, `whoami`, `config list`, `version`, `help` and `mcp` itself) and `user reset-password`, which is a security boundary. The CLI and the MCP act with the permissions of the user who owns the token. Creating an app and editing its environment variables is done in the panel (or the HTTP API); neither the CLI nor the MCP has a command for them. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
 
 `dokk release` flags: `--app`, `--bump patch|minor|major`, `--version`, `--dir`, `--notes`, `--install`, `--prerelease`, `--image` (override the image repository), `--platform`, `--builder`, `--no-hooks`, `--json`. It needs `git` and a builder (docker buildx or podman, see [Builder](#builder)) logged in to the app's registry, an app that deploys from an image and is linked to a GitHub or GitLab repository (see [Git providers](#git-providers-github-and-gitlab)). A non-zero exit code means failure.
 
