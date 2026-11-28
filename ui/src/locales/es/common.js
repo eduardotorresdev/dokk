@@ -68,4 +68,5 @@ export default {
     "common.page.setup": "Crear cuenta",
     "common.page.notFound": "Página no encontrada",
     "common.page.invite": "Invitación",
+    "common.page.enroll2fa": "Autenticación en dos pasos",
 }

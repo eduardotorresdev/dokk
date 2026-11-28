@@ -1164,6 +1164,28 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .access-grid { display: grid; gap: 8px; max-height: 40vh; overflow: auto; }
 .access-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 .access-row .input { width: auto; }
+/* 2FA: inscrição (QR + chave), códigos de recuperação e o segundo passo do login. */
+.twofa-qr { display: grid; place-items: center; width: 204px; height: 204px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
+.twofa-qr img { display: block; image-rendering: pixelated; }
+/* [hidden] perde para qualquer display de classe (.field, .btn…): aqui vale sempre. */
+.login-form [hidden], .twofa [hidden] { display: none !important; }
+.twofa-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.twofa-sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; }
+.recovery { display: grid; gap: 10px; justify-items: start; margin: 12px 0; }
+.recovery-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; width: 100%; margin: 0; padding: 12px; list-style: none; border-radius: 10px; background: var(--surface); font-size: 12.5px; }
+.check-row { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 12px; font-size: 13px; cursor: pointer; }
+.check-row input { margin-top: 3px; }
+.check-row > span { display: grid; gap: 2px; }
+.check-row .muted { font-size: 12px; }
+.twofa-alt { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 13px; }
+.twofa-alt .link-btn, .twofa-logout { margin-left: 0; align-self: flex-start; }
+.twofa-forced { gap: 12px; }
+.login-form.twofa-forced h1 { font-size: 26px; line-height: 1.15; }
+.twofa-forced .twofa-logout { margin-left: 0; }
+.twofa-forced .twofa-qr { width: 168px; height: 168px; padding: 8px; }
+.twofa-forced .twofa-qr img { width: 150px; height: 150px; }
+.twofa-forced .twofa-enroll .settings-actions { justify-content: stretch; }
+.twofa-forced .twofa-enroll .settings-actions .btn { flex: 1; justify-content: center; }
 .danger-zone { padding: 16px; border: 1px solid color-mix(in srgb, var(--bad) 45%, var(--border)); border-radius: 12px; }
 .danger-zone h3 { color: var(--bad); }
 .danger-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

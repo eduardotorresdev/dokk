@@ -536,16 +536,40 @@
     }
 
     let demoUsers = [
-        { id: "ana", name: "Ana", email: "ana@acme.dev", role: "admin", grants: {}, createdAt: "2026-01-10T12:00:00Z" },
-        { id: "leo", name: "Leo", email: "leo@acme.dev", role: "member", grants: { [[...apps.keys()][0] || "web"]: "view" }, createdAt: "2026-02-03T12:00:00Z" },
+        { id: "ana", name: "Ana", email: "ana@acme.dev", role: "admin", grants: {}, createdAt: "2026-01-10T12:00:00Z", twoFactor: false },
+        { id: "leo", name: "Leo", email: "leo@acme.dev", role: "member", grants: { [[...apps.keys()][0] || "web"]: "view" }, createdAt: "2026-02-03T12:00:00Z", twoFactor: false },
     ]
     let demoInvites = []
+    // 2FA da Ana, só na memória: qualquer código de 6 dígitos serve e não há
+    // QR (o demo não tem servidor para gerar a imagem), só a chave em texto.
+    const demo2fa = { enabled: false, recovery: 0, required: false }
+    const demoCodes = () => Array.from({ length: 10 }, (_, i) => `DEMO-${String(i).repeat(4)}-DEMO-${String(i).repeat(4)}`)
 
     function handle(method, path, query, body) {
         let m
-        if (path === "/api/session" && method === "GET") return ok({ lang: LANG, id: "ana", name: "Ana", email: "ana@acme.dev", role: "admin", apps: {} })
+        if (path === "/api/session" && method === "GET") return ok({ lang: LANG, id: "ana", name: "Ana", email: "ana@acme.dev", role: "admin", apps: {}, twoFactor: demo2fa.enabled, factors: demo2fa.enabled ? ["totp"] : [], mustEnroll: false })
+        if (path === "/api/2fa" && method === "GET") return ok({ ...demo2fa, keys: [], webauthn: false })
+        if (path === "/api/2fa/totp" && method === "POST") return ok({ secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", account: "ana@acme.dev", issuer: "dokk" })
+        if (path === "/api/2fa/totp/qr") return { status: 404, body: { error: "no QR code in the demo" } }
+        if (path === "/api/2fa/totp/confirm") {
+            if (!/^\d{6}$/.test(body?.code || "")) return { status: 403, body: { error: "invalid or already used code" } }
+            Object.assign(demo2fa, { enabled: true, recovery: 10 })
+            demoUsers[0].twoFactor = true
+            return ok({ recovery: demoCodes() })
+        }
+        if (path === "/api/2fa/recovery") return ok({ recovery: demoCodes() })
+        if (path === "/api/2fa" && method === "DELETE") {
+            Object.assign(demo2fa, { enabled: false, recovery: 0 })
+            demoUsers[0].twoFactor = false
+            return ok({})
+        }
+        if (path === "/api/2fa/required" && method === "PUT") {
+            if (body?.required && !demo2fa.enabled) return { status: 409, body: { error: "turn on your own two-factor authentication before requiring it from everyone" } }
+            demo2fa.required = !!body?.required
+            return ok({ required: demo2fa.required })
+        }
         // Usuários: a Ana (admin) e um membro; convites e edições valem na memória.
-        if (path === "/api/users" && method === "GET") return ok({ users: demoUsers, invites: demoInvites })
+        if (path === "/api/users" && method === "GET") return ok({ users: demoUsers, invites: demoInvites, require2fa: demo2fa.required })
         if ((m = path.match(/^\/api\/users\/([^/]+)$/))) {
             const u = demoUsers.find((x) => x.id === m[1])
             if (!u) return { status: 404, body: { error: "user not found" } }

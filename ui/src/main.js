@@ -8,6 +8,7 @@ import { invite, login, setup } from "./pages/login.js"
 import { onboarding } from "./pages/onboarding.js"
 import { registries } from "./pages/registries.js"
 import { settings } from "./pages/settings.js"
+import { enroll2fa } from "./pages/security.js"
 import { oauthConsent } from "./pages/oauth.js"
 import { brand, headerNav, isAdmin, me, navigate, userMenu } from "./shared.js"
 import { i18n, syncServerLang, tr } from "./i18n.js"
@@ -60,6 +61,7 @@ const TITLES = [
     [/^\/login$/, () => tr("common.page.login")],
     [/^\/setup$/, () => tr("common.page.setup")],
     [/^\/invite$/, () => tr("common.page.invite")],
+    [/^\/enroll-2fa$/, () => tr("common.page.enroll2fa")],
     [/^\/$/, () => tr("common.page.apps")],
     // /404, /erro/{código} e qualquer endereço desconhecido.
     [/./, () => tr("common.page.notFound")],
@@ -134,6 +136,13 @@ const guard = (page) => async (route) => {
         navigate(target, { replace: true })
         return
     }
+    // 2FA exigido e a conta ainda sem: a sessão só serve para se inscrever
+    // (o servidor recusa o resto), então tudo vai para essa tela.
+    const enroll = res.ok && !!body.mustEnroll
+    if (!target && enroll !== (here === "/enroll-2fa")) {
+        navigate(enroll ? "/enroll-2fa" : "/", { replace: true })
+        return
+    }
     if (!target && (here === "/login" || here === "/setup")) {
         navigate("/", { replace: true })
         return
@@ -159,6 +168,7 @@ const routes = {
     "/login": guard(login),
     "/setup": guard(setup),
     "/invite": mount(invite),
+    "/enroll-2fa": guard(enroll2fa),
     "/404": mount(notFound),
     "/erro/{code}": mount(errorRoute),
     // Endereço desconhecido: mostra o 404 sem trocar a URL (o servidor

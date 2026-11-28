@@ -2,6 +2,7 @@ import { t, store } from "shablon"
 import { brand, langSelect, navigate } from "../shared.js"
 import { withBase } from "../base.js"
 import { errText, i18n, register, tr } from "../i18n.js"
+import { getAssertion, webauthnSupported } from "../webauthn.js"
 import en from "../locales/en/auth.js"
 import es from "../locales/es/auth.js"
 import ptBR from "../locales/pt-BR/auth.js"
@@ -166,56 +167,107 @@ function oauthClient() {
 }
 
 export function login() {
-    const ui = store({ email: "", password: "", busy: false, error: "" })
+    // challenge preenchido = segundo passo (2FA): a senha conferiu, mas a
+    // sessão só abre com o código, um código de recuperação ou a chave.
+    const ui = store({ email: "", password: "", busy: false, error: "", challenge: "", methods: [], code: "", recovery: false })
     const client = oauthClient()
+    const post = async (path, body) => {
+        const res = await fetch(path, { method: "POST", headers: { "X-Dokk": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        const out = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(out.error || res.statusText)
+        return out
+    }
+    const enter = () => {
+        const next = sessionStorage.getItem("dokk:next")
+        sessionStorage.removeItem("dokk:next")
+        navigate(safeNext(next), { replace: true })
+    }
+    const focus = (name) => setTimeout(() => form.querySelector(`input[name=${name}]`)?.focus())
     const submit = async (e) => {
         e.preventDefault()
         ui.busy = true
         ui.error = ""
         try {
-            const res = await fetch("/api/login", {
-                method: "POST",
-                headers: { "X-Dokk": "1", "Content-Type": "application/json" },
-                body: JSON.stringify({ email: ui.email, password: ui.password }),
-            })
-            const body = await res.json().catch(() => ({}))
-            if (!res.ok) throw new Error(body.error || res.statusText)
-            const next = sessionStorage.getItem("dokk:next")
-            sessionStorage.removeItem("dokk:next")
-            navigate(safeNext(next), { replace: true })
+            if (ui.challenge) {
+                await post("/api/login/2fa", { challenge: ui.challenge, code: ui.code.trim() })
+                return enter()
+            }
+            const body = await post("/api/login", { email: ui.email, password: ui.password })
+            if (!body.twoFactor) return enter()
+            Object.assign(ui, { challenge: body.challenge, methods: body.methods || [], password: "", code: "", recovery: false })
+            focus("code")
         } catch (err) {
             ui.error = err.message
-            ui.password = ""
-            form.querySelector("input[name=password]").focus()
+            ui.password = ui.code = ""
+            focus(ui.challenge ? "code" : "password")
         } finally {
             ui.busy = false
         }
     }
+    const useKey = async () => {
+        if (ui.busy) return
+        ui.busy = true
+        ui.error = ""
+        try {
+            const credential = await getAssertion(await post("/api/login/webauthn/begin", { challenge: ui.challenge }))
+            await post("/api/login/webauthn/finish", { challenge: ui.challenge, credential })
+            enter()
+        } catch (err) {
+            ui.error = err instanceof DOMException ? { key: "auth.twofa.key.failed" } : err.message
+        } finally {
+            ui.busy = false
+        }
+    }
+    const back = () => Object.assign(ui, { challenge: "", methods: [], code: "", error: "", recovery: false })
+    const second = () => !!ui.challenge
+    const title = () => second() ? tr("auth.twofa.title") : client ? tr("auth.login.oauth.title", { client }) : tr("auth.login.title")
+    const subtitle = () => second() ? tr(ui.recovery ? "auth.twofa.subtitle.recovery" : "auth.twofa.subtitle")
+        : client ? tr("auth.login.oauth.subtitle", { client }) : tr("auth.login.subtitle")
     const form = t.form({ className: "login-form", onsubmit: submit },
-        client ? t.span({ className: "setup-step mono", textContent: () => tr("auth.login.oauth.step") }) : null,
-        t.h1({ className: client ? "login-title-oauth" : "", textContent: () => client ? tr("auth.login.oauth.title", { client }) : tr("auth.login.title") }),
-        t.p({ className: "muted", textContent: () => client ? tr("auth.login.oauth.subtitle", { client }) : tr("auth.login.subtitle") }),
-        t.label({ className: "field" },
+        t.span({ className: "setup-step mono", hidden: () => !client && !second(), textContent: () => second() ? tr("auth.twofa.step") : tr("auth.login.oauth.step") }),
+        t.h1({ className: client ? "login-title-oauth" : "", textContent: title }),
+        t.p({ className: "muted", textContent: subtitle }),
+        t.label({ className: "field", hidden: second },
             t.span({ textContent: () => tr("auth.email.label") }),
             t.input({
                 className: "input", name: "email", type: "text", inputMode: "email", autocomplete: "username",
-                placeholder: () => tr("auth.email.placeholder"), required: true, autofocus: true,
+                placeholder: () => tr("auth.email.placeholder"), required: () => !second(), autofocus: true,
                 value: () => ui.email, oninput: (e) => { ui.email = e.target.value; ui.error = "" },
             }),
         ),
-        t.label({ className: "field" },
+        t.label({ className: "field", hidden: second },
             t.span({ textContent: () => tr("auth.password.label") }),
             t.input({
                 className: "input", name: "password", type: "password", autocomplete: "current-password",
-                placeholder: "••••••••", required: true,
+                placeholder: "••••••••", required: () => !second(),
                 value: () => ui.password, oninput: (e) => { ui.password = e.target.value; ui.error = "" },
+            }),
+        ),
+        t.label({ className: "field", hidden: () => !second() },
+            t.span({ textContent: () => tr(ui.recovery ? "auth.twofa.recovery.label" : "auth.twofa.code.label") }),
+            t.input({
+                className: "input mono", name: "code", type: "text", autocomplete: "one-time-code", spellcheck: false,
+                inputMode: () => ui.recovery ? "text" : "numeric", placeholder: () => ui.recovery ? "XXXX-XXXX-XXXX-XXXX" : "000000",
+                required: second,
+                value: () => ui.code, oninput: (e) => { ui.code = e.target.value; ui.error = "" },
             }),
         ),
         t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => errText(ui.error) }),
         t.button({ type: "submit", className: "btn btn-primary login-submit", disabled: () => ui.busy },
             () => ui.busy
-                ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("auth.login.busy") })]
-                : [t.span({ textContent: () => tr("auth.login.submit") })]),
+                ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr(second() ? "auth.twofa.busy" : "auth.login.busy") })]
+                : [t.span({ textContent: () => tr(second() ? "auth.twofa.submit" : "auth.login.submit") })]),
+        t.div({ className: "twofa-alt", hidden: () => !second() },
+            t.button({
+                type: "button", className: "link-btn", hidden: () => !ui.methods.includes("webauthn") || !webauthnSupported(),
+                disabled: () => ui.busy, onclick: useKey, textContent: () => tr("auth.twofa.useKey"),
+            }),
+            t.button({
+                type: "button", className: "link-btn", onclick: () => { ui.recovery = !ui.recovery; ui.code = ""; ui.error = ""; focus("code") },
+                textContent: () => tr(ui.recovery ? "auth.twofa.useApp" : "auth.twofa.useRecovery"),
+            }),
+            t.button({ type: "button", className: "link-btn", onclick: back, textContent: () => tr("auth.twofa.back") }),
+        ),
     )
     return authLayout(form)
 }

@@ -2,6 +2,7 @@ import { t, store } from "shablon"
 import { api, closeModal, confirmDialog, isAdmin, me, skeleton, toast } from "../shared.js"
 import { fmtDate, register, tr } from "../i18n.js"
 import { withBase } from "../base.js"
+import { securitySection } from "./security.js"
 import en from "../locales/en/settings.js"
 import es from "../locales/es/settings.js"
 import ptBR from "../locales/pt-BR/settings.js"
@@ -479,8 +480,8 @@ function accessDialog({ title, submit, role = "member", grants = {}, apps, lockA
 // Usuários e convites (só admin). O convite vira um link de uso único que o
 // admin copia e manda por conta própria: o dokk não envia e-mail.
 function usersSection() {
-    const ui = store({ users: [], invites: [], apps: [], loading: true, error: "" })
-    const load = () => getJSON("/api/users").then((b) => { ui.users = b.users; ui.invites = b.invites }).catch((e) => ui.error = e.message).finally(() => ui.loading = false)
+    const ui = store({ users: [], invites: [], apps: [], require2fa: false, loading: true, error: "" })
+    const load = () => getJSON("/api/users").then((b) => { ui.users = b.users; ui.invites = b.invites; ui.require2fa = !!b.require2fa }).catch((e) => ui.error = e.message).finally(() => ui.loading = false)
     load()
     getJSON("/api/apps").then((l) => ui.apps = l.map((a) => a.name)).catch(() => {})
     const lastAdmin = (u) => u.role === "admin" && ui.users.filter((x) => x.role === "admin").length === 1
@@ -511,10 +512,15 @@ function usersSection() {
         run(() => api("DELETE", `/api/users/${encodeURIComponent(u.id)}`))
     }
     const revoke = (i) => run(() => api("DELETE", `/api/invites/${encodeURIComponent(i.id)}`))
+    // Exigir 2FA de todos: o servidor recusa se quem liga ainda não tem o seu.
+    const require2fa = async (e) => {
+        await run(() => api("PUT", "/api/2fa/required", { required: e.target.checked }))
+        e.target.checked = ui.require2fa
+    }
     const userRow = (u) => t.li({ rid: u.id, className: "token-row" },
         t.div({ className: "token-main" },
             t.strong({ textContent: () => (u.name || u.email) + (u.id === me.id ? ` · ${tr("settings.users.you")}` : "") }),
-            t.span({ className: "muted", textContent: () => [u.name ? u.email : "", roleLabel(u.role), accessText(u)].filter(Boolean).join(" · ") }),
+            t.span({ className: "muted", textContent: () => [u.name ? u.email : "", roleLabel(u.role), accessText(u), tr(u.twoFactor ? "settings.users.twoFactor.on" : "settings.users.twoFactor.off")].filter(Boolean).join(" · ") }),
         ),
         t.button({ type: "button", className: "icon-btn", title: () => tr("settings.users.edit.aria"), "html-aria-label": () => tr("settings.users.edit.aria"), onclick: () => edit(u) },
             t.span({ className: "icon icon-edit" })),
@@ -537,6 +543,11 @@ function usersSection() {
             t.button({ type: "button", className: "btn btn-primary", onclick: invite, textContent: () => tr("settings.users.invite") }),
         ),
         t.p({ className: "muted", textContent: () => tr("settings.users.text") }),
+        t.label({ className: "check-row" },
+            t.input({ type: "checkbox", name: "require2fa", checked: () => ui.require2fa, disabled: () => ui.loading, onchange: require2fa }),
+            t.span({},
+                t.span({ textContent: () => tr("settings.users.require2fa") }),
+                t.span({ className: "muted", textContent: () => tr("settings.users.require2fa.hint") }))),
         t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
         t.div({}, () => ui.loading
             ? skeleton(t.ul({ className: "token-list" }, userRow({ id: "x", name: "user", email: "user@example.com", role: "member", grants: {} })))
@@ -577,7 +588,7 @@ function passwordSection() {
 }
 
 // Página Configurações: para o admin, GitHub e GitLab lado a lado e os
-// usuários; para todos, os próprios tokens de API e a troca de senha.
+// usuários; para todos, os próprios tokens de API, o 2FA e a troca de senha.
 export function settings() {
     return t.main({ className: "page" },
         t.header({ className: "page-head" },
@@ -586,6 +597,7 @@ export function settings() {
         t.div({ className: "settings" },
             ...(isAdmin() ? [t.div({ className: "settings-providers" }, githubSection(), gitlabSection()), usersSection()] : []),
             tokensSection(),
+            securitySection(),
             passwordSection()),
     )
 }
