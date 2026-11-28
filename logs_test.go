@@ -167,6 +167,8 @@ func TestLogPolicyRoutes(t *testing.T) {
 		{"PUT", "/api/apps/web/logs/policy", `{"maxSize":"12"}`, 400, "invalid max size"},
 		{"PUT", "/api/apps/web/logs/policy", `{}`, 400, "max age, the max size"},
 		{"PUT", "/api/apps/web/logs/policy", `nope`, 400, "invalid"},
+		// Campo desconhecido é erro com o nome do campo, nada é gravado.
+		{"PUT", "/api/apps/web/logs/policy", `{"max_age":"7d"}`, 400, "max_age"},
 		{"PUT", "/api/apps/ghost/logs/policy", `{"maxAge":"7d"}`, 404, "app not found"},
 		{"GET", "/api/apps/web/logs/policy?env=stg", "", 404, `"envs":["prod","qa"]`},
 		{"DELETE", "/api/apps/web/logs/policy?env=qa", "", 200, `"maxAge":"7d","maxSize":"200MB"`},

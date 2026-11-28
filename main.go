@@ -996,8 +996,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				MaxAge  string `json:"maxAge"`
 				MaxSize string `json:"maxSize"`
 			}
-			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
-				writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+			if err := decodeBody(r, 4096, &body); err != nil {
+				badBody(w, r, err)
 				return
 			}
 			var p swarm.LogPolicy
