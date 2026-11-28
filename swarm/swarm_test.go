@@ -341,6 +341,7 @@ func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
 		"docker service inspect":                before,
 		"docker service ls":                     "db-prod 1/1\n",
 		"docker network ls --no-trunc --filter": "n-shared backend\n",
+		"docker service ps":                     "t1 Running 1 minute ago\n",
 		"docker inspect":                        "ERR:no such container",
 	}}
 	c := NewClient(s, t.TempDir())
@@ -385,7 +386,7 @@ func TestRollbackToVersion(t *testing.T) {
 	r := Ref{"web", "prod"}
 	s := &script{rules: map[string]string{
 		"docker service inspect": svcJSON(t, r, map[string]string{LabelImage: "app:2"}, ""),
-		"docker service ps":      "Running|Running 1 second ago|\n",
+		"docker service ps":      "t1|Running|Running 1 second ago|\n",
 	}}
 	dir := t.TempDir()
 	c := NewClient(s, dir)
@@ -559,7 +560,7 @@ func TestInstallDetectsRollback(t *testing.T) {
 	r := Ref{"web", "prod"}
 	before := svcJSON(t, r, map[string]string{LabelImage: "nginx:1"}, `{"State":"completed","StartedAt":"2026-01-01T00:00:00Z"}`)
 	after := svcJSON(t, r, map[string]string{LabelImage: "nginx:1"}, `{"State":"rollback_completed","StartedAt":"2026-01-02T00:00:00Z","Message":"rollback completed"}`)
-	s := &script{rules: map[string]string{"docker service inspect": before}}
+	s := &script{rules: map[string]string{"docker service inspect": before, "docker service ps": "t1 Running 1 minute ago\n"}}
 	c := NewClient(s, t.TempDir())
 	s.rules["docker service update"] = ""
 	// Depois do update o inspect devolve o estado novo.
@@ -684,4 +685,121 @@ func selfSigned(t *testing.T, names []string, notAfter time.Time) (crt, key []by
 	kb, err := x509.MarshalECPrivateKey(k)
 	must(t, err)
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
+}
+
+// Uma coleta de detalhes que começou antes de um RefreshConfig não pode
+// trazer as variáveis antigas de volta.
+func TestStaleCollectKeepsRefreshedConfig(t *testing.T) {
+	svc := func(env string) service {
+		var s service
+		s.Spec.Labels = map[string]string{LabelApp: "web", LabelEnv: "prod"}
+		s.Spec.TaskTemplate.ContainerSpec.Env = []string{env}
+		return s
+	}
+	m := NewMonitor(nil, time.Second)
+	stale := &DetailSource{services: []service{svc("K=old")}, at: time.Now().Add(-time.Second)}
+	m.patches = []servicePatch{{svc("K=new"), time.Now()}}
+	m.storeDetailsLocked(stale)
+	if s, _ := m.details.find(Ref{"web", "prod"}); s.env()["K"] != "new" {
+		t.Fatalf("coleta velha sobrescreveu a variável: %v", s.env())
+	}
+	// A coleta seguinte já começou depois: vale o que ela leu.
+	m.storeDetailsLocked(&DetailSource{services: []service{svc("K=newer")}, at: time.Now().Add(time.Second)})
+	if s, _ := m.details.find(Ref{"web", "prod"}); s.env()["K"] != "newer" || len(m.patches) != 0 {
+		t.Fatalf("patch velho ficou: %v %d", s.env(), len(m.patches))
+	}
+}
+
+func TestLastLinesSortsAcrossTasks(t *testing.T) {
+	out := "2026-11-28T15:18:00.517569160Z c\n2026-11-28T15:16:40.100000000Z a\n2026-11-28T15:17:46.000000001Z b b\n"
+	if got := lastLines(out, 2); strings.Join(got, "|") != "b b|c" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Trocar o cert não muda o Caddyfile (mesmo caminho): sem --force o Caddy
+// ignora o reload e segue servindo o par antigo.
+func TestSetCertForcesReload(t *testing.T) {
+	r := Ref{"web", "prod"}
+	s := &script{rules: map[string]string{
+		"docker service ls":      "web-prod 1/1\n",
+		"docker service inspect": svcJSON(t, r, map[string]string{LabelDomains: "web.example.com"}, ""),
+		"docker inspect":         `{"dokk-web-prod":{}}`,
+	}}
+	c := NewClient(s, t.TempDir())
+	crt, key := selfSigned(t, []string{"web.example.com"}, time.Now().Add(time.Hour))
+	must(t, c.SetCert(context.Background(), r, crt, key))
+	forced := false
+	for _, call := range s.calls {
+		if strings.Contains(call, "caddy reload") {
+			forced = strings.HasSuffix(call, "--force")
+		}
+	}
+	if !forced {
+		t.Fatalf("reload sem --force: %v", s.calls)
+	}
+}
+
+func TestCreateNetworkDuplicate(t *testing.T) {
+	c := NewClient(&script{rules: map[string]string{"docker network create": "ERR:network with name shared already exists"}}, t.TempDir())
+	var dup *NetworkExistsError
+	if err := c.CreateNetwork(context.Background(), "shared"); !errors.As(err, &dup) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Depois do Refresh o ambiente recém-criado já está no snapshot.
+func TestMonitorRefreshIsSynchronous(t *testing.T) {
+	r := Ref{"web", "qa"}
+	s := &script{rules: map[string]string{}}
+	m := NewMonitor(NewClient(s, t.TempDir()), time.Hour)
+	m.refresh(context.Background())
+	close(m.refreshed)
+	s.mu.Lock()
+	s.rules["docker service ls"] = "web-qa 0/0\n"
+	s.rules["docker service inspect"] = svcJSON(t, r, nil, "")
+	s.mu.Unlock()
+	m.Refresh(context.Background())
+	if _, ok, err := m.App(context.Background(), "web", "qa"); err != nil || !ok {
+		t.Fatalf("ambiente novo não apareceu: %v %v", ok, err)
+	}
+}
+
+func TestCaddyErrorJSONLine(t *testing.T) {
+	in := "docker exec: exit status 1: {\"level\":\"info\",\"msg\":\"x\"}\n{\"level\":\"error\",\"ts\":1.5,\"msg\":\"adapting config using caddyfile: ambiguous site definition: a.b\"}"
+	if got := caddyError(in); got != "adapting config using caddyfile: ambiguous site definition: a.b" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Primeiro deploy (0 réplicas → 1): não há rolling update para o
+// --detach=false acompanhar; tasks que saem sozinhas viram DeployFailedError
+// e as falhas de um deploy anterior não contam.
+func TestFirstDeployFailsOnExitingTasks(t *testing.T) {
+	r := Ref{"job", "prod"}
+	one := uint64(1)
+	svc := mkService(r, nil)
+	svc.Spec.Mode.Replicated = &struct{ Replicas *uint64 }{&one}
+	const ps = "docker service ps job-prod --no-trunc --format {{.ID}}|"
+	s := &script{rules: map[string]string{
+		"docker service inspect":                                  "[" + mustJSON(t, svc) + "]",
+		"docker service ps job-prod --no-trunc --format {{.ID}} ": "old1 Failed 1 minute ago\nold2 Failed 1 minute ago\nold3 Failed 1 minute ago\n",
+	}}
+	c := NewClient(nil, t.TempDir())
+	c.Runner = hook{s, func(cmd string) {
+		if strings.HasPrefix(cmd, "docker service update") {
+			s.rules[ps] = "old1|Shutdown|Failed 1 minute ago|x\nold2|Shutdown|Failed 1 minute ago|x\nold3|Shutdown|Failed 1 minute ago|x\n" +
+				"n1|Shutdown|Complete 1 second ago|\nn2|Shutdown|Complete 1 second ago|\nn3|Shutdown|Complete 1 second ago|\n"
+		}
+	}}
+	err := c.Install(context.Background(), r, "busybox:1")
+	var df *DeployFailedError
+	if !errors.As(err, &df) || df.Message != "task exited" {
+		t.Fatalf("esperava DeployFailedError: %v", err)
+	}
+	for _, call := range s.calls {
+		if strings.Contains(call, "--detach=false") {
+			t.Fatalf("primeiro deploy com --detach=false: %s", call)
+		}
+	}
 }

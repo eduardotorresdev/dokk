@@ -90,6 +90,11 @@ func (e *NetworkInUseError) Error() string {
 	return "network " + e.Network + " is in use by " + strings.Join(e.Apps, ", ")
 }
 
+// NetworkExistsError: já existe uma rede com esse nome.
+type NetworkExistsError struct{ Network string }
+
+func (e *NetworkExistsError) Error() string { return "network " + e.Network + " already exists" }
+
 // NetworkNotFoundError: a rede não existe ou não é do dokk.
 type NetworkNotFoundError struct{ Network string }
 

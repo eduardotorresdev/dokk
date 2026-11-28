@@ -6,9 +6,11 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // ExecMaxOutput limita a saída guardada de um comando (stdout+stderr).
@@ -125,15 +127,41 @@ func (c *Client) Logs(ctx context.Context, r Ref, n int) ([]string, error) {
 		return nil, err
 	}
 	// runCapped junta stdout e stderr (o service logs repassa os dois).
-	res, err := runCapped(ctx, nil, "docker", []string{"service", "logs", "--raw", "--no-trunc", "--tail", strconv.Itoa(n), r.Service()})
+	res, err := runCapped(ctx, nil, "docker", []string{"service", "logs", "--raw", "--timestamps", "--no-trunc", "--tail", strconv.Itoa(n), r.Service()})
 	if err != nil {
 		return nil, err
 	}
+	return lastLines(res.Output, n), nil
+}
+
+// lastLines ordena pelo timestamp (o service logs junta as tasks fora de
+// ordem e aplica o --tail a cada uma), fica com as n últimas e tira o
+// timestamp.
+func lastLines(out string, n int) []string {
 	lines := []string{}
-	for _, l := range strings.Split(strings.TrimRight(res.Output, "\n"), "\n") {
+	for _, l := range strings.Split(out, "\n") {
 		if l != "" {
 			lines = append(lines, l)
 		}
 	}
-	return lines, nil
+	sort.SliceStable(lines, func(i, j int) bool { return logTime(lines[i]) < logTime(lines[j]) })
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	for i, l := range lines {
+		if _, text, ok := strings.Cut(l, " "); ok && logTime(l) != "" {
+			lines[i] = text
+		}
+	}
+	return lines
+}
+
+// logTime: o RFC3339Nano do começo da linha (largura fixa, ordena como
+// texto); "" se a linha não começa com um.
+func logTime(l string) string {
+	ts, _, _ := strings.Cut(l, " ")
+	if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
+		return ""
+	}
+	return ts
 }

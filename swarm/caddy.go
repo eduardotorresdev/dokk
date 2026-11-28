@@ -139,7 +139,11 @@ func (c *Client) ProxyRunning(ctx context.Context) bool {
 // validate ou o reload recusarem, o Caddyfile anterior continua valendo, no
 // disco e no Caddy (CaddyConfigError). Sem o container (antes do onboarding)
 // só grava o arquivo, sem validar: o EnsureProxy nunca sobe o Caddy com ele.
-func (c *Client) SyncProxy(ctx context.Context) error {
+func (c *Client) SyncProxy(ctx context.Context) error { return c.syncProxy(ctx, false) }
+
+// syncProxy com force recarrega mesmo com o Caddyfile igual: um cert trocado
+// no mesmo caminho não muda o texto, e sem --force o Caddy ignora o reload.
+func (c *Client) syncProxy(ctx context.Context, force bool) error {
 	c.proxyMu.Lock()
 	defer c.proxyMu.Unlock()
 	snap, err := c.services(ctx)
@@ -175,7 +179,11 @@ func (c *Client) SyncProxy(ctx context.Context) error {
 	if err := os.Rename(cf+".new", cf); err != nil {
 		return err
 	}
-	_, err = c.Runner.Run(ctx, "docker", "exec", CaddyContainer, "caddy", "reload", "--address", caddyAdmin, "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+	reload := []string{"exec", CaddyContainer, "caddy", "reload", "--address", caddyAdmin, "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"}
+	if force {
+		reload = append(reload, "--force")
+	}
+	_, err = c.Runner.Run(ctx, "docker", reload...)
 	if err != nil && strings.Contains(err.Error(), "dial unix") {
 		// Container de uma versão antiga (admin em localhost:2019) não tem o
 		// socket: reinicia uma vez e ele sobe lendo o arquivo já validado.
@@ -204,6 +212,11 @@ func caddyError(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if l := strings.TrimSpace(lines[i]); l != "" {
+			// O validate escreve o erro como linha de log em JSON.
+			var j struct{ Msg string }
+			if json.Unmarshal([]byte(l), &j) == nil && j.Msg != "" {
+				return j.Msg
+			}
 			if i := strings.Index(l, "Error: "); i >= 0 {
 				return l[i+len("Error: "):]
 			}

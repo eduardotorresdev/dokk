@@ -121,6 +121,7 @@ func errMsg(lang string, err error) string {
 		df     *swarm.DeployFailedError
 		caddy  *swarm.CaddyConfigError
 		inUse  *swarm.NetworkInUseError
+		netDup *swarm.NetworkExistsError
 		netNF  *swarm.NetworkNotFoundError
 		name   *swarm.InvalidNameError
 		cert   *swarm.CertError
@@ -154,6 +155,8 @@ func errMsg(lang string, err error) string {
 		return msgLang(lang, "err.networkInUse", inUse.Network, strings.Join(inUse.Apps, ", "))
 	case errors.As(err, &netNF):
 		return msgLang(lang, "err.networkNotFound", netNF.Network)
+	case errors.As(err, &netDup):
+		return msgLang(lang, "err.networkExists", netDup.Network)
 	case errors.As(err, &name):
 		key, ok := map[string]string{"app": "err.invalidAppName", "env": "err.invalidEnvName", "network": "err.invalidNetworkName"}[name.Kind]
 		if !ok {
@@ -180,7 +183,7 @@ func errMsg(lang string, err error) string {
 func errStatus(err error) int {
 	for status, target := range map[int][]any{
 		http.StatusNotFound:            {new(*swarm.EnvNotFoundError), new(*swarm.NetworkNotFoundError), new(*swarm.VersionNotFoundError)},
-		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError)},
+		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError)},
 		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.CaddyConfigError)},
 		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError)},
 	} {
@@ -303,6 +306,7 @@ var catalog = map[string]map[string]string{
 		"err.deployFailed":            "the deploy failed and nothing was replaced; the previous version, if there was one, keeps running (%s)",
 		"err.caddyConfig":             "Caddy rejected the configuration; the previous one stays in effect (%s)",
 		"err.networkInUse":            "the network %s is in use by %s",
+		"err.networkExists":           "the network %s already exists",
 		"err.networkNotFound":         "network %s not found",
 		"err.invalidNetworkName":      "invalid network name: use lowercase letters, numbers and hyphens (no reserved or dokk- names)",
 		"err.invalidName":             "invalid name: %s",
@@ -405,6 +409,7 @@ var catalog = map[string]map[string]string{
 		"err.deployFailed":            "el deploy falló y no se reemplazó nada; la versión anterior, si existía, sigue en ejecución (%s)",
 		"err.caddyConfig":             "Caddy rechazó la configuración; la anterior sigue vigente (%s)",
 		"err.networkInUse":            "la red %s está en uso por %s",
+		"err.networkExists":           "la red %s ya existe",
 		"err.networkNotFound":         "red %s no encontrada",
 		"err.invalidNetworkName":      "nombre de red inválido: usa letras minúsculas, números y guiones (sin nombres reservados ni dokk-)",
 		"err.invalidName":             "nombre inválido: %s",
@@ -507,6 +512,7 @@ var catalog = map[string]map[string]string{
 		"err.deployFailed":            "o deploy falhou e nada foi substituído; a versão anterior, se havia, continua no ar (%s)",
 		"err.caddyConfig":             "o Caddy recusou a configuração; a anterior continua valendo (%s)",
 		"err.networkInUse":            "a rede %s está em uso por %s",
+		"err.networkExists":           "a rede %s já existe",
 		"err.networkNotFound":         "rede %s não encontrada",
 		"err.invalidNetworkName":      "nome de rede inválido: use letras minúsculas, números e hífen (sem nomes reservados nem dokk-)",
 		"err.invalidName":             "nome inválido: %s",

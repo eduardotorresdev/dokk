@@ -221,6 +221,16 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 	}
 	ctx, cancel := context.WithTimeout(ctx, deployTimeout)
 	defer cancel()
+	old, running := c.tasks(ctx, r)
+	if running == 0 {
+		// Sem task rodando (primeiro deploy, app parada ou caindo em laço)
+		// não há versão boa para o Swarm manter: se a task nova morre, o
+		// --detach=false espera para sempre. Agenda e acompanha as tasks novas.
+		if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach", r.Service())...); err != nil {
+			return err
+		}
+		return c.waitRunning(ctx, r, old)
+	}
 	// --detach=false espera o Swarm convergir (ou reverter) e sai 0 nos dois.
 	if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach=false", "--quiet", r.Service())...); err != nil {
 		return err
@@ -228,7 +238,23 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 	if err := c.rolledBack(ctx, r, before); err != nil {
 		return err
 	}
-	return c.waitRunning(ctx, r)
+	return c.waitRunning(ctx, r, nil)
+}
+
+// tasks: as tasks que o serviço já tem (falhas antigas não contam no deploy
+// seguinte) e quantas estão rodando.
+func (c *Client) tasks(ctx context.Context, r Ref) (ids map[string]bool, running int) {
+	out, _ := c.Runner.Run(ctx, "docker", "service", "ps", r.Service(), "--no-trunc", "--format", "{{.ID}} {{.CurrentState}}")
+	ids = map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		if id, state, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
+			ids[id] = true
+			if strings.HasPrefix(state, "Running") {
+				running++
+			}
+		}
+	}
+	return ids, running
 }
 
 // rolledBack lê o UpdateStatus: o CLI sai 0 mesmo quando o Swarm reverte.
@@ -252,33 +278,39 @@ func startedAfter(after, before service) bool {
 	return b == nil || b.StartedAt == nil || a.StartedAt.After(*b.StartedAt)
 }
 
-// waitRunning espera as réplicas pedidas rodarem. Tasks falhando em
-// sequência (imagem quebrada no primeiro deploy, sem versão anterior para
-// voltar) viram DeployFailedError com o erro da task.
-func (c *Client) waitRunning(ctx context.Context, r Ref) error {
+// waitRunning espera as réplicas pedidas rodarem. Tasks morrendo em
+// sequência (imagem quebrada ou que sai sozinha no primeiro deploy, sem
+// versão anterior para voltar) viram DeployFailedError com o erro da task.
+// As tasks em ignore (anteriores ao update) não contam como falha.
+func (c *Client) waitRunning(ctx context.Context, r Ref, ignore map[string]bool) error {
 	for {
 		s, err := c.get(ctx, r)
 		if err != nil {
 			return err
 		}
 		want := s.replicas()
-		out, err := c.Runner.Run(ctx, "docker", "service", "ps", r.Service(), "--no-trunc", "--format", "{{.DesiredState}}|{{.CurrentState}}|{{.Error}}")
+		out, err := c.Runner.Run(ctx, "docker", "service", "ps", r.Service(), "--no-trunc", "--format", "{{.ID}}|{{.DesiredState}}|{{.CurrentState}}|{{.Error}}")
 		if err != nil {
 			return err
 		}
 		running, failed, lastErr := 0, 0, ""
 		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-			f := strings.SplitN(l, "|", 3)
-			if len(f) < 3 {
+			f := strings.SplitN(l, "|", 4)
+			if len(f) < 4 {
 				continue
 			}
+			id, f := f[0], f[1:]
 			switch {
 			case f[0] == "Running" && strings.HasPrefix(f[1], "Running"):
 				running++
-			case strings.HasPrefix(f[1], "Failed") || strings.HasPrefix(f[1], "Rejected"):
+			case ignore[id]:
+			case strings.HasPrefix(f[1], "Failed") || strings.HasPrefix(f[1], "Rejected") || strings.HasPrefix(f[1], "Complete"):
 				failed++
 				if lastErr == "" {
 					lastErr = strings.Trim(f[2], `"`)
+				}
+				if lastErr == "" {
+					lastErr = "task exited"
 				}
 			}
 		}
@@ -631,7 +663,7 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		}
 		if sp.Image != "" && sp.Replicas > 0 {
 			wctx, cancel := context.WithTimeout(ctx, deployTimeout)
-			err := c.waitRunning(wctx, next)
+			err := c.waitRunning(wctx, next, nil)
 			cancel()
 			if err != nil {
 				return err

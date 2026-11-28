@@ -86,7 +86,7 @@ func (c *Client) swapCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) er
 	if err := put(certPEM, keyPEM); err != nil {
 		return err
 	}
-	if err := c.SyncProxy(ctx); err != nil {
+	if err := c.syncProxy(ctx, true); err != nil {
 		if errC == nil && errK == nil {
 			put(oldCrt, oldKey)
 		} else {

@@ -319,7 +319,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		if err == nil && len(body.Env) > 0 {
 			err = client.SetConfigs(c, ref, body.Env, false)
 		}
-		monitor.Poke()
+		monitor.Refresh(c)
 		if err != nil {
 			writeJSON(w, errStatus(err), map[string]any{"error": errMsg(requestLang(r), err), "created": true, "name": body.Name})
 			return
@@ -528,7 +528,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		monitor.Added(ref)
-		monitor.Poke()
+		monitor.Refresh(c)
 		writeJSON(w, http.StatusCreated, map[string]string{"name": ref.App, "env": ref.Env})
 	})
 

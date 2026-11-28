@@ -76,6 +76,29 @@ type Monitor struct {
 	collecting   atomic.Bool
 	force        atomic.Bool // próxima coleta de detalhes ignora o intervalo
 	detailsAt    time.Time
+	// patches são os serviços relidos pelo RefreshConfig: uma coleta que
+	// começou antes deles traria as variáveis antigas de volta.
+	patches []servicePatch
+}
+
+type servicePatch struct {
+	s  service
+	at time.Time
+}
+
+// storeDetailsLocked guarda a coleta, reaplicando por cima os serviços
+// relidos depois que ela começou. Exige m.mu.
+func (m *Monitor) storeDetailsLocked(src *DetailSource) {
+	keep := m.patches[:0]
+	for _, p := range m.patches {
+		if p.at.After(src.at) {
+			src = src.withService(p.s)
+			keep = append(keep, p)
+		}
+	}
+	m.patches = keep
+	m.details = src
+	m.detailsAt = time.Now()
 }
 
 // DetailsEvery é o intervalo mínimo entre coletas dos detalhes (docker stats
@@ -232,6 +255,13 @@ func (m *Monitor) Poke() {
 	}
 }
 
+// Refresh coleta agora e só volta com o snapshot novo: quem acabou de criar
+// um ambiente já o encontra na requisição seguinte (o Poke é assíncrono).
+func (m *Monitor) Refresh(ctx context.Context) {
+	m.refresh(ctx)
+	m.Poke()
+}
+
 // Apps devolve o último snapshot, uma entrada por app com os ambientes em
 // envs. Bloqueia até a primeira coleta terminar.
 func (m *Monitor) Apps(ctx context.Context) ([]AppWithHistory, error) {
@@ -348,8 +378,7 @@ func (m *Monitor) refreshDetails(ctx context.Context) {
 	}
 	m.mu.Lock()
 	first := m.details == nil
-	m.details = src
-	m.detailsAt = time.Now()
+	m.storeDetailsLocked(src)
 	m.mu.Unlock()
 	if first {
 		close(m.detailsReady)
@@ -379,6 +408,7 @@ func (m *Monitor) RefreshConfig(ctx context.Context, r Ref) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.patches = append(m.patches, servicePatch{s, time.Now()})
 	if m.details != nil {
 		m.details = m.details.withService(s)
 	}

@@ -98,6 +98,9 @@ func (c *Client) CreateNetwork(ctx context.Context, name string) error {
 		return &InvalidNameError{Kind: "network", Name: name}
 	}
 	_, err := c.Runner.Run(ctx, "docker", "network", "create", "--driver", "overlay", "--attachable", "--label", LabelNetwork+"="+name, name)
+	if err != nil && strings.Contains(err.Error(), "already exists") {
+		return &NetworkExistsError{Network: name}
+	}
 	return err
 }
 
