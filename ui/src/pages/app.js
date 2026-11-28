@@ -621,6 +621,7 @@ function settingsPanel(name, data, reload) {
             rn.error = err.message
         } finally { rn.busy = false }
     }
+    const routing = routingCard(name, data, reload)
     const el = t.div({ className: "settings" },
         t.section({ className: "settings-card" },
             t.h3({ textContent: () => tr("app.settings.rename.title") }),
@@ -641,7 +642,7 @@ function settingsPanel(name, data, reload) {
             ),
             t.p({ className: () => rn.error ? "form-error" : "muted", textContent: () => errText(rn.error) || tr("app.settings.rename.hint") }),
         ),
-        routingCard(name, data, reload),
+        routing,
         envCard(name, data, destroy),
         networksCard(name),
         appRepoCard(name),
@@ -658,6 +659,7 @@ function settingsPanel(name, data, reload) {
     )
     // Saindo da página no meio da remoção: tira o modal, segue acompanhando.
     el.destroy = () => detach?.()
+    el.addDomain = routing.addDomain
     return el
 }
 
@@ -965,12 +967,20 @@ function routingCard(name, data, reload) {
             await reload()
         } catch (err) { ui.error = err.message } finally { ui.busy = false }
     }
-    return t.section({ className: "settings-card" },
+    const field = t.textarea({ className: "input mono", rows: 3, spellcheck: false, value: domainsText, oninput: (e) => { ui.domains = e.target.value.toLowerCase(); ui.error = "" } })
+    // "Adicionar domínio" do cabeçalho: foca o campo e, com domínio global,
+    // deixa <app>.<global> como sugestão editável (só grava no Salvar).
+    const addDomain = async () => {
+        const global = (await api("GET", "/api/onboarding").catch(() => null))?.["global-domains"]?.[0]
+        if (global && ui.domains === null && !data.app?.domains?.length) ui.domains = `${ENV === "prod" ? name : `${name}-${ENV}`}.${global}`
+        field.focus()
+    }
+    const el = t.section({ className: "settings-card" },
         t.h3({ textContent: () => tr("app.routing.title") }),
         t.form({ className: "routing-form", onsubmit: save },
             t.label({ className: "field" },
                 t.span({ textContent: () => tr("app.routing.domains.label") }),
-                t.textarea({ className: "input mono", rows: 3, spellcheck: false, value: domainsText, oninput: (e) => { ui.domains = e.target.value.toLowerCase(); ui.error = "" } }),
+                field,
                 t.small({ className: "muted", textContent: () => tr("app.routing.domains.hint") }),
             ),
             t.label({ className: "field" },
@@ -986,6 +996,8 @@ function routingCard(name, data, reload) {
             }),
         ),
     )
+    el.addDomain = addDomain
+    return el
 }
 
 // Redes do usuário: cada ambiente nasce isolado; conectar a uma rede
@@ -1194,6 +1206,8 @@ export function appDetail(route) {
             if (!data.app) return [skeleton(t.span({ className: "app-meta-sk" }, ...domains(fakeApp(0))))]
             return [
                 ...domains(data.app),
+                // Sem domínio é um estado normal (toda app nasce assim): o caminho para pôr um.
+                data.app.domains.length ? null : t.button({ type: "button", className: "chip", textContent: () => tr("app.domain.add"), onclick: () => { openTab("settings"); settings.addDomain() } }),
                 sslBadge(name, data),
             ]
         }),

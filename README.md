@@ -26,7 +26,7 @@
 
 dokk is one Go binary with the UI embedded. Run it on a server and you get:
 
-- **Guided onboarding.** Installs what is missing: Docker, a single-node Swarm and Caddy as the reverse proxy. Then sets the global domain and the Let's Encrypt email and walks you to your first deploy.
+- **Guided onboarding.** Installs what is missing: Docker, a single-node Swarm and Caddy as the reverse proxy. Then sets the Let's Encrypt email and an optional global domain (only a suggestion when you add a domain to an app) and walks you to your first deploy.
 - **Live dashboard.** All apps with status per environment, processes and resource share, streamed over SSE. Host CPU, memory and disk.
 - **App detail.** Streaming logs, build logs, deploy history with rollback to any past version, published tags, env vars, domains and port, networks, volumes. Start, stop, restart, rename, remove with progress.
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
@@ -91,11 +91,12 @@ dokk is a static binary and runs on any Linux. Docker is installed with the offi
 1. **Open the panel.** It listens on `127.0.0.1:7070` by default: `ssh -L 7070:127.0.0.1:7070 root@SERVER`, then <http://localhost:7070>. If you installed with `DOKK_ADDR=0.0.0.0:7070`, open `http://SERVER:7070` directly (see [Security](#security)).
 2. **First run: create superuser.** Name, email, password. This account manages the panel and can only be created once.
 3. **Setup 1/6, Server.** Checks Docker, Swarm and Caddy. What is missing is installed with one click, with the log streamed.
-4. **Setup 2/6, Configuration.** Global domain (apps live at `app.your-domain`; `ip.sslip.io` works with no DNS) and an email for Let's Encrypt.
+4. **Setup 2/6, Configuration.** Optional global domain (only prefilled as a suggestion, `app.your-domain`, when you add a domain to an app; `ip.sslip.io` works with no DNS) and an email for Let's Encrypt.
 5. **Setup 3/6, Deploy method.** Docker image today.
 6. **Setup 4/6, Docker image.** Image and tag (e.g. `ghcr.io/user/app:1.0.0`). For private images pick the provider and sign in; credentials stay on the server and never return to the browser.
-7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field). HTTPS is automatic whenever the app has a domain; tick **No domain** for a database or a worker, and the app is created with nothing exposed.
+7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field). The app is created with no domain: nothing is exposed yet.
 8. **Setup 6/6, Deploy.** The image is pulled and started, then health checks, then live. If it fails, the deploy log is shown. Then a button to open the app.
+9. **Add a domain.** No app gets a domain by itself. On the app page, **Add domain** (Settings tab, Domains and port), or `dokk domains set <app> <domain>`. Only then Caddy joins the app's network, routes the domain and issues HTTPS. A database or a worker simply never gets one.
 
 ## Environments
 
@@ -130,12 +131,11 @@ The same is in the app's Settings tab (Networks card).
 There is no "service" type. A database is an app with a volume and no domain, on a network shared with the app that uses it:
 
 ```sh
-# app "pg" created with the "No domain" option, so it is never exposed (a new
-# app otherwise gets <app>.<global domain>): tick it in the panel's create-app
-# form, or send "no-domain": true to the API, or no_domain to the MCP tool
-# create_app. There is no CLI command to create an app.
+# app "pg": every app is created with no domain, so it is never exposed.
+# Create it in the panel, with the API or with the MCP tool create_app
+# (there is no CLI command to create an app), and never give it a domain.
 curl -fsS -X POST "$DOKK_URL/api/apps" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
-  -d '{"name":"pg","port":5432,"no-domain":true,"env":{"POSTGRES_PASSWORD":"…"}}'
+  -d '{"name":"pg","port":5432,"env":{"POSTGRES_PASSWORD":"…"}}'
 dokk mounts set pg /var/lib/dokk/storage/pg/data:/var/lib/postgresql/data
 dokk network create pgnet
 dokk network connect pgnet pg
@@ -294,7 +294,7 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | --- | --- | --- |
 | `dokk login [url]` / `logout` / `whoami` | `login {url}` | Browser login and the saved credential |
 | `dokk apps` | `list_apps` | Apps with status, image and URL |
-| (panel or API only) | `create_app {name, image?, port?, env?, variables?, no_domain?}` | Creates an app; `no_domain: true` creates it with no domain (database, worker) instead of `<app>.<global domain>` |
+| (panel or API only) | `create_app {name, image?, port?, env?, variables?}` | Creates an app, with no domain (add one with `set_domains`) |
 | `dokk status <app> [--env e]` | `app_status {app, env?}` | Image, version, commit, URL, processes, checks |
 | `dokk logs <app> [--env e] [-n N]` | `app_logs {app, env?, lines?}` | Last lines of the app log |
 | `dokk start\|stop\|restart <app> [--env e]` | `start_app` / `stop_app` / `restart_app` | Runs the action and waits for it (start/restart: until healthy) |

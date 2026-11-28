@@ -600,7 +600,7 @@
     function makeEnv(name, envName, image, port, vars) {
         return {
             name, envName, others: [], publish: [], taskIds: {}, image, deployed: false, deployedAt: 0, createdAt: now(),
-            domains: [`${envName === "prod" ? name : `${name}-${envName}`}.${DOMAIN}`],
+            domains: [], // nasce sem domínio; PUT /domains depois
             procs: { web: { running: 1, total: 1 } }, port,
             status: "unknown", history: [], lastCheck: now(),
             usage: { cpu: 0.6, mem: 1.4, baseCpu: rand(1, 4), baseMem: rand(1.5, 4) },
@@ -617,7 +617,6 @@
             if (!ENV_NAME.test(env)) return err(400, "invalidEnvName")
             if (envsOf(root).some((e) => e.envName === env)) return err(409, "envExists", env)
             const e = makeEnv(root.name, env, root.image, root.port, {})
-            if (body?.["no-domain"]) e.domains = []
             e.tags = root.tags
             root.others.push(e)
             changed()
@@ -638,7 +637,6 @@
         if (image && !validImage(image)) return err(400, "invalidImage")
         if (apps.has(name)) return err(409, "appExists")
         const a = makeEnv(name, "prod", image, Number(body.port) || 5000, { ...(body.env || {}), ...(body.port ? { PORT: String(body.port) } : {}) })
-        if (body["no-domain"]) a.domains = []
         apps.set(name, a)
         changed()
         if (!image) return ok({ name, action: null }, 201)

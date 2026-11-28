@@ -626,10 +626,8 @@ export function onboarding() {
     // ---------- passo: App ----------
 
     function appStep() {
-        const s = data.status
-        const domain = s["global-domains"]?.[0] || ""
         const envRows = store({ list: [{ key: "", value: "" }] })
-        const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", nameError: null, noDomain: false })
+        const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", nameError: null })
 
         const submit = async (e) => {
             e.preventDefault()
@@ -655,7 +653,7 @@ export function onboarding() {
                     startDeploy(name, image, "")
                     return
                 }
-                const res = await call("POST", "/api/apps", { name, image, port: Number(ui.port) || 0, env, "no-domain": ui.noDomain })
+                const res = await call("POST", "/api/apps", { name, image, port: Number(ui.port) || 0, env })
                 if (res.ok) {
                     data.created = true
                     startDeploy(name, image, "")
@@ -697,15 +695,10 @@ export function onboarding() {
                     oninput: (e) => { ui.name = e.target.value.toLowerCase(); ui.nameEdited = true; ui.nameError = null },
                 }),
                 t.small({
-                    className: () => ui.nameError ? "form-error" : "muted",
-                    hidden: () => !ui.nameError && !(domain && ui.name && !ui.noDomain),
-                    textContent: () => ui.nameError ? errText(ui.nameError) : tr("onboarding.app.address", { host: `${ui.name}.${domain}` }),
+                    className: "form-error",
+                    hidden: () => !ui.nameError,
+                    textContent: () => errText(ui.nameError),
                 }),
-            ),
-            // Sem domínio global não há domínio padrão: nada a escolher.
-            data.created || !domain ? null : t.label({ className: "field-check" },
-                t.input({ type: "checkbox", checked: () => ui.noDomain, onchange: (e) => ui.noDomain = e.target.checked }),
-                t.span({ textContent: () => tr("onboarding.app.noDomain.label") }),
             ),
             data.created ? null : t.label({ className: "field" },
                 t.span({ textContent: () => tr("onboarding.app.port.label") }),
@@ -940,7 +933,8 @@ export function onboarding() {
                 return t.div({ className: "success-card" },
                     logo(56, { animated: true }),
                     t.h2({ textContent: () => tr("onboarding.deploy.ok.title") }),
-                    d.detail ? t.div({ className: "card-domains" }, ...domains(d.detail)) : null,
+                    // A app nasce sem domínio: pôr um é o passo seguinte, na página dela.
+                    d.detail?.domains?.length ? t.div({ className: "card-domains" }, ...domains(d.detail)) : t.p({ className: "muted", textContent: () => tr("onboarding.deploy.noDomain") }),
                     links(),
                 )
             }
@@ -949,6 +943,7 @@ export function onboarding() {
                     logo(56),
                     t.h2({ textContent: () => tr("onboarding.deploy.created.title") }),
                     t.p({ className: "muted mono", textContent: data.app }),
+                    t.p({ className: "muted", textContent: () => tr("onboarding.deploy.noDomain") }),
                     links(),
                 )
             }

@@ -278,21 +278,6 @@ func TestEnsureProxyRestartsOldAdmin(t *testing.T) {
 	}
 }
 
-// O Caddy recusou o ambiente novo: o serviço criado é removido.
-func TestCreateEnvRollsBackOnProxyFailure(t *testing.T) {
-	s := proxyScript(t)
-	s.rules["docker service inspect web-qa"] = "ERR:no such service: web-qa"
-	s.rules["docker exec dokk-caddy caddy validate"] = "ERR:Error: ambiguous site definition"
-	c := NewClient(s, t.TempDir())
-	var ce *CaddyConfigError
-	if err := c.CreateEnv(context.Background(), Ref{"web", "qa"}, false); !errors.As(err, &ce) {
-		t.Fatalf("erro: %v", err)
-	}
-	if !s.called("docker service create") || !contains(s.calls, "docker service rm web-qa") {
-		t.Fatalf("calls: %v", s.calls)
-	}
-}
-
 // created faz o serviço criado aparecer no ls/inspect com os labels do
 // `service create`, para o SyncProxy seguinte ver o que foi criado de fato.
 type created struct {
@@ -318,10 +303,11 @@ func (f *created) Run(ctx context.Context, name string, args ...string) (string,
 	return out, err
 }
 
-// Criar com noDomain: sem label de domínio, sem site no Caddyfile e o Caddy
-// fora da rede da app. Sem a opção, o domínio padrão de sempre.
-func TestCreateEnvNoDomain(t *testing.T) {
-	for _, noDomain := range []bool{false, true} {
+// App e ambiente nascem sem domínio, mesmo com domínio global: sem label, sem
+// site no Caddyfile e o Caddy fora da rede. O domínio definido depois cria a
+// rota e conecta o Caddy; tirado, a rota some.
+func TestCreateEnvHasNoDomain(t *testing.T) {
+	for _, r := range []Ref{{"pg", "prod"}, {"pg", "qa"}} {
 		s := &script{rules: map[string]string{
 			"docker service inspect":               "ERR:no such service",
 			"docker inspect -f {{.State.Running}}": "true\n",
@@ -331,17 +317,28 @@ func TestCreateEnvNoDomain(t *testing.T) {
 		c := NewClient(&created{s, t}, dir)
 		ctx := context.Background()
 		must(t, c.SaveSettings(ctx, Settings{Domain: "example.com"}))
-		must(t, c.CreateEnv(ctx, Ref{"pg", "prod"}, noDomain))
-		cf, err := os.ReadFile(filepath.Join(dir, "caddy", "etc", "Caddyfile"))
-		must(t, err)
-		label := false
-		for _, call := range s.calls {
-			label = label || strings.HasPrefix(call, "docker service create") && strings.Contains(call, LabelDomains+"=pg.example.com")
+		must(t, c.CreateEnv(ctx, r))
+		caddyfile := func() string {
+			must(t, c.SyncProxy(ctx))
+			cf, err := os.ReadFile(filepath.Join(dir, "caddy", "etc", "Caddyfile"))
+			must(t, err)
+			return string(cf)
 		}
-		site := strings.Contains(string(cf), "pg.example.com") && strings.Contains(string(cf), "pg-prod")
-		connected := s.called("docker network connect dokk-pg-prod " + CaddyContainer)
-		if want := !noDomain; label != want || site != want || connected != want || (noDomain && (strings.Contains(strings.Join(s.calls, "\n"), LabelDomains) || s.called("docker network connect"))) {
-			t.Errorf("noDomain=%v: label=%v site=%v connected=%v\nCaddyfile:\n%s\ncalls: %v", noDomain, label, site, connected, cf, s.calls)
+		if cf := caddyfile(); !s.called("docker service create") || strings.Contains(strings.Join(s.calls, "\n"), LabelDomains) || strings.Contains(cf, "example.com") || strings.Contains(cf, r.Service()) || s.called("docker network connect") {
+			t.Fatalf("%s nasceu com domínio:\nCaddyfile:\n%s\ncalls: %v", r.Service(), cf, s.calls)
+		}
+		must(t, c.SetDomains(ctx, r, []string{"db.example.com"}))
+		s.mu.Lock()
+		s.rules["docker service inspect"] = svcJSON(t, r, map[string]string{LabelDomains: "db.example.com"}, "")
+		s.mu.Unlock()
+		if cf := caddyfile(); !strings.Contains(cf, "db.example.com") || !strings.Contains(cf, r.Service()) || !s.called("docker network connect "+r.Network()+" "+CaddyContainer) {
+			t.Fatalf("%s: domínio não virou rota:\nCaddyfile:\n%s\ncalls: %v", r.Service(), cf, s.calls)
+		}
+		s.mu.Lock()
+		s.rules["docker service inspect"] = svcJSON(t, r, nil, "")
+		s.mu.Unlock()
+		if cf := caddyfile(); strings.Contains(cf, "db.example.com") {
+			t.Fatalf("%s: rota ficou sem o domínio:\n%s", r.Service(), cf)
 		}
 	}
 }
@@ -871,7 +868,7 @@ func TestFirstDeployFailsOnExitingTasks(t *testing.T) {
 }
 
 // Cert próprio instalado: domínios que ele não cobre são recusados antes de
-// qualquer update (no set de domínios e no rename que troca o domínio padrão).
+// qualquer update. O rename não inventa domínio: o escolhido fica como está.
 func TestDomainsMustFitCustomCert(t *testing.T) {
 	r := Ref{"web", "prod"}
 	s := &script{rules: map[string]string{
@@ -888,11 +885,12 @@ func TestDomainsMustFitCustomCert(t *testing.T) {
 	if err := c.SetDomains(ctx, r, []string{"web.example.com", "qa.example.org"}); !errors.As(err, &ce) || ce.Reason != "domains-not-covered" || ce.Detail != "qa.example.org" {
 		t.Fatalf("set domains: %v", err)
 	}
-	if err := c.Rename(ctx, "web", "site"); !errors.As(err, &ce) || ce.Detail != "site.example.com" {
-		t.Fatalf("rename: %v", err)
-	}
-	if s.called("docker service update") || s.called("docker service create") || s.called("docker network create") {
+	if s.called("docker service update") {
 		t.Fatalf("mexeu no serviço: %v", s.calls)
+	}
+	must(t, c.Rename(ctx, "web", "site"))
+	if creates := strings.Join(s.calls, "\n"); !strings.Contains(creates, LabelDomains+"=web.example.com") || strings.Contains(creates, "site.example.com") {
+		t.Fatalf("rename mexeu no domínio: %v", s.calls)
 	}
 	must(t, c.SetDomains(ctx, r, []string{"web.example.com"}))
 	must(t, c.SetDomains(ctx, r, nil))
@@ -944,13 +942,22 @@ func (f *flaky) Run(ctx context.Context, name string, args ...string) (string, e
 	return out, err
 }
 
+// Update logo depois do create: o Swarm recusa com "update out of sequence"
+// e o update é repetido.
+func TestUpdateRetriesOutOfSequence(t *testing.T) {
+	r := Ref{"web", "prod"}
+	s := &script{rules: map[string]string{"docker service inspect": svcJSON(t, r, nil, ""), "docker inspect": "ERR:no such container"}}
+	c := NewClient(&flaky{script: s, prefix: "docker service update", err: "rpc error: code = Unknown desc = update out of sequence", n: 2}, t.TempDir())
+	must(t, c.SetPort(context.Background(), r, 8080))
+}
+
 // Nome recém-liberado: o Swarm ainda remove a rede antiga e o primeiro
 // create falha; a rede é recriada e o create repetido.
 func TestCreateEnvRetriesWhenOldNetworkIsVanishing(t *testing.T) {
 	createRetry = time.Millisecond
 	s := &script{rules: map[string]string{"docker service inspect": "ERR:no such service", "docker inspect": "ERR:no such container"}}
 	c := NewClient(&flaky{script: s, prefix: "docker service create", err: "Error response from daemon: network zn7vpac not found", n: 1}, t.TempDir())
-	must(t, c.CreateEnv(context.Background(), Ref{"b", "prod"}, false))
+	must(t, c.CreateEnv(context.Background(), Ref{"b", "prod"}))
 	creates, nets := 0, 0
 	for _, call := range s.calls {
 		if strings.HasPrefix(call, "docker service create") {

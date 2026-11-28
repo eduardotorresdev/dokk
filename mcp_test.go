@@ -245,26 +245,17 @@ func TestMCPEnvAndNetworkTools(t *testing.T) {
 	}
 }
 
-// create_app e create_env levam no_domain ao painel como "no-domain"; sem o
-// parâmetro o corpo não fala em domínio (vale o padrão).
-func TestMCPCreateNoDomain(t *testing.T) {
-	for _, tl := range mcpTools {
-		if n := tl["name"]; n == "create_app" || n == "create_env" {
-			p, _ := tl["inputSchema"].(map[string]any)["properties"].(map[string]any)["no_domain"].(map[string]any)
-			if p["type"] != "boolean" {
-				t.Errorf("%s sem no_domain boolean: %v", n, p)
-			}
-		}
-	}
+// create_app e create_env só criam: o corpo não fala em domínio.
+func TestMCPCreateApp(t *testing.T) {
 	rec := &recPanel{}
 	s := &mcpServer{client: &client.Client{URL: rec.server(t).URL, Token: "t"}}
 	call := func(id int, name, args string) string {
 		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, args)
 	}
 	msgs := mcpRun(t, s,
-		call(1, "create_app", `{"name":"pg","image":"postgres:17","port":5432,"env":"qa","variables":{"POSTGRES_PASSWORD":"x"},"no_domain":true}`),
+		call(1, "create_app", `{"name":"pg","image":"postgres:17","port":5432,"env":"qa","variables":{"POSTGRES_PASSWORD":"x"}}`),
 		call(2, "create_app", `{"name":"site"}`),
-		call(3, "create_env", `{"app":"web","env":"dev","no_domain":true}`),
+		call(3, "create_env", `{"app":"web","env":"dev"}`),
 		call(4, "create_app", `{}`),
 	)
 	for id, wantErr := range map[float64]bool{1: false, 2: false, 3: false, 4: true} {
@@ -273,9 +264,9 @@ func TestMCPCreateNoDomain(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`POST /api/apps?env=qa {"name":"pg","image":"postgres:17","port":5432,"env":{"POSTGRES_PASSWORD":"x"},"no-domain":true}`,
+		`POST /api/apps?env=qa {"name":"pg","image":"postgres:17","port":5432,"env":{"POSTGRES_PASSWORD":"x"}}`,
 		`POST /api/apps {"name":"site"}`,
-		`POST /api/apps/web/envs {"name":"dev","no-domain":true}`,
+		`POST /api/apps/web/envs {"name":"dev"}`,
 	} {
 		if !rec.saw(want) {
 			t.Errorf("faltou %q em\n%s", want, strings.Join(rec.reqs, "\n"))

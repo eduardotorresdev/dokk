@@ -334,25 +334,38 @@ func TestCreateAppEnv(t *testing.T) {
 	}
 }
 
-// "no-domain" no corpo cria app e ambiente sem o domínio padrão; sem o campo,
-// o domínio padrão de sempre.
-func TestCreateNoDomain(t *testing.T) {
+// App e ambiente nascem sem domínio, mesmo com domínio global; a opção "no-domain"/"no_domain" não existe mais em lugar nenhum.
+func TestCreateHasNoDomain(t *testing.T) {
 	mux, run, _, client := apiFixture(t)
 	if err := client.SaveSettings(context.Background(), swarm.Settings{Domain: "example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ path, body, service, domain string }{
-		{"/api/apps", `{"name":"pg","no-domain":true}`, "pg-prod", ""},
-		{"/api/apps", `{"name":"site"}`, "site-prod", "site.example.com"},
-		{"/api/apps/web/envs", `{"name":"stg","no-domain":true}`, "web-stg", ""},
-		{"/api/apps/web/envs", `{"name":"dev"}`, "web-dev", "web-dev.example.com"},
+	for _, c := range []struct{ path, body, service string }{
+		{"/api/apps", `{"name":"site"}`, "site-prod"},
+		{"/api/apps/web/envs", `{"name":"dev"}`, "web-dev"},
 	} {
 		if w := call(mux, "POST", c.path, c.body); w.Code != 201 {
 			t.Fatalf("POST %s %s = %d %s", c.path, c.body, w.Code, w.Body)
 		}
-		cmds := run.called("docker service create", "--name "+c.service)
-		if len(cmds) != 1 || strings.Contains(cmds[0], swarm.LabelDomains) != (c.domain != "") || !strings.Contains(cmds[0], c.domain) {
-			t.Errorf("%s: service create = %v, quer domínio %q", c.service, cmds, c.domain)
+		if cmds := run.called("docker service create", "--name "+c.service); len(cmds) != 1 || strings.Contains(cmds[0], swarm.LabelDomains) {
+			t.Errorf("%s: service create = %v, quer sem domínio", c.service, cmds)
+		}
+	}
+	if cmds := run.called("docker network connect"); len(cmds) != 0 {
+		t.Errorf("Caddy entrou em rede sem domínio: %v", cmds)
+	}
+	tools, _ := json.Marshal(mcpTools)
+	src := string(tools) + mcpInstructions
+	for _, f := range []string{"main.go", "mcp.go", "cli.go", "client/envs.go", "swarm/actions.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src += string(b)
+	}
+	for _, gone := range []string{"no-domain", "no_domain", "noDomain", "NoDomain", "DefaultDomain"} {
+		if strings.Contains(src, gone) {
+			t.Errorf("%q ainda existe na API/MCP/cliente", gone)
 		}
 	}
 }

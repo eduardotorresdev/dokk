@@ -49,14 +49,9 @@ func (c *Client) Envs(ctx context.Context, app string) ([]string, error) {
 	return out, err
 }
 
-// CreateEnv cria o ambiente env na app (sem deploy); noDomain cria sem o
-// domínio padrão.
-func (c *Client) CreateEnv(ctx context.Context, app, env string, noDomain bool) error {
-	body := map[string]any{"name": env}
-	if noDomain {
-		body["no-domain"] = true
-	}
-	_, err := c.WithEnv("").Do(ctx, http.MethodPost, appPath(app, "envs"), body)
+// CreateEnv cria o ambiente env na app (sem deploy, sem domínio).
+func (c *Client) CreateEnv(ctx context.Context, app, env string) error {
+	_, err := c.WithEnv("").Do(ctx, http.MethodPost, appPath(app, "envs"), map[string]string{"name": env})
 	return err
 }
 
@@ -66,11 +61,10 @@ type NewApp struct {
 	Image     string            `json:"image,omitempty"`
 	Port      int               `json:"port,omitempty"`
 	Variables map[string]string `json:"env,omitempty"`
-	NoDomain  bool              `json:"no-domain,omitempty"`
 }
 
-// CreateApp cria a app no ambiente env (vazio = prod); com imagem o painel
-// já dispara o primeiro deploy em segundo plano.
+// CreateApp cria a app no ambiente env (vazio = prod), sem domínio; com
+// imagem o painel já dispara o primeiro deploy em segundo plano.
 func (c *Client) CreateApp(ctx context.Context, env string, a NewApp) error {
 	path := "/api/apps"
 	if env != "" {

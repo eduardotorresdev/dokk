@@ -212,7 +212,7 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 	}
 	argv = append(argv, args...)
 	if !wait {
-		if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach", r.Service())...); err != nil {
+		if err := c.runUpdate(ctx, append(argv, "--detach", r.Service())); err != nil {
 			return err
 		}
 		// shortcut: só pega o rollback que já aconteceu; o que vier depois
@@ -226,19 +226,35 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 		// Sem task rodando (primeiro deploy, app parada ou caindo em laço)
 		// não há versão boa para o Swarm manter: se a task nova morre, o
 		// --detach=false espera para sempre. Agenda e acompanha as tasks novas.
-		if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach", r.Service())...); err != nil {
+		if err := c.runUpdate(ctx, append(argv, "--detach", r.Service())); err != nil {
 			return err
 		}
 		return c.waitRunning(ctx, r, old)
 	}
 	// --detach=false espera o Swarm convergir (ou reverter) e sai 0 nos dois.
-	if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach=false", "--quiet", r.Service())...); err != nil {
+	if err := c.runUpdate(ctx, append(argv, "--detach=false", "--quiet", r.Service())); err != nil {
 		return err
 	}
 	if err := c.rolledBack(ctx, r, before); err != nil {
 		return err
 	}
 	return c.waitRunning(ctx, r, nil)
+}
+
+// runUpdate repete o update que o Swarm recusa com "update out of sequence":
+// logo depois do create ele ainda grava no serviço e a versão lida já mudou.
+func (c *Client) runUpdate(ctx context.Context, argv []string) error {
+	for i := 0; ; i++ {
+		_, err := c.Runner.Run(ctx, "docker", argv...)
+		if err == nil || i == 5 || !strings.Contains(err.Error(), "update out of sequence") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // tasks: as tasks que o serviço já tem (falhas antigas não contam no deploy
@@ -621,10 +637,10 @@ func (c *Client) createService(ctx context.Context, sp Spec) error {
 
 var createRetry = 2 * time.Second
 
-// CreateEnv cria o serviço do ambiente (sem imagem: zero réplicas) com o
-// domínio padrão e a rede privada. Com noDomain nasce sem domínio: fica fora
-// do Caddyfile e o Caddy não entra na rede dele (um banco, um worker).
-func (c *Client) CreateEnv(ctx context.Context, r Ref, noDomain bool) error {
+// CreateEnv cria o serviço do ambiente (sem imagem: zero réplicas) com a
+// rede privada. Nasce sem domínio: fica fora do Caddyfile e o Caddy não entra
+// na rede dele até alguém definir um domínio (SetDomains).
+func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 	if !r.Valid() {
 		return fmt.Errorf("nome inválido: %q", r.Service())
 	}
@@ -637,36 +653,12 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref, noDomain bool) error {
 	if err := c.createNetwork(ctx, r); err != nil {
 		return err
 	}
-	labels := map[string]string{}
-	if d := c.DefaultDomain(r); d != "" && !noDomain {
-		labels[LabelDomains] = d
-	}
-	if err := c.createService(ctx, Spec{Ref: r, Labels: labels}); err != nil {
-		return err
-	}
-	if err := c.SyncProxy(ctx); err != nil {
-		// O Caddy recusou (domínio padrão repetido, p. ex.): desfaz o serviço.
-		c.removeEnv(ctx, r)
-		return err
-	}
-	return nil
+	return c.createService(ctx, Spec{Ref: r, Labels: map[string]string{}})
 }
 
 // CreateApp cria a app com o ambiente prod.
 func (c *Client) CreateApp(ctx context.Context, name string) error {
-	return c.CreateEnv(ctx, Ref{name, DefaultEnv}, false)
-}
-
-// DefaultDomain: <app>.<global> em prod, <app>-<env>.<global> nos outros.
-func (c *Client) DefaultDomain(r Ref) string {
-	g := c.Settings().Domain
-	if g == "" {
-		return ""
-	}
-	if r.Env == DefaultEnv {
-		return r.App + "." + g
-	}
-	return r.Service() + "." + g
+	return c.CreateEnv(ctx, Ref{name, DefaultEnv})
 }
 
 // Rename recria cada ambiente com o mesmo spec sob o nome novo (o Swarm
@@ -695,16 +687,6 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		}
 		sp := specOf(s, nets)
 		sp.Ref = next
-		// Domínio padrão acompanha o nome; domínio escolhido fica.
-		if sp.Labels[LabelDomains] == c.DefaultDomain(from) {
-			if d := c.DefaultDomain(next); d != "" {
-				sp.Labels[LabelDomains] = d
-				// O cert próprio vai junto: recusa antes de mexer em qualquer ambiente.
-				if err := c.certCovers(from, []string{d}); err != nil {
-					return err
-				}
-			}
-		}
 		specs = append(specs, sp)
 	}
 	for i, env := range envs {

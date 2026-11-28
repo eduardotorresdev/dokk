@@ -794,7 +794,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 	}
 	env := pos[2]
 	if action == "create" {
-		if err := cl.CreateEnv(ctx, app, env, false); err != nil {
+		if err := cl.CreateEnv(ctx, app, env); err != nil {
 			return c.fail("Não consegui criar o ambiente "+env+" em "+app, err)
 		}
 		c.ui().Success("Ambiente %s criado em %s %s", c.err.accent(env), c.err.bold(app), c.err.muted("(sem deploy; use --env "+env+")"))

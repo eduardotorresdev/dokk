@@ -155,7 +155,7 @@ const mcpInstructions = `dokk: painel de apps em Docker Swarm (um nó) com Caddy
 Antes de tudo: sem credencial, as ferramentas pedem login. Chame login {url} (abre o navegador; o usuário autoriza) ou peça ao usuário para rodar "dokk login <url>".
 
 Conceitos:
-- Tudo é uma app: um site, uma API, um worker. Um banco de dados também é uma app, com volume e sem domínio. create_app {name, image?, port?, env?, variables?, no_domain?} cria; por padrão a app nasce com o domínio <app>.<domínio global>, então banco e worker são criados com no_domain: true (nada exposto, nem por um instante).
+- Tudo é uma app: um site, uma API, um worker. Um banco de dados também é uma app, com volume e sem domínio. create_app {name, image?, port?, env?, variables?} cria. Toda app e todo ambiente nascem SEM domínio (nada exposto, Caddy fora da rede); quem precisa de endereço ganha um depois, com set_domains. Um banco ou worker simplesmente nunca recebe domínio.
 - Ambientes: cada app tem um ou mais ambientes (prod, qa, staging...). Toda tool de app aceita env; sem ele vale prod. Um ambiente tem imagem, variáveis, domínios e histórico próprios. list_envs / create_env / remove_env. Se o ambiente não existe, o erro lista os que a app tem.
 - Redes: apps só se alcançam quando estão numa mesma rede (list_networks, create_network, connect_network {network, app, env?}). Dentro da rede, o nome DNS de cada uma é <app>-<env>, ex. db-prod.
 - HTTPS: automático, pelo Caddy, para todo domínio da app (set_domains). Certificado próprio (wildcard, CA interna): set_cert {app, env?, cert_file, key_file} instala, show_cert mostra tipo, domínios, emissor e validade, remove_cert volta ao automático; é o mesmo que "dokk certs" rodado no servidor. O par é validado (chave do certificado, cobre os domínios do ambiente, não venceu) e a chave nunca é devolvida. Prefira cert_file/key_file (caminhos nesta máquina) a colar a chave na conversa.
@@ -197,13 +197,12 @@ var hooksDirProp = str("diretório do repositório, para achar o dokk.yml com os
 
 var mcpTools = []map[string]any{
 	{"name": "list_apps", "description": "Lista as apps com status dos checks.", "inputSchema": schema(map[string]any{})},
-	{"name": "create_app", "description": "Cria uma app (ambiente env, padrão prod). Com image o painel já dispara o primeiro deploy em segundo plano (acompanhe com app_status); sem image a app nasce parada. Por padrão ela ganha o domínio <app>.<domínio global> e fica exposta pelo Caddy; para um banco, um worker ou qualquer coisa que não deve ser alcançada de fora, passe no_domain: true (sem domínio, sem site no Caddy, Caddy fora da rede dela).", "inputSchema": schema(map[string]any{
+	{"name": "create_app", "description": "Cria uma app (ambiente env, padrão prod). Com image o painel já dispara o primeiro deploy em segundo plano (acompanhe com app_status); sem image a app nasce parada. Nasce sem domínio (sem site no Caddy, Caddy fora da rede dela): para expor, chame set_domains depois; banco e worker ficam assim.", "inputSchema": schema(map[string]any{
 		"name":      str("nome da app: minúsculas, dígitos e hífen"),
 		"image":     str("imagem do primeiro deploy, ex. postgres:17 (opcional)"),
 		"port":      map[string]any{"type": "integer", "description": "porta do container (1 a 65535; opcional)"},
 		"env":       str("ambiente a criar (padrão: prod)"),
 		"variables": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "variáveis de ambiente, ex. {\"POSTGRES_PASSWORD\": \"...\"}"},
-		"no_domain": map[string]any{"type": "boolean", "description": "true = criar sem domínio (não exposta); padrão false"},
 	}, "name")},
 	{"name": "app_status", "description": "Detalhe de um ambiente da app: imagem atual, checks, processos e a ação em andamento.", "inputSchema": appSchema(nil)},
 	{"name": "list_releases", "description": "Releases do repositório vinculado à app, no GitHub ou no GitLab (maior versão primeiro).", "inputSchema": appSchema(nil)},
@@ -244,7 +243,7 @@ var mcpTools = []map[string]any{
 	{"name": "remove_cert", "description": "Remove o certificado próprio: o ambiente volta ao certificado automático do Caddy (o DNS dos domínios precisa apontar para o servidor).", "inputSchema": appSchema(nil)},
 	{"name": "show_cert", "description": "Certificado do ambiente: tipo (auto ou custom), domínios, emissor e validade. Nunca mostra a chave.", "inputSchema": appSchema(nil)},
 	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
-	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16"), "no_domain": map[string]any{"type": "boolean", "description": "true = criar sem o domínio padrão <app>-<env>.<domínio global> (não exposto); padrão false"}}, "app", "env")},
+	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env; sem domínio: set_domains depois, se precisar).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
 	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis e histórico). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
 	{"name": "list_networks", "description": "Lista as redes e os ambientes ligados a cada uma (como <app>-<env>, o nome DNS dentro da rede).", "inputSchema": schema(map[string]any{})},
 	{"name": "create_network", "description": "Cria uma rede para apps se alcançarem.", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
@@ -294,7 +293,6 @@ type toolArgs struct {
 
 	Name      string            `json:"name"`
 	Variables map[string]string `json:"variables"`
-	NoDomain  bool              `json:"no_domain"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -451,13 +449,10 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if a.Name == "" {
 			return toolText("Parâmetro obrigatório: name.", true)
 		}
-		if err := c.CreateApp(ctx, a.Env, client.NewApp{Name: a.Name, Image: a.Image, Port: a.Port, Variables: a.Variables, NoDomain: a.NoDomain}); err != nil {
+		if err := c.CreateApp(ctx, a.Env, client.NewApp{Name: a.Name, Image: a.Image, Port: a.Port, Variables: a.Variables}); err != nil {
 			return toolErr("não consegui criar a app "+a.Name, err)
 		}
-		msg := fmt.Sprintf("App %s criada no ambiente %s", a.Name, cmp.Or(a.Env, "prod"))
-		if a.NoDomain {
-			msg += ", sem domínio"
-		}
+		msg := fmt.Sprintf("App %s criada no ambiente %s, sem domínio (set_domains para expor)", a.Name, cmp.Or(a.Env, "prod"))
 		if a.Image != "" {
 			return toolText(msg+". Primeiro deploy de "+a.Image+" disparado: acompanhe com app_status.", false)
 		}
@@ -696,7 +691,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if r := need("app", "env"); r != nil {
 			return r
 		}
-		if err := c.CreateEnv(ctx, a.App, a.Env, a.NoDomain); err != nil {
+		if err := c.CreateEnv(ctx, a.App, a.Env); err != nil {
 			return toolErr("não consegui criar o ambiente "+a.Env, err)
 		}
 		return toolText(fmt.Sprintf("Ambiente %s criado em %s (sem deploy).", a.Env, a.App), false)
