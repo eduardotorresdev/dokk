@@ -102,7 +102,7 @@ var cliArgParam = map[string]string{
 }
 
 var (
-	cliSub = regexp.MustCompile(`^[a-z]+(\|[a-z]+)*$`)
+	cliSub = regexp.MustCompile(`^[a-z]+(-[a-z0-9]+)*(\|[a-z]+(-[a-z0-9]+)*)*$`)
 	// Uma flag (com o <valor> dela, que não conta) ou um posicional.
 	cliToken = regexp.MustCompile(`(--?[a-z][a-z0-9-]*)(?: <[^>]+>)?|<[^>]+>`)
 )
