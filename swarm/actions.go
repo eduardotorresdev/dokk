@@ -16,7 +16,8 @@ var configKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func ValidConfigKey(k string) bool { return configKey.MatchString(k) }
 
-var appName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+// Sem hífen nas pontas: "web-" viraria o serviço "web--prod".
+var appName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func ValidAppName(n string) bool { return appName.MatchString(n) }
 
@@ -197,16 +198,26 @@ func (c *Client) Config(ctx context.Context, r Ref) (map[string]string, error) {
 
 // update roda `docker service update` e espera o rollout. Um rollout que o
 // Swarm reverteu (task caiu, HEALTHCHECK falhou) vira DeployRolledBackError.
-// wait=false volta logo depois de agendar.
+// wait=false volta logo depois de agendar. A ação de falha e a ordem vão em
+// todo update: um serviço editado fora do dokk não fica sem rollback.
 func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) error {
 	before, err := c.get(ctx, r)
 	if err != nil {
 		return err
 	}
-	argv := append([]string{"service", "update", "--with-registry-auth"}, args...)
+	argv := []string{"service", "update", "--with-registry-auth", "--update-failure-action", "rollback"}
+	if !contains(args, "--update-order") {
+		order := updateOrder(len(before.Spec.TaskTemplate.ContainerSpec.Mounts))
+		argv = append(argv, "--update-order", order, "--rollback-order", order)
+	}
+	argv = append(argv, args...)
 	if !wait {
-		_, err := c.Runner.Run(ctx, "docker", append(argv, "--detach", r.Service())...)
-		return err
+		if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach", r.Service())...); err != nil {
+			return err
+		}
+		// shortcut: só pega o rollback que já aconteceu; o que vier depois
+		// aparece no status da app. Esperar aqui é trocar wait para true.
+		return c.rolledBack(ctx, r, before)
 	}
 	ctx, cancel := context.WithTimeout(ctx, deployTimeout)
 	defer cancel()
@@ -214,6 +225,14 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 	if _, err := c.Runner.Run(ctx, "docker", append(argv, "--detach=false", "--quiet", r.Service())...); err != nil {
 		return err
 	}
+	if err := c.rolledBack(ctx, r, before); err != nil {
+		return err
+	}
+	return c.waitRunning(ctx, r)
+}
+
+// rolledBack lê o UpdateStatus: o CLI sai 0 mesmo quando o Swarm reverte.
+func (c *Client) rolledBack(ctx context.Context, r Ref, before service) error {
 	after, err := c.get(ctx, r)
 	if err != nil {
 		return err
@@ -221,7 +240,7 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 	if u := after.UpdateStatus; u != nil && strings.HasPrefix(u.State, "rollback") && startedAfter(after, before) {
 		return &DeployRolledBackError{Service: r.Service(), Message: u.Message}
 	}
-	return c.waitRunning(ctx, r)
+	return nil
 }
 
 func startedAfter(after, before service) bool {
@@ -280,6 +299,25 @@ func (c *Client) waitRunning(ctx context.Context, r Ref) error {
 // Install põe a imagem no ar (start-first, ou stop-first com volume) e
 // registra no histórico. Rollback é instalar uma imagem do histórico.
 func (c *Client) Install(ctx context.Context, r Ref, image string) error {
+	return c.install(ctx, r, image, "install")
+}
+
+// Rollback reinstala a imagem de um registro do histórico (Deploy.ID) e
+// grava um registro novo, do tipo "rollback".
+func (c *Client) Rollback(ctx context.Context, r Ref, versionID string) error {
+	list, err := c.history(r)
+	if err != nil {
+		return err
+	}
+	for _, d := range list {
+		if d.ID == versionID && d.Image != "" {
+			return c.install(ctx, r, d.Image, "rollback")
+		}
+	}
+	return &VersionNotFoundError{App: r.App, Env: r.Env, ID: versionID}
+}
+
+func (c *Client) install(ctx context.Context, r Ref, image, kind string) error {
 	if _, ok := ParseImage(image); !ok {
 		return fmt.Errorf("imagem inválida: %q", image)
 	}
@@ -287,7 +325,7 @@ func (c *Client) Install(ctx context.Context, r Ref, image string) error {
 	err := c.update(ctx, r, true, "--image", image, "--replicas", "1",
 		"--label-add", LabelImage+"="+image,
 		"--label-add", LabelDeployedAt+"="+started.Format(time.RFC3339))
-	c.record(r, Deploy{Image: image, Kind: "install", StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
+	c.record(r, Deploy{Image: image, Kind: kind, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
 	// Num rollback o label volta junto com a imagem (mesmo update do spec).
 	return err
 }
@@ -314,7 +352,7 @@ func (c *Client) Rebuild(ctx context.Context, r Ref) error {
 	}
 	started := time.Now().UTC()
 	err = c.update(ctx, r, true, "--force", "--replicas", "1")
-	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
+	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
 	return err
 }
 
@@ -336,7 +374,8 @@ func (c *Client) SetConfigs(ctx context.Context, r Ref, vars map[string]string, 
 	}
 	if err := c.update(ctx, r, restart, args...); err != nil {
 		var nf *EnvNotFoundError
-		if errors.As(err, &nf) {
+		var rb *DeployRolledBackError
+		if errors.As(err, &nf) || errors.As(err, &rb) {
 			return err
 		}
 		return &ConfigSetError{Keys: keys}
@@ -350,7 +389,8 @@ func (c *Client) UnsetConfig(ctx context.Context, r Ref, key string, restart boo
 	}
 	if err := c.update(ctx, r, restart, "--env-rm", key); err != nil {
 		var nf *EnvNotFoundError
-		if errors.As(err, &nf) {
+		var rb *DeployRolledBackError
+		if errors.As(err, &nf) || errors.As(err, &rb) {
 			return err
 		}
 		return &ConfigSetError{Keys: []string{key}}
@@ -527,7 +567,12 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 	if err != nil {
 		return err
 	}
-	return c.SyncProxy(ctx)
+	if err := c.SyncProxy(ctx); err != nil {
+		// O Caddy recusou (domínio padrão repetido, p. ex.): desfaz o serviço.
+		c.removeEnv(ctx, r)
+		return err
+	}
+	return nil
 }
 
 // CreateApp cria a app com o ambiente prod.

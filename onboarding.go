@@ -253,11 +253,9 @@ func (o *onboarding) status(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"needed": !ready || (!o.state.done() && apps == 0),
-		"done":   o.state.done(),
-		// Não há rede compartilhada: cada ambiente ganha a sua rede overlay,
-		// que só depende do Swarm ligado.
-		"engine":           map[string]any{"docker": docker, "swarm": swarmOn, "network": swarmOn, "proxy": proxy, "version": version},
+		"needed":           !ready || (!o.state.done() && apps == 0),
+		"done":             o.state.done(),
+		"engine":           map[string]any{"docker": docker, "swarm": swarmOn, "proxy": proxy, "version": version},
 		"host":             host,
 		"global-domains":   domains,
 		"suggested-domain": suggestedDomain(r.Host, domains),
@@ -353,9 +351,13 @@ func (o *onboarding) configure(w http.ResponseWriter, r *http.Request) {
 	domain := strings.ToLower(strings.TrimSpace(body.Domain))
 	email := strings.TrimSpace(body.Email)
 	bad := func(key string) { writeError(w, r, http.StatusBadRequest, key) }
-	switch _, docker, _, _ := o.engine(r.Context()); {
+	switch _, docker, swarmOn, _ := o.engine(r.Context()); {
 	case !docker:
 		writeError(w, r, http.StatusConflict, "err.dockerNotInstalled")
+		return
+	case !swarmOn:
+		// Sem Swarm o proxy não sincroniza: recusa em vez de gravar pela metade.
+		writeError(w, r, http.StatusConflict, "err.swarmInactive")
 		return
 	case domain != "" && !swarm.ValidDomain(domain):
 		bad("err.invalidDomain")

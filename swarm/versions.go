@@ -1,7 +1,10 @@
 package swarm
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +16,7 @@ import (
 // Version é uma imagem que já esteve no ar num ambiente (histórico em
 // <data>/deploys.json). SHA é a própria imagem: é o que o rollback instala.
 type Version struct {
+	ID      string    `json:"id,omitempty"` // Deploy.ID: o que o Rollback recebe
 	SHA     string    `json:"sha"`
 	Date    time.Time `json:"date"`
 	Author  string    `json:"author"`
@@ -30,6 +34,19 @@ type Deploy struct {
 	StartedAt  time.Time `json:"started-at"`
 	FinishedAt time.Time `json:"finished-at"`
 	Log        string    `json:"log,omitempty"`
+	By         string    `json:"by,omitempty"` // quem pediu (WithActor)
+}
+
+type actorKey struct{}
+
+// WithActor marca no contexto quem pediu o deploy; vai para Deploy.By.
+func WithActor(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, actorKey{}, name)
+}
+
+func actor(ctx context.Context) string {
+	s, _ := ctx.Value(actorKey{}).(string)
+	return s
 }
 
 const (
@@ -39,13 +56,18 @@ const (
 
 func (c *Client) historyPath() string { return filepath.Join(c.DataDir, "deploys.json") }
 
-// loadHistory exige histMu.
-func (c *Client) loadHistory() map[string][]Deploy {
+// loadHistory exige histMu. Arquivo ausente é histórico vazio; ilegível ou
+// corrompido é erro (e nada é gravado por cima).
+func (c *Client) loadHistory() (map[string][]Deploy, error) {
 	h := map[string][]Deploy{}
-	if b, err := os.ReadFile(c.historyPath()); err == nil {
-		json.Unmarshal(b, &h)
+	b, err := os.ReadFile(c.historyPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return h, nil
 	}
-	return h
+	if err != nil {
+		return nil, err
+	}
+	return h, json.Unmarshal(b, &h)
 }
 
 func (c *Client) editHistory(fn func(h map[string][]Deploy)) {
@@ -54,7 +76,10 @@ func (c *Client) editHistory(fn func(h map[string][]Deploy)) {
 	}
 	c.histMu.Lock()
 	defer c.histMu.Unlock()
-	h := c.loadHistory()
+	h, err := c.loadHistory()
+	if err != nil {
+		return
+	}
 	fn(h)
 	writeJSON(c.historyPath(), h)
 }
@@ -84,15 +109,30 @@ func (c *Client) renameHistory(from, to Ref) {
 }
 
 func (c *Client) deploys(r Ref) []Deploy {
+	list, _ := c.history(r)
+	return list
+}
+
+func (c *Client) history(r Ref) ([]Deploy, error) {
+	if c.DataDir == "" {
+		return nil, nil
+	}
 	c.histMu.Lock()
 	defer c.histMu.Unlock()
-	return c.loadHistory()[r.Service()]
+	h, err := c.loadHistory()
+	return h[r.Service()], err
 }
 
 // Versions lista as imagens que subiram com sucesso, da mais nova para a
 // mais velha, sem repetir; current é a imagem no ar agora.
 func (c *Client) Versions(r Ref, current string) []Version {
 	return versionsOf(c.deploys(r), current)
+}
+
+// VersionsErr é o Versions que não esconde um histórico ilegível.
+func (c *Client) VersionsErr(r Ref, current string) ([]Version, error) {
+	list, err := c.history(r)
+	return versionsOf(list, current), err
 }
 
 func versionsOf(list []Deploy, current string) []Version {
@@ -104,7 +144,11 @@ func versionsOf(list []Deploy, current string) []Version {
 			continue
 		}
 		seen[d.Image] = true
-		out = append(out, Version{SHA: d.Image, Date: d.FinishedAt, Author: "dokk", Message: d.Kind + " " + d.Image, Image: d.Image, Current: d.Image == current})
+		author := d.By
+		if author == "" {
+			author = "dokk"
+		}
+		out = append(out, Version{ID: d.ID, SHA: d.Image, Date: d.FinishedAt, Author: author, Message: d.Kind + " " + d.Image, Image: d.Image, Current: d.Image == current})
 	}
 	return out
 }
@@ -118,6 +162,7 @@ type Build struct {
 	StartedAt  *time.Time `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at"`
 	ExitCode   *int       `json:"exit_code"`
+	By         string     `json:"by,omitempty"`
 }
 
 const maxBuilds = 20
@@ -130,7 +175,7 @@ func buildsOf(list []Deploy) []Build {
 		if d.Status != "succeeded" {
 			code = 1
 		}
-		out = append(out, Build{ID: d.ID, Kind: d.Kind, Status: d.Status, Source: d.Image, StartedAt: &d.StartedAt, FinishedAt: &d.FinishedAt, ExitCode: &code})
+		out = append(out, Build{ID: d.ID, Kind: d.Kind, Status: d.Status, Source: d.Image, StartedAt: &d.StartedAt, FinishedAt: &d.FinishedAt, ExitCode: &code, By: d.By})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].StartedAt.After(*out[j].StartedAt) })
 	return out

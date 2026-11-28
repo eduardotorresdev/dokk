@@ -27,7 +27,8 @@ const (
 
 var processRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}(\.[0-9]{1,4})?$`)
 
-type execFunc func(ctx context.Context, mode, app, process string, cmd []string) (swarm.ExecResult, error)
+// execFunc tem a assinatura de swarm.Client.Exec.
+type execFunc func(ctx context.Context, mode string, app swarm.Ref, process string, cmd []string) (swarm.ExecResult, error)
 
 // parseCmd aceita lista de argumentos ou string (que vira sh -c).
 func parseCmd(raw json.RawMessage) ([]string, bool) {
@@ -56,18 +57,13 @@ func (a *auth) who(r *http.Request) string {
 	return "sessão"
 }
 
-func execRoutes(mux *http.ServeMux, a *auth, appExists func(context.Context, string) (bool, error), run execFunc) {
+func execRoutes(mux *http.ServeMux, a *auth, lookup appLookup, run execFunc) {
 	mux.HandleFunc("POST /api/apps/{name}/exec", func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		ok, err := appExists(r.Context(), name)
-		switch {
-		case err != nil:
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
-			return
-		case !ok:
-			writeError(w, r, http.StatusNotFound, "err.appNotFound")
+		app, ok := lookup(w, r)
+		if !ok {
 			return
 		}
+		name := app.Ref().Service()
 		var body struct {
 			Cmd     json.RawMessage `json:"cmd"`
 			Mode    string          `json:"mode"`
@@ -101,14 +97,14 @@ func execRoutes(mux *http.ServeMux, a *auth, appExists func(context.Context, str
 		defer cancel()
 		start := time.Now()
 		log.Printf("exec: %s em %s (%s %s): %q", a.who(r), name, body.Mode, body.Process, cmd)
-		res, err := run(ctx, body.Mode, name, body.Process, cmd)
+		res, err := run(ctx, body.Mode, app.Ref(), body.Process, cmd)
 		if err != nil {
 			log.Printf("exec: %s em %s falhou após %v: %v", a.who(r), name, time.Since(start).Round(time.Millisecond), err)
 			if ctx.Err() == context.DeadlineExceeded {
 				writeError(w, r, http.StatusGatewayTimeout, "err.execTimeout")
 				return
 			}
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+			writeErr(w, r, err)
 			return
 		}
 		log.Printf("exec: %s em %s terminou com %d em %v", a.who(r), name, res.ExitCode, time.Since(start).Round(time.Millisecond))
@@ -132,7 +128,7 @@ func logsSnapshot(w http.ResponseWriter, r *http.Request, logs func(context.Cont
 	defer cancel()
 	lines, err := logs(ctx, app, n)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+		writeErr(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

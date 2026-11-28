@@ -127,7 +127,7 @@ func (c *Client) Connect(ctx context.Context, name string, r Ref) error {
 	if err != nil {
 		return err
 	}
-	return c.serviceNetwork(ctx, r.Service(), "--network-add", name, s.Spec.Labels[LabelImage] != "")
+	return c.update(ctx, r, s.Spec.Labels[LabelImage] != "", "--network-add", name)
 }
 
 func (c *Client) Disconnect(ctx context.Context, name string, r Ref) error {
@@ -138,15 +138,5 @@ func (c *Client) Disconnect(ctx context.Context, name string, r Ref) error {
 	if err != nil {
 		return err
 	}
-	return c.serviceNetwork(ctx, r.Service(), "--network-rm", name, s.Spec.Labels[LabelImage] != "")
-}
-
-// serviceNetwork recebe um alvo Swarm genérico (nome de serviço).
-func (c *Client) serviceNetwork(ctx context.Context, target, flag, network string, wait bool) error {
-	detach := "--detach"
-	if wait {
-		detach = "--detach=false"
-	}
-	_, err := c.Runner.Run(ctx, "docker", "service", "update", "--quiet", detach, flag, network, target)
-	return err
+	return c.update(ctx, r, s.Spec.Labels[LabelImage] != "", "--network-rm", name)
 }

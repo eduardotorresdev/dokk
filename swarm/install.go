@@ -152,7 +152,8 @@ func (c *Client) Settings() Settings {
 }
 
 // SaveSettings valida, grava e regenera o Caddyfile (o e-mail do ACME fica
-// no bloco global).
+// no bloco global). Se o proxy não sincronizar (Swarm inativo, Caddy
+// recusou), as configurações anteriores voltam.
 func (c *Client) SaveSettings(ctx context.Context, s Settings) error {
 	if s.Domain != "" && !ValidDomain(s.Domain) {
 		return fmt.Errorf("domínio inválido: %q", s.Domain)
@@ -160,10 +161,19 @@ func (c *Client) SaveSettings(ctx context.Context, s Settings) error {
 	if s.AcmeEmail != "" && !ValidEmail(s.AcmeEmail) {
 		return fmt.Errorf("e-mail inválido: %q", s.AcmeEmail)
 	}
+	old, oldErr := os.ReadFile(c.settingsPath())
 	if err := writeJSON(c.settingsPath(), s); err != nil {
 		return err
 	}
-	return c.SyncProxy(ctx)
+	if err := c.SyncProxy(ctx); err != nil {
+		if oldErr == nil {
+			writeFile(c.settingsPath(), old)
+		} else {
+			os.Remove(c.settingsPath())
+		}
+		return err
+	}
+	return nil
 }
 
 // GlobalDomains: o domínio global como lista (formato antigo da API).

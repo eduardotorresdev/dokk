@@ -105,3 +105,10 @@ func (e *InvalidNameError) Error() string { return "invalid " + e.Kind + " name:
 type CertError struct{ Reason, Detail string }
 
 func (e *CertError) Error() string { return "certificate " + e.Reason + ": " + e.Detail }
+
+// VersionNotFoundError: o histórico do ambiente não tem um deploy com esse id.
+type VersionNotFoundError struct{ App, Env, ID string }
+
+func (e *VersionNotFoundError) Error() string {
+	return "version " + e.ID + " not found in " + e.App + "/" + e.Env
+}

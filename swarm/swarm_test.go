@@ -84,7 +84,7 @@ func TestUpdateOrder(t *testing.T) {
 	s := &script{rules: map[string]string{"docker service inspect": svcJSON(t, Ref{"web", "prod"}, nil, "")}}
 	c := NewClient(s, t.TempDir())
 	must(t, c.SetMounts(context.Background(), Ref{"web", "prod"}, []Mount{{Host: "/srv/web", Container: "/data"}}))
-	if !s.called("docker service update --with-registry-auth --update-order stop-first --rollback-order stop-first --mount-add type=bind,source=/srv/web,target=/data") {
+	if !s.called("docker service update --with-registry-auth --update-failure-action rollback --update-order stop-first --rollback-order stop-first --mount-add type=bind,source=/srv/web,target=/data") {
 		t.Fatalf("calls: %v", s.calls)
 	}
 }
@@ -163,14 +163,298 @@ func TestSyncProxyKeepsPreviousOnInvalid(t *testing.T) {
 }
 
 func TestCaddyRunHasNoSocketNorAdmin(t *testing.T) {
-	args := strings.Join(caddyRunArgs("/var/lib/dokk/caddy"), " ")
-	// Sem socket do Docker, sem porta de admin e sem montar /run (onde fica
-	// o socket de admin) do host.
-	if strings.Contains(args, "docker.sock") || strings.Contains(args, "2019") || strings.Contains(args, ":/run") {
-		t.Fatal(args)
+	// Lista exata: sem socket do Docker, sem porta de admin, sem montar /run
+	// (onde fica o socket de admin) e sem rede do host. Qualquer flag a mais
+	// tem que passar por aqui.
+	got := strings.Join(caddyRunArgs("/var/lib/dokk/caddy"), " ")
+	if got != caddyRunWant {
+		t.Fatalf("docker run mudou:\n%s", got)
 	}
-	if !strings.Contains(args, "/var/lib/dokk/caddy/certs:/certs:ro") || !strings.Contains(args, "--restart unless-stopped") {
-		t.Fatal(args)
+}
+
+const caddyRunWant = "run -d --name dokk-caddy --restart unless-stopped --label dokk.proxy=caddy" +
+	" -p 80:80 -p 443:443 -p 443:443/udp" +
+	" -v /var/lib/dokk/caddy/etc:/etc/caddy -v /var/lib/dokk/caddy/certs:/certs:ro" +
+	" -v /var/lib/dokk/caddy/data:/data -v /var/lib/dokk/caddy/config:/config caddy:2-alpine"
+
+// Primeira subida: o Caddy nasce com um Caddyfile só com o bloco global,
+// mesmo que exista um arquivo gravado sem validate antes do onboarding.
+func TestEnsureProxyFirstRun(t *testing.T) {
+	dir := t.TempDir()
+	cf := filepath.Join(dir, "caddy", "etc", "Caddyfile")
+	must(t, writeFile(cf, []byte("lixo {{{")))
+	s := &script{rules: map[string]string{"docker inspect": "ERR:no such container"}}
+	c := NewClient(s, dir)
+	atRun := ""
+	c.Runner = hook{s, func(cmd string) {
+		if strings.HasPrefix(cmd, "docker run") {
+			b, _ := os.ReadFile(cf)
+			atRun = string(b)
+		}
+	}}
+	must(t, c.EnsureProxy(context.Background()))
+	if want := "docker " + strings.ReplaceAll(caddyRunWant, "/var/lib/dokk/caddy", dir+"/caddy"); !contains(s.calls, want) {
+		t.Fatalf("faltou %q: %v", want, s.calls)
+	}
+	if atRun != GenerateCaddyfile(nil, "") {
+		t.Fatalf("Caddyfile na subida: %s", atRun)
+	}
+	for _, d := range []string{"etc", "certs", "data", "config"} {
+		if st, err := os.Stat(filepath.Join(dir, "caddy", d)); err != nil || st.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v", d, err)
+		}
+	}
+
+	// Parado: mesmo arquivo seguro, docker start (e não outro run).
+	s.calls = nil
+	s.rules["docker inspect -f {{.State.Running}}"] = "false\n"
+	s.rules["docker inspect -f {{json"] = "{}"
+	must(t, writeFile(cf, []byte("lixo {{{")))
+	must(t, c.EnsureProxy(context.Background()))
+	if !contains(s.calls, "docker start dokk-caddy") || s.called("docker run") || !s.called("docker exec dokk-caddy caddy validate") {
+		t.Fatalf("calls: %v", s.calls)
+	}
+}
+
+func proxyScript(t *testing.T) *script {
+	return &script{rules: map[string]string{
+		"docker service ls":                    "web-prod 1/1\n",
+		"docker service inspect":               svcJSON(t, Ref{"web", "prod"}, map[string]string{LabelDomains: "web.example.com", LabelPort: "3000"}, ""),
+		"docker inspect -f {{.State.Running}}": "true\n",
+		"docker inspect -f {{json":             "{}",
+	}}
+}
+
+// Reload recusado depois do validate: o arquivo anterior volta para o disco.
+func TestSyncProxyRestoresOnReloadFailure(t *testing.T) {
+	dir := t.TempDir()
+	s := proxyScript(t)
+	s.rules["docker exec dokk-caddy caddy reload"] = "ERR:Error: sending configuration to instance: caddy responded with error: HTTP 400: loading new config: tls: no certificate"
+	c := NewClient(s, dir)
+	cf := filepath.Join(dir, "caddy", "etc", "Caddyfile")
+	must(t, writeFile(cf, []byte("anterior")))
+	var ce *CaddyConfigError
+	if err := c.SyncProxy(context.Background()); !errors.As(err, &ce) || !strings.Contains(ce.Output, "no certificate") {
+		t.Fatalf("erro: %v", err)
+	}
+	if b, _ := os.ReadFile(cf); string(b) != "anterior" || fileExists(cf+".new") {
+		t.Fatalf("Caddyfile não voltou: %s", b)
+	}
+	if s.called("docker restart") || s.called("docker network disconnect") {
+		t.Fatalf("calls: %v", s.calls)
+	}
+}
+
+// Container de versão antiga (admin em TCP): o reload pelo socket não
+// conecta; o EnsureProxy reinicia o Caddy uma vez com o arquivo validado.
+func TestEnsureProxyRestartsOldAdmin(t *testing.T) {
+	dir := t.TempDir()
+	s := proxyScript(t)
+	s.rules["docker exec dokk-caddy caddy reload"] = `ERR:Error: sending configuration to instance: performing request: Post "http://caddy-admin.sock/load": dial unix /run/caddy-admin.sock: connect: no such file or directory`
+	c := NewClient(s, dir)
+	cf := filepath.Join(dir, "caddy", "etc", "Caddyfile")
+	must(t, writeFile(cf, []byte("{\n\tadmin localhost:2019\n}\n")))
+	must(t, c.EnsureProxy(context.Background()))
+	n := 0
+	for _, call := range s.calls {
+		if call == "docker restart dokk-caddy" {
+			n++
+		}
+	}
+	if n != 1 || s.called("docker run") || s.called("docker start") {
+		t.Fatalf("calls: %v", s.calls)
+	}
+	if b, _ := os.ReadFile(cf); !strings.Contains(string(b), "admin "+caddyAdmin) || !strings.Contains(string(b), "reverse_proxy web-prod:3000") {
+		t.Fatalf("Caddyfile: %s", b)
+	}
+	// O restart também falhou: o arquivo anterior volta.
+	s.rules["docker restart"] = "ERR:cannot restart"
+	must(t, writeFile(cf, []byte("anterior")))
+	if err := c.SyncProxy(context.Background()); err == nil {
+		t.Fatal("esperava erro")
+	}
+	if b, _ := os.ReadFile(cf); string(b) != "anterior" {
+		t.Fatalf("Caddyfile: %s", b)
+	}
+}
+
+// O Caddy recusou o ambiente novo: o serviço criado é removido.
+func TestCreateEnvRollsBackOnProxyFailure(t *testing.T) {
+	s := proxyScript(t)
+	s.rules["docker service inspect web-qa"] = "ERR:no such service: web-qa"
+	s.rules["docker exec dokk-caddy caddy validate"] = "ERR:Error: ambiguous site definition"
+	c := NewClient(s, t.TempDir())
+	var ce *CaddyConfigError
+	if err := c.CreateEnv(context.Background(), Ref{"web", "qa"}); !errors.As(err, &ce) {
+		t.Fatalf("erro: %v", err)
+	}
+	if !s.called("docker service create") || !contains(s.calls, "docker service rm web-qa") {
+		t.Fatalf("calls: %v", s.calls)
+	}
+}
+
+// Swarm inativo: o SyncProxy falha e as configurações anteriores voltam.
+func TestSaveSettingsRestoresOnProxyFailure(t *testing.T) {
+	dir := t.TempDir()
+	s := &script{rules: map[string]string{"docker inspect": "ERR:no such container"}}
+	c := NewClient(s, dir)
+	must(t, c.SaveSettings(context.Background(), Settings{Domain: "old.example.com"}))
+	s.rules["docker service ls"] = "ERR:This node is not a swarm manager"
+	if err := c.SaveSettings(context.Background(), Settings{Domain: "new.example.com"}); err == nil {
+		t.Fatal("esperava erro")
+	}
+	if d := c.Settings().Domain; d != "old.example.com" {
+		t.Fatalf("ficou pela metade: %q", d)
+	}
+	// Sem arquivo anterior: nada fica gravado.
+	c = NewClient(s, t.TempDir())
+	if err := c.SaveSettings(context.Background(), Settings{Domain: "new.example.com"}); err == nil || fileExists(c.settingsPath()) {
+		t.Fatalf("settings.json ficou: %v", err)
+	}
+}
+
+func TestValidAppNameHyphens(t *testing.T) {
+	for _, bad := range []string{"web-", "-web", "-", "", "Web", strings.Repeat("a", 64)} {
+		if ValidAppName(bad) {
+			t.Errorf("%q não deveria valer", bad)
+		}
+	}
+	for _, ok := range []string{"a", "web", "web-api", "a--b", "9", strings.Repeat("a", 63)} {
+		if !ValidAppName(ok) {
+			t.Errorf("%q deveria valer", ok)
+		}
+	}
+}
+
+// Todo update leva a ação de falha e a ordem (do volume que o serviço tem),
+// e os caminhos sem espera também leem o UpdateStatus.
+func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
+	r := Ref{"db", "prod"}
+	svc := mkService(r, nil, "n-db")
+	svc.Spec.Labels[LabelImage] = "postgres:16"
+	svc.Spec.TaskTemplate.ContainerSpec.Mounts = append(svc.Spec.TaskTemplate.ContainerSpec.Mounts, struct {
+		Type, Source, Target string
+		ReadOnly             bool
+	}{"volume", "pgdata", "/data", false})
+	before := "[" + mustJSON(t, svc) + "]"
+	s := &script{rules: map[string]string{
+		"docker service inspect":                before,
+		"docker service ls":                     "db-prod 1/1\n",
+		"docker network ls --no-trunc --filter": "n-shared backend\n",
+		"docker inspect":                        "ERR:no such container",
+	}}
+	c := NewClient(s, t.TempDir())
+	ctx := context.Background()
+	const head = "docker service update --with-registry-auth --update-failure-action rollback --update-order stop-first --rollback-order stop-first "
+	must(t, c.SetConfig(ctx, r, "A", "1", false))
+	must(t, c.SetPort(ctx, r, 5432))
+	must(t, c.SetDomains(ctx, r, []string{"db.example.com"}))
+	for _, want := range []string{head + "--env-add A=1 --detach db-prod", head + "--label-add dokk.port=5432 --detach db-prod", head + "--label-add dokk.domains=db.example.com --detach db-prod"} {
+		if !contains(s.calls, want) {
+			t.Errorf("faltou %q: %v", want, s.calls)
+		}
+	}
+
+	// Revertido: nenhum caminho devolve sucesso.
+	rolled := strings.TrimSuffix(before, "}]") + `,"UpdateStatus":{"State":"rollback_completed","StartedAt":"2026-01-02T00:00:00Z","Message":"rollback completed"}}]`
+	c.Runner = hook{s, func(cmd string) {
+		if strings.HasPrefix(cmd, "docker service update") {
+			s.rules["docker service inspect"] = rolled
+		}
+	}}
+	var rb *DeployRolledBackError
+	for name, fn := range map[string]func() error{
+		"SetConfig":   func() error { return c.SetConfig(ctx, r, "A", "2", false) },
+		"UnsetConfig": func() error { return c.UnsetConfig(ctx, r, "A", false) },
+		"SetPort":     func() error { return c.SetPort(ctx, r, 5433) },
+		"SetDomains":  func() error { return c.SetDomains(ctx, r, []string{"x.example.com"}) },
+		"Connect":     func() error { return c.Connect(ctx, "backend", r) },
+		"Disconnect":  func() error { return c.Disconnect(ctx, "backend", r) },
+	} {
+		s.rules["docker service inspect"] = before
+		if err := fn(); !errors.As(err, &rb) {
+			t.Errorf("%s: esperava rollback: %v", name, err)
+		}
+	}
+	if !contains(s.calls, head+"--network-add backend --detach=false --quiet db-prod") {
+		t.Errorf("connect sem registry auth/rollback: %v", s.calls)
+	}
+}
+
+func TestRollbackToVersion(t *testing.T) {
+	r := Ref{"web", "prod"}
+	s := &script{rules: map[string]string{
+		"docker service inspect": svcJSON(t, r, map[string]string{LabelImage: "app:2"}, ""),
+		"docker service ps":      "Running|Running 1 second ago|\n",
+	}}
+	dir := t.TempDir()
+	c := NewClient(s, dir)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c.record(r, Deploy{Image: "app:1", Kind: "install", Status: "succeeded", StartedAt: t0, FinishedAt: t0, By: "ana"})
+	c.record(r, Deploy{Image: "app:2", Kind: "install", Status: "succeeded", StartedAt: t0.Add(time.Hour), FinishedAt: t0.Add(time.Hour)})
+	c.record(Ref{"web", "qa"}, Deploy{Image: "app:7", Kind: "install", Status: "succeeded", StartedAt: t0.Add(2 * time.Hour)})
+	v, err := c.VersionsErr(r, "app:2")
+	if err != nil || len(v) != 2 || v[1].SHA != "app:1" || v[1].ID == "" || v[1].Author != "ana" || v[0].Author != "dokk" {
+		t.Fatalf("%+v %v", v, err)
+	}
+	svc := mkService(r, nil)
+	svc.Spec.Labels[LabelImage] = "app:2"
+	one := uint64(1)
+	svc.Spec.Mode.Replicated = &struct{ Replicas *uint64 }{&one}
+	s.rules["docker service inspect"] = "[" + mustJSON(t, svc) + "]"
+
+	must(t, c.Rollback(WithActor(context.Background(), "bia"), r, v[1].ID))
+	if !s.called("docker service update --with-registry-auth --update-failure-action rollback --update-order start-first --rollback-order start-first --image app:1 --replicas 1 --label-add dokk.image=app:1") {
+		t.Fatalf("calls: %v", s.calls)
+	}
+	h := c.deploys(r)
+	if last := h[len(h)-1]; len(h) != 3 || last.Kind != "rollback" || last.Image != "app:1" || last.Status != "succeeded" || last.By != "bia" {
+		t.Fatalf("histórico: %+v", h)
+	}
+	// Id desconhecido, ou de outro ambiente: erro tipado, nada instalado.
+	n := len(s.calls)
+	var nf *VersionNotFoundError
+	qa, _ := c.history(Ref{"web", "qa"})
+	for _, id := range []string{"nope", qa[0].ID} {
+		if err := c.Rollback(context.Background(), r, id); !errors.As(err, &nf) || nf.ID != id {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	if len(s.calls) != n {
+		t.Fatalf("rodou comando: %v", s.calls[n:])
+	}
+
+	// Histórico corrompido: VersionsErr e Rollback avisam; Versions segue
+	// vazio e um deploy novo não grava por cima.
+	must(t, os.WriteFile(c.historyPath(), []byte("{quebrado"), 0o600))
+	if _, err := c.VersionsErr(r, ""); err == nil {
+		t.Fatal("VersionsErr escondeu o erro")
+	}
+	if err := c.Rollback(context.Background(), r, v[1].ID); err == nil || errors.As(err, &nf) {
+		t.Fatalf("rollback com histórico ilegível: %v", err)
+	}
+	if len(c.Versions(r, "")) != 0 {
+		t.Fatal("Versions")
+	}
+	c.record(r, Deploy{Image: "app:3", Status: "succeeded", StartedAt: t0})
+	if b, _ := os.ReadFile(c.historyPath()); string(b) != "{quebrado" {
+		t.Fatalf("gravou por cima: %s", b)
+	}
+}
+
+func TestDetailPortAndLogsArgs(t *testing.T) {
+	web := mkService(Ref{"web", "prod"}, nil)
+	web.Spec.Labels[LabelPort] = "3000"
+	src := &DetailSource{services: []service{web, mkService(Ref{"api", "prod"}, nil)}}
+	c := &Client{DataDir: t.TempDir()}
+	if d := c.BuildDetail(src, Ref{"web", "prod"}); d.Port != 3000 || !strings.Contains(mustJSON(t, d), `"port":3000`) {
+		t.Fatalf("port: %d", d.Port)
+	}
+	if js := mustJSON(t, c.BuildDetail(src, Ref{"api", "prod"})); strings.Contains(js, `"port"`) {
+		t.Fatalf("port sem label: %s", js)
+	}
+	if got := strings.Join(logsArgs(Ref{"web", "prod"}, 100), " "); got != "service logs --raw --timestamps --no-trunc -f --tail 100 web-prod" {
+		t.Fatal(got)
 	}
 }
 

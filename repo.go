@@ -120,7 +120,7 @@ func repoRoutes(mux *http.ServeMux, p providers, appExists func(context.Context,
 		ok, err := appExists(r.Context(), name)
 		switch {
 		case err != nil:
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+			writeErr(w, r, err)
 		case !ok:
 			writeError(w, r, http.StatusNotFound, "err.appNotFound")
 		}

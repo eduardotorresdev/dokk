@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"dokk/swarm"
@@ -93,6 +94,51 @@ func TestMsgFallback(t *testing.T) {
 	}
 	if got := msgLang(langES, "err.invalidEnvKey", "X"); got != "variable inválida: X" {
 		t.Errorf("com argumento = %q", got)
+	}
+}
+
+// Todo erro tipado do swarm sai traduzido nos três idiomas (nunca o texto
+// técnico em inglês) e com um status que não é o 502 genérico.
+func TestSwarmErrorsTranslated(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+		pt     string
+	}{
+		{&swarm.EnvNotFoundError{App: "web", Env: "stg", Available: []string{"prod", "qa"}}, 404, "ambiente stg não encontrado (disponíveis: prod, qa)"},
+		{&swarm.EnvNotFoundError{App: "ghost", Env: "prod"}, 404, "app não encontrada"},
+		{&swarm.EnvExistsError{App: "web", Env: "qa"}, 409, "o ambiente qa já existe"},
+		{&swarm.DeployRolledBackError{Service: "web-prod", Message: "task caiu"}, 422, "a versão anterior continua no ar (task caiu)"},
+		{&swarm.DeployFailedError{Service: "web-prod", Message: "no such image"}, 422, "continua no ar (no such image)"},
+		{&swarm.CaddyConfigError{Output: "linha 3"}, 422, "o Caddy recusou a configuração; a anterior continua valendo (linha 3)"},
+		{&swarm.NetworkInUseError{Network: "shared", Apps: []string{"web/qa"}}, 409, "a rede shared está em uso por web/qa"},
+		{&swarm.NetworkNotFoundError{Network: "x"}, 404, "rede x não encontrada"},
+		{&swarm.InvalidNameError{Kind: "network", Name: "dokk-x"}, 400, "nome de rede inválido"},
+		{&swarm.InvalidNameError{Kind: "outro", Name: "x y"}, 400, "nome inválido: x y"},
+		{&swarm.CertError{Reason: "mismatch"}, 400, "o certificado e a chave não combinam"},
+		{&swarm.CertError{Reason: "expired", Detail: "2020-01-01"}, 400, "o certificado expirou: 2020-01-01"},
+		{&swarm.VersionNotFoundError{App: "web", Env: "prod", ID: "v9"}, 404, "versão v9 não encontrada"},
+		{errors.New("stderr do docker"), 502, "stderr do docker"},
+	}
+	for _, c := range cases {
+		err := fmt.Errorf("contexto: %w", c.err)
+		if got := errStatus(err); got != c.status {
+			t.Errorf("errStatus(%v) = %d, quer %d", c.err, got, c.status)
+		}
+		if got := errMsg(langPT, err); !strings.Contains(got, c.pt) {
+			t.Errorf("errMsg(pt, %v) = %q, quer %q", c.err, got, c.pt)
+		}
+		if c.status == 502 {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, l := range langs {
+			got := errMsg(l, c.err)
+			if seen[got] {
+				t.Errorf("errMsg(%s, %v) = %q: sem tradução própria", l, c.err, got)
+			}
+			seen[got] = true
+		}
 	}
 }
 

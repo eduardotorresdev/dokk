@@ -111,10 +111,20 @@ func msg(r *http.Request, key string, args ...any) string {
 // o resto (stderr do docker) passa como veio.
 func errMsg(lang string, err error) string {
 	var (
-		cfg   *swarm.ConfigSetError
-		st    *swarm.RegistryStatusError
-		login *swarm.RegistryLoginError
-		dc    *swarm.DockerConfigError
+		cfg    *swarm.ConfigSetError
+		st     *swarm.RegistryStatusError
+		login  *swarm.RegistryLoginError
+		dc     *swarm.DockerConfigError
+		envNF  *swarm.EnvNotFoundError
+		envDup *swarm.EnvExistsError
+		rb     *swarm.DeployRolledBackError
+		df     *swarm.DeployFailedError
+		caddy  *swarm.CaddyConfigError
+		inUse  *swarm.NetworkInUseError
+		netNF  *swarm.NetworkNotFoundError
+		name   *swarm.InvalidNameError
+		cert   *swarm.CertError
+		verNF  *swarm.VersionNotFoundError
 	)
 	switch {
 	case errors.As(err, &cfg):
@@ -127,8 +137,71 @@ func errMsg(lang string, err error) string {
 		return msgLang(lang, "err.dockerConfig") + ": " + dc.Err.Error()
 	case errors.Is(err, swarm.ErrNoVersion):
 		return msgLang(lang, "job.dockerNoResponse")
+	case errors.As(err, &envNF):
+		if len(envNF.Available) == 0 {
+			return msgLang(lang, "err.appNotFound")
+		}
+		return msgLang(lang, "err.envNotFound", envNF.Env, strings.Join(envNF.Available, ", "))
+	case errors.As(err, &envDup):
+		return msgLang(lang, "err.envExists", envDup.Env)
+	case errors.As(err, &rb):
+		return msgLang(lang, "err.deployRolledBack", rb.Message)
+	case errors.As(err, &df):
+		return msgLang(lang, "err.deployFailed", df.Message)
+	case errors.As(err, &caddy):
+		return msgLang(lang, "err.caddyConfig", caddy.Output)
+	case errors.As(err, &inUse):
+		return msgLang(lang, "err.networkInUse", inUse.Network, strings.Join(inUse.Apps, ", "))
+	case errors.As(err, &netNF):
+		return msgLang(lang, "err.networkNotFound", netNF.Network)
+	case errors.As(err, &name):
+		key, ok := map[string]string{"app": "err.invalidAppName", "env": "err.invalidEnvName", "network": "err.invalidNetworkName"}[name.Kind]
+		if !ok {
+			return msgLang(lang, "err.invalidName", name.Name)
+		}
+		return msgLang(lang, key)
+	case errors.As(err, &cert):
+		key, ok := map[string]string{"mismatch": "err.certMismatch", "not-covering": "err.certNotCovering", "expired": "err.certExpired"}[cert.Reason]
+		if !ok {
+			key = "err.certParse"
+		}
+		if cert.Detail == "" {
+			return msgLang(lang, key)
+		}
+		return msgLang(lang, key) + ": " + cert.Detail
+	case errors.As(err, &verNF):
+		return msgLang(lang, "err.versionNotFound", verNF.ID)
 	}
 	return err.Error()
+}
+
+// errStatus: status HTTP dos erros tipados do swarm; o resto é falha do
+// Docker (502).
+func errStatus(err error) int {
+	for status, target := range map[int][]any{
+		http.StatusNotFound:            {new(*swarm.EnvNotFoundError), new(*swarm.NetworkNotFoundError), new(*swarm.VersionNotFoundError)},
+		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError)},
+		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.CaddyConfigError)},
+		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError)},
+	} {
+		for _, t := range target {
+			if errors.As(err, t) {
+				return status
+			}
+		}
+	}
+	return http.StatusBadGateway
+}
+
+// writeErr responde um erro do swarm traduzido, com o status de errStatus.
+// Ambiente inexistente leva junto os que a app tem ("envs").
+func writeErr(w http.ResponseWriter, r *http.Request, err error) {
+	body := map[string]any{"error": errMsg(requestLang(r), err)}
+	var nf *swarm.EnvNotFoundError
+	if errors.As(err, &nf) && len(nf.Available) > 0 {
+		body["envs"] = nf.Available
+	}
+	writeJSON(w, errStatus(err), body)
 }
 
 // writeError responde {"error": <mensagem traduzida>}.
@@ -222,6 +295,24 @@ var catalog = map[string]map[string]string{
 		"err.invalidProcess":          "invalid process type",
 		"err.execTimeout":             "the command took longer than 5 minutes and was stopped",
 		"err.invalidLines":            "invalid number of lines",
+		"err.envNotFound":             "environment %s not found (available: %s)",
+		"err.envExists":               "the environment %s already exists",
+		"err.invalidEnvName":          "invalid environment name: use 1 to 16 lowercase letters or numbers",
+		"err.envConfirmMismatch":      "confirmation does not match: type %s",
+		"err.deployRolledBack":        "the new version did not come up and the deploy was rolled back; the previous version keeps running (%s)",
+		"err.deployFailed":            "the deploy failed and nothing was replaced; the previous version, if there was one, keeps running (%s)",
+		"err.caddyConfig":             "Caddy rejected the configuration; the previous one stays in effect (%s)",
+		"err.networkInUse":            "the network %s is in use by %s",
+		"err.networkNotFound":         "network %s not found",
+		"err.invalidNetworkName":      "invalid network name: use lowercase letters, numbers and hyphens (no reserved or dokk- names)",
+		"err.invalidName":             "invalid name: %s",
+		"err.certMismatch":            "the certificate and the key do not match",
+		"err.certNotCovering":         "the certificate does not cover the app's domains",
+		"err.certExpired":             "the certificate has expired",
+		"err.certParse":               "could not read the certificate or the key",
+		"err.versionNotFound":         "version %s not found in this environment's history",
+		"err.invalidMount":            "invalid volume: use a volume name or absolute path, and an absolute path inside the container",
+		"err.swarmInactive":           "Docker Swarm is not active; finish the installation first",
 		"host.unsupportedOS":          "dokk only installs Docker on Linux (%s).",
 		"host.unsupportedArch":        "Unsupported architecture (%s).",
 		"host.needsRoot":              "dokk must run as root to install Docker.",
@@ -306,6 +397,24 @@ var catalog = map[string]map[string]string{
 		"err.invalidProcess":          "tipo de proceso inválido",
 		"err.execTimeout":             "el comando tardó más de 5 minutos y se detuvo",
 		"err.invalidLines":            "número de líneas inválido",
+		"err.envNotFound":             "entorno %s no encontrado (disponibles: %s)",
+		"err.envExists":               "el entorno %s ya existe",
+		"err.invalidEnvName":          "nombre de entorno inválido: usa de 1 a 16 letras minúsculas o números",
+		"err.envConfirmMismatch":      "la confirmación no coincide: escribe %s",
+		"err.deployRolledBack":        "la nueva versión no arrancó y el deploy se revirtió; la versión anterior sigue en ejecución (%s)",
+		"err.deployFailed":            "el deploy falló y no se reemplazó nada; la versión anterior, si existía, sigue en ejecución (%s)",
+		"err.caddyConfig":             "Caddy rechazó la configuración; la anterior sigue vigente (%s)",
+		"err.networkInUse":            "la red %s está en uso por %s",
+		"err.networkNotFound":         "red %s no encontrada",
+		"err.invalidNetworkName":      "nombre de red inválido: usa letras minúsculas, números y guiones (sin nombres reservados ni dokk-)",
+		"err.invalidName":             "nombre inválido: %s",
+		"err.certMismatch":            "el certificado y la clave no coinciden",
+		"err.certNotCovering":         "el certificado no cubre los dominios de la app",
+		"err.certExpired":             "el certificado ha caducado",
+		"err.certParse":               "no se pudo leer el certificado o la clave",
+		"err.versionNotFound":         "versión %s no encontrada en el historial de este entorno",
+		"err.invalidMount":            "volumen inválido: usa un nombre de volumen o una ruta absoluta, y una ruta absoluta dentro del contenedor",
+		"err.swarmInactive":           "Docker Swarm no está activo; termina la instalación primero",
 		"host.unsupportedOS":          "dokk solo instala Docker en Linux (%s).",
 		"host.unsupportedArch":        "Arquitectura no soportada (%s).",
 		"host.needsRoot":              "dokk necesita ejecutarse como root para instalar Docker.",
@@ -390,6 +499,24 @@ var catalog = map[string]map[string]string{
 		"err.invalidProcess":          "tipo de processo inválido",
 		"err.execTimeout":             "o comando passou de 5 minutos e foi interrompido",
 		"err.invalidLines":            "número de linhas inválido",
+		"err.envNotFound":             "ambiente %s não encontrado (disponíveis: %s)",
+		"err.envExists":               "o ambiente %s já existe",
+		"err.invalidEnvName":          "nome de ambiente inválido: use de 1 a 16 letras minúsculas ou números",
+		"err.envConfirmMismatch":      "confirmação não confere: digite %s",
+		"err.deployRolledBack":        "a nova versão não subiu e o deploy foi revertido; a versão anterior continua no ar (%s)",
+		"err.deployFailed":            "o deploy falhou e nada foi substituído; a versão anterior, se havia, continua no ar (%s)",
+		"err.caddyConfig":             "o Caddy recusou a configuração; a anterior continua valendo (%s)",
+		"err.networkInUse":            "a rede %s está em uso por %s",
+		"err.networkNotFound":         "rede %s não encontrada",
+		"err.invalidNetworkName":      "nome de rede inválido: use letras minúsculas, números e hífen (sem nomes reservados nem dokk-)",
+		"err.invalidName":             "nome inválido: %s",
+		"err.certMismatch":            "o certificado e a chave não combinam",
+		"err.certNotCovering":         "o certificado não cobre os domínios da app",
+		"err.certExpired":             "o certificado expirou",
+		"err.certParse":               "não foi possível ler o certificado ou a chave",
+		"err.versionNotFound":         "versão %s não encontrada no histórico deste ambiente",
+		"err.invalidMount":            "volume inválido: use um nome de volume ou caminho absoluto, e um caminho absoluto dentro do container",
+		"err.swarmInactive":           "o Docker Swarm não está ativo; termine a instalação primeiro",
 		"host.unsupportedOS":          "O dokk só instala o Docker em Linux (%s).",
 		"host.unsupportedArch":        "Arquitetura não suportada (%s).",
 		"host.needsRoot":              "O dokk precisa rodar como root para instalar o Docker.",

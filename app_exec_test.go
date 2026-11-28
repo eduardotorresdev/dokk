@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,10 +18,11 @@ import (
 func TestExecRoute(t *testing.T) {
 	a, _ := newAuth(filepath.Join(t.TempDir(), "auth.json"))
 	var got struct {
-		mode, app, process string
-		cmd                []string
+		mode, process string
+		app           swarm.Ref
+		cmd           []string
 	}
-	run := func(ctx context.Context, mode, app, process string, cmd []string) (swarm.ExecResult, error) {
+	run := func(ctx context.Context, mode string, app swarm.Ref, process string, cmd []string) (swarm.ExecResult, error) {
 		got.mode, got.app, got.process, got.cmd = mode, app, process, cmd
 		if cmd[0] == "boom" {
 			return swarm.ExecResult{}, errors.New("docker caiu")
@@ -28,7 +30,14 @@ func TestExecRoute(t *testing.T) {
 		return swarm.ExecResult{Output: "ok\n", ExitCode: 2}, nil
 	}
 	mux := http.NewServeMux()
-	execRoutes(mux, a, func(_ context.Context, n string) (bool, error) { return n == "web", nil }, run)
+	lookup := func(w http.ResponseWriter, r *http.Request) (swarm.AppWithHistory, bool) {
+		if r.PathValue("name") != "web" {
+			writeError(w, r, http.StatusNotFound, "err.appNotFound")
+			return swarm.AppWithHistory{}, false
+		}
+		return swarm.AppWithHistory{App: swarm.App{Name: "web", Env: cmp.Or(r.URL.Query().Get("env"), swarm.DefaultEnv)}}, true
+	}
+	execRoutes(mux, a, lookup, run)
 	post := func(path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(body)))
@@ -41,11 +50,11 @@ func TestExecRoute(t *testing.T) {
 	if w.Code != 200 || out["output"] != "ok\n" || out["exitCode"] != float64(2) {
 		t.Fatalf("exec = %d %s", w.Code, w.Body)
 	}
-	if got.mode != "enter" || got.process != "web" || !reflect.DeepEqual(got.cmd, []string{"ls", "-la"}) {
+	if got.mode != "enter" || got.process != "web" || got.app != (swarm.Ref{App: "web", Env: "prod"}) || !reflect.DeepEqual(got.cmd, []string{"ls", "-la"}) {
 		t.Errorf("padrões = %+v", got)
 	}
-	post("/api/apps/web/exec", `{"cmd":"echo $HOME | wc -c","mode":"run","process":"worker.2"}`)
-	if got.mode != "run" || got.process != "worker.2" || !reflect.DeepEqual(got.cmd, []string{"/bin/sh", "-c", "echo $HOME | wc -c"}) {
+	post("/api/apps/web/exec?env=qa", `{"cmd":"echo $HOME | wc -c","mode":"run","process":"worker.2"}`)
+	if got.app.Env != "qa" || got.mode != "run" || got.process != "worker.2" || !reflect.DeepEqual(got.cmd, []string{"/bin/sh", "-c", "echo $HOME | wc -c"}) {
 		t.Errorf("string/run = %+v", got)
 	}
 

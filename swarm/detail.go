@@ -24,6 +24,7 @@ import (
 type Detail struct {
 	Containers []Container `json:"containers"`
 	Ports      []string    `json:"ports"`
+	Port       int         `json:"port,omitempty"` // label dokk.port; ausente = 80
 	Storage    []Mount     `json:"storage"`
 	SSL        SSL         `json:"ssl"`
 	ConfigKeys []string    `json:"config-keys"`
@@ -156,6 +157,7 @@ func (c *Client) BuildDetail(src *DetailSource, r Ref) Detail {
 		return d
 	}
 	d.Ports = portsOf(s)
+	d.Port, _ = strconv.Atoi(s.Spec.Labels[LabelPort])
 	d.Storage = mountsOf(s)
 	d.SSL = c.sslInfo(r, s.domains())
 	for _, n := range s.Spec.TaskTemplate.Networks {
@@ -319,9 +321,10 @@ var ansi = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 func StripANSI(s string) string { return ansi.ReplaceAllString(s, "") }
 
 // StreamLogs roda `docker service logs -f` e entrega cada linha até o
-// contexto acabar (o processo é morto junto).
+// contexto acabar (o processo é morto junto). Cada linha vem como
+// "<RFC3339Nano> <texto>".
 func (c *Client) StreamLogs(ctx context.Context, r Ref, tail int, line func(string)) error {
-	cmd := exec.CommandContext(ctx, "docker", "service", "logs", "--raw", "--no-trunc", "-f", "--tail", strconv.Itoa(tail), r.Service())
+	cmd := exec.CommandContext(ctx, "docker", logsArgs(r, tail)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	out, err := cmd.StdoutPipe()
@@ -334,6 +337,10 @@ func (c *Client) StreamLogs(ctx context.Context, r Ref, tail int, line func(stri
 	}
 	readLines(out, line)
 	return cmd.Wait()
+}
+
+func logsArgs(r Ref, tail int) []string {
+	return []string{"service", "logs", "--raw", "--timestamps", "--no-trunc", "-f", "--tail", strconv.Itoa(tail), r.Service()}
 }
 
 func readLines(r io.Reader, line func(string)) {

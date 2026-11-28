@@ -172,4 +172,62 @@ func TestOnboardingConfigureValidation(t *testing.T) {
 	if rec := post(fakeRunner{}, `{"domain":"apps.example.com"}`); rec.Code != http.StatusConflict {
 		t.Errorf("sem docker: %d %s", rec.Code, rec.Body)
 	}
+	// Docker de pé mas Swarm desligado: recusa em vez de gravar pela metade.
+	rec := post(fakeRunner{"docker version": "27.3.1\n", "docker info": "inactive\n"}, `{"domain":"apps.example.com"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Swarm não está ativo") {
+		t.Errorf("sem swarm: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Instalação parcial: com o Docker já presente, o job só liga o que falta
+// (Swarm e/ou Caddy) e nunca reinstala o Docker.
+func TestOnboardingInstallPartial(t *testing.T) {
+	for name, c := range map[string]struct {
+		swarmState string
+		wantInit   int
+	}{
+		"sem swarm e sem caddy": {"inactive", 1},
+		"só falta o caddy":      {"active", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := &scriptRunner{rules: map[string]string{
+				"docker version": "27.3.1\n",
+				"docker info":    c.swarmState + "\n",
+				"docker inspect": "ERR:No such object: dokk-caddy",
+			}}
+			client := swarm.NewClient(run, t.TempDir())
+			monitor := swarm.NewMonitor(client, time.Hour)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go monitor.Run(ctx) // o status espera a primeira coleta
+			o := newOnboarding(t.TempDir(), client, monitor)
+			mux := http.NewServeMux()
+			o.routes(mux)
+
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/onboarding", nil))
+			if !strings.Contains(rec.Body.String(), `"needed":true`) || strings.Contains(rec.Body.String(), `"network"`) {
+				t.Errorf("status: %s", rec.Body)
+			}
+
+			rec = httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/onboarding/install", strings.NewReader("{}")))
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("install: %d %s", rec.Code, rec.Body)
+			}
+			if job := waitJob(t, o.jobs); job.Error != "" || job.Step != "proxy" {
+				t.Fatalf("job: %+v", job)
+			}
+			if got := len(run.called("docker swarm init")); got != c.wantInit {
+				t.Errorf("swarm init chamado %d vez(es), quer %d", got, c.wantInit)
+			}
+			if len(run.called("docker run -d --name")) != 1 {
+				t.Errorf("o Caddy não subiu: %v", run.called("docker run"))
+			}
+			_, lines, _, _ := o.jobs.get(0)
+			if log := strings.Join(lines, "\n"); strings.Contains(log, "Checking Docker") || !strings.Contains(log, "Swarm and Caddy are up") {
+				t.Errorf("log do job: %s", log)
+			}
+		})
+	}
 }

@@ -1,0 +1,310 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"dokk/swarm"
+)
+
+// scriptRunner responde pelo maior prefixo do comando e grava as chamadas;
+// resposta "ERR:..." vira erro e comando sem regra devolve vazio.
+type scriptRunner struct {
+	mu    sync.Mutex
+	rules map[string]string
+	calls []string
+}
+
+func (s *scriptRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, cmd)
+	best := ""
+	for k := range s.rules {
+		if strings.HasPrefix(cmd, k) && len(k) > len(best) {
+			best = k
+		}
+	}
+	out := s.rules[best]
+	if e, ok := strings.CutPrefix(out, "ERR:"); ok {
+		return "", fmt.Errorf("%s: exit 1: %s", cmd, e)
+	}
+	return out, nil
+}
+
+// called devolve os comandos gravados que contêm todos os trechos.
+func (s *scriptRunner) called(parts ...string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+next:
+	for _, c := range s.calls {
+		for _, p := range parts {
+			if !strings.Contains(c, p) {
+				continue next
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func svc(env, network string) string {
+	return fmt.Sprintf(`{"ID":"id-%[1]s","Spec":{"Name":"web-%[1]s","Labels":{"dokk.app":"web","dokk.env":"%[1]s","dokk.image":"nginx:1"},"TaskTemplate":{"ContainerSpec":{"Env":["WHO=%[1]s"]},"Networks":[{"Target":"%[2]s"}]}}}`, env, network)
+}
+
+// apiFixture: app "web" com prod e qa (qa ligada à rede "shared"), rede
+// "free" sem ninguém, e o histórico de qa com a versão "v1".
+func apiFixture(t *testing.T) (*http.ServeMux, *scriptRunner, *actionLog, *swarm.Client) {
+	t.Helper()
+	run := &scriptRunner{rules: map[string]string{
+		"docker service ls":                      "web-prod 1/1\nweb-qa 1/1\n",
+		"docker service inspect web-prod web-qa": "[" + svc("prod", "") + "," + svc("qa", "n1") + "]",
+		"docker service inspect web-prod":        "[" + svc("prod", "") + "]",
+		"docker service inspect web-qa":          "[" + svc("qa", "n1") + "]",
+		"docker service inspect":                 "ERR:no such service",
+		"docker network ls --no-trunc --filter":  "n1 shared\nn2 free\n",
+	}}
+	dir := t.TempDir()
+	hist := `{"web-qa":[{"id":"v1","image":"nginx:0","kind":"install","status":"succeeded"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "deploys.json"), []byte(hist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := swarm.NewClient(run, dir)
+	monitor := swarm.NewMonitor(client, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go monitor.Run(ctx)
+	actions := newActions()
+	mux := http.NewServeMux()
+	appRoutes(ctx, mux, client, monitor, actions, newReleaseCache(client), &digestTagCache{m: map[string]string{}}, func() string { return "edu" })
+	return mux, run, actions, client
+}
+
+func call(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return w
+}
+
+// waitAction espera a ação em segundo plano do ambiente terminar.
+func waitAction(t *testing.T, actions *actionLog, ref swarm.Ref) *Action {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if a := actions.get(ref); a != nil && !a.Running {
+			return a
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("ação em %v não terminou", ref)
+	return nil
+}
+
+func TestEnvResolution(t *testing.T) {
+	mux, _, _, _ := apiFixture(t)
+	cases := []struct {
+		path string
+		code int
+		want string
+	}{
+		{"/api/apps/web/config", 200, `"WHO":"prod"`},
+		{"/api/apps/web/config?env=prod", 200, `"WHO":"prod"`},
+		{"/api/apps/web/config?env=qa", 200, `"WHO":"qa"`},
+		{"/api/apps/web/config?env=stg", 404, `"envs":["prod","qa"]`},
+		{"/api/apps/web/config?env=QA!", 400, "invalid environment name"},
+		{"/api/apps/ghost/config", 404, "app not found"},
+		{"/api/apps/ghost/config?env=qa", 404, "app not found"},
+		{"/api/apps/web/versions?env=qa", 200, `"id":"v1"`},
+		{"/api/apps/web/versions", 200, "[]"},
+	}
+	for _, c := range cases {
+		if w := call(mux, "GET", c.path, ""); w.Code != c.code || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s = %d %s, quer %d %q", c.path, w.Code, w.Body, c.code, c.want)
+		}
+	}
+}
+
+// Escrita com ?env=qa chega no serviço web-qa e nunca no de prod.
+func TestWriteHitsRequestedEnv(t *testing.T) {
+	mux, run, actions, _ := apiFixture(t)
+	writes := []struct{ method, path, body, arg string }{
+		{"PUT", "/api/apps/web/config/KEY?env=qa", `{"value":"1"}`, "--env-add"},
+		{"DELETE", "/api/apps/web/config/WHO?env=qa", ``, "--env-rm"},
+		{"PUT", "/api/apps/web/port?env=qa", `{"port":8080}`, "dokk.port=8080"},
+		{"PUT", "/api/apps/web/domains?env=qa", `{"domains":["qa.example.com"]}`, "dokk.domains=qa.example.com"},
+		{"PUT", "/api/apps/web/mounts?env=qa", `{"mounts":[{"host":"data","container":"/data"}]}`, "--mount-add"},
+		{"POST", "/api/apps/web/restart?env=qa", ``, "service update"},
+	}
+	for _, c := range writes {
+		w := call(mux, c.method, c.path, c.body)
+		if w.Code != 200 && w.Code != 202 {
+			t.Fatalf("%s %s = %d %s", c.method, c.path, w.Code, w.Body)
+		}
+		if w.Code == 202 {
+			if a := waitAction(t, actions, swarm.Ref{App: "web", Env: "qa"}); a.Error != "" {
+				t.Fatalf("%s %s: %s", c.method, c.path, a.Error)
+			}
+		}
+		if len(run.called("service update", c.arg, " web-qa")) == 0 {
+			t.Errorf("%s %s: nenhum update com %q em web-qa: %v", c.method, c.path, c.arg, run.called("service update"))
+		}
+	}
+	if hit := run.called("service update", "web-prod"); len(hit) > 0 {
+		t.Errorf("prod foi tocado: %v", hit)
+	}
+	// A ação fica no ambiente: prod continua livre.
+	if actions.get(swarm.Ref{App: "web", Env: "prod"}) != nil {
+		t.Error("ação de qa apareceu em prod")
+	}
+	for path, body := range map[string]string{
+		"/api/apps/web/port":    `{"port":0}`,
+		"/api/apps/web/domains": `{"domains":["-bad"]}`,
+		"/api/apps/web/mounts":  `{"mounts":[{"host":"","container":"data"}]}`,
+	} {
+		if w := call(mux, "PUT", path, body); w.Code != 400 {
+			t.Errorf("%s %s = %d", path, body, w.Code)
+		}
+	}
+}
+
+func TestEnvCreateRemove(t *testing.T) {
+	mux, run, actions, _ := apiFixture(t)
+	for _, c := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/api/apps/web/envs", `{"name":"QA!"}`, 400},
+		{"/api/apps/web/envs", `{"name":"qa"}`, 409},
+		{"/api/apps/ghost/envs", `{"name":"qa"}`, 404},
+		{"/api/apps/web/envs", `{"name":"stg"}`, 201},
+	} {
+		if w := call(mux, "POST", c.path, c.body); w.Code != c.code {
+			t.Errorf("POST %s %s = %d %s, quer %d", c.path, c.body, w.Code, w.Body, c.code)
+		}
+	}
+	if len(run.called("docker service create", "web-stg")) != 1 {
+		t.Errorf("service create de web-stg: %v", run.called("service create"))
+	}
+
+	for _, c := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/api/apps/web/envs/qa", `{"confirm":"qa"}`, 400},
+		{"/api/apps/web/envs/nope", `{"confirm":"web-nope"}`, 404},
+		{"/api/apps/ghost/envs/qa", `{"confirm":"ghost-qa"}`, 404},
+		{"/api/apps/web/envs/qa", `{"confirm":"web-qa"}`, 202},
+	} {
+		if w := call(mux, "DELETE", c.path, c.body); w.Code != c.code {
+			t.Errorf("DELETE %s %s = %d %s, quer %d", c.path, c.body, w.Code, w.Body, c.code)
+		}
+	}
+	if a := waitAction(t, actions, swarm.Ref{App: "web", Env: "qa"}); a.Error != "" {
+		t.Fatalf("remover qa: %s", a.Error)
+	}
+	if len(run.called("docker service rm web-qa")) != 1 || len(run.called("service rm web-prod")) != 0 {
+		t.Errorf("service rm: %v", run.called("service rm"))
+	}
+	// Some da lista na hora; prod continua.
+	if w := call(mux, "GET", "/api/apps/web/config?env=qa", ""); w.Code != 404 || !strings.Contains(w.Body.String(), `"envs":["prod"]`) {
+		t.Errorf("qa depois de removido = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestNetworkRoutes(t *testing.T) {
+	mux, run, _, _ := apiFixture(t)
+	w := call(mux, "GET", "/api/networks", "")
+	want := `[{"name":"free","apps":[]},{"name":"shared","apps":[{"app":"web","env":"qa"}]}]`
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("GET /api/networks = %d %s", w.Code, w.Body)
+	}
+	for _, c := range []struct {
+		method, path, body string
+		code               int
+	}{
+		{"POST", "/api/networks", `{"name":"dokk-x"}`, 400},
+		{"POST", "/api/networks", `{}`, 400},
+		{"POST", "/api/networks", `{"name":"backend"}`, 201},
+		{"DELETE", "/api/networks/shared", ``, 409},
+		{"DELETE", "/api/networks/nope", ``, 404},
+		{"DELETE", "/api/networks/free", ``, 200},
+		{"POST", "/api/networks/nope/connect", `{"app":"web"}`, 404},
+		{"POST", "/api/networks/free/connect", `{"app":"web","env":"stg"}`, 404},
+		{"POST", "/api/networks/free/connect", `{"app":"Web!"}`, 400},
+		{"POST", "/api/networks/free/connect", `{"app":"web"}`, 200},
+		{"POST", "/api/networks/shared/disconnect", `{"app":"web","env":"qa"}`, 200},
+	} {
+		if w := call(mux, c.method, c.path, c.body); w.Code != c.code {
+			t.Errorf("%s %s %s = %d %s, quer %d", c.method, c.path, c.body, w.Code, w.Body, c.code)
+		}
+	}
+	if len(run.called("docker network create", "backend")) != 1 || len(run.called("docker network rm free")) != 1 || len(run.called("docker network rm shared")) != 0 {
+		t.Errorf("network create/rm: %v %v", run.called("network create"), run.called("network rm"))
+	}
+	// Sem env no corpo vale prod.
+	if len(run.called("service update", "--network-add free", " web-prod")) != 1 || len(run.called("service update", "--network-rm shared", " web-qa")) != 1 {
+		t.Errorf("connect/disconnect: %v", run.called("service update"))
+	}
+}
+
+func TestRollbackRoute(t *testing.T) {
+	mux, run, actions, client := apiFixture(t)
+	if w := call(mux, "POST", "/api/apps/web/rollback?env=qa", `{"version":"nope"}`); w.Code != 404 {
+		t.Errorf("versão desconhecida = %d %s", w.Code, w.Body)
+	}
+	// v1 é do histórico de qa, não do de prod.
+	if w := call(mux, "POST", "/api/apps/web/rollback", `{"version":"v1"}`); w.Code != 404 {
+		t.Errorf("versão de outro ambiente = %d %s", w.Code, w.Body)
+	}
+	if w := call(mux, "POST", "/api/apps/web/rollback?env=qa", `{"version":"v1"}`); w.Code != 202 {
+		t.Fatalf("rollback = %d %s", w.Code, w.Body)
+	}
+	if a := waitAction(t, actions, swarm.Ref{App: "web", Env: "qa"}); a.Error != "" {
+		t.Fatalf("rollback: %s", a.Error)
+	}
+	if len(run.called("service update", "--image nginx:0", " web-qa")) != 1 || len(run.called("service update", "web-prod")) != 0 {
+		t.Errorf("update do rollback: %v", run.called("service update"))
+	}
+	// O histórico guarda quem pediu.
+	var hist map[string][]swarm.Deploy
+	b, _ := os.ReadFile(filepath.Join(client.DataDir, "deploys.json"))
+	json.Unmarshal(b, &hist)
+	if last := hist["web-qa"][len(hist["web-qa"])-1]; last.Kind != "rollback" || last.By != "edu" {
+		t.Errorf("registro do rollback = %+v", last)
+	}
+
+	// Histórico ilegível é erro, não lista vazia.
+	os.WriteFile(filepath.Join(client.DataDir, "deploys.json"), []byte("{corrompido"), 0o600)
+	if w := call(mux, "GET", "/api/apps/web/versions?env=qa", ""); w.Code != 500 {
+		t.Errorf("versions com histórico corrompido = %d %s", w.Code, w.Body)
+	}
+	if w := call(mux, "POST", "/api/apps/web/rollback?env=qa", `{"version":"v1"}`); w.Code != 500 {
+		t.Errorf("rollback com histórico corrompido = %d %s", w.Code, w.Body)
+	}
+}
+
+// Criar com ?env= cria só aquele ambiente; o "ssl" antigo do corpo é ignorado.
+func TestCreateAppEnv(t *testing.T) {
+	mux, run, _, _ := apiFixture(t)
+	if w := call(mux, "POST", "/api/apps?env=qa", `{"name":"api","ssl":true}`); w.Code != 201 {
+		t.Fatalf("create = %d %s", w.Code, w.Body)
+	}
+	if len(run.called("docker service create", "api-qa")) != 1 || len(run.called("service create", "api-prod")) != 0 {
+		t.Errorf("service create: %v", run.called("service create"))
+	}
+	for path, code := range map[string]int{"/api/apps?env=QA!": 400, "/api/apps": 409} {
+		if w := call(mux, "POST", path, `{"name":"web"}`); w.Code != code {
+			t.Errorf("POST %s = %d %s, quer %d", path, w.Code, w.Body, code)
+		}
+	}
+}

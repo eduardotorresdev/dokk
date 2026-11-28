@@ -8,7 +8,8 @@ import (
 	"dokk/swarm"
 )
 
-// Action é a última ação disparada numa app (restart, stop, config…).
+// Action é a última ação disparada num ambiente de uma app (restart, stop,
+// config…).
 type Action struct {
 	Name       string    `json:"name"`
 	Running    bool      `json:"running"`
@@ -19,13 +20,13 @@ type Action struct {
 
 type actionLog struct {
 	mu   sync.Mutex
-	last map[string]*Action
+	last map[swarm.Ref]*Action
 }
 
-func newActions() *actionLog { return &actionLog{last: map[string]*Action{}} }
+func newActions() *actionLog { return &actionLog{last: map[swarm.Ref]*Action{}} }
 
-// start registra a ação; falha se já houver outra rodando na mesma app.
-func (l *actionLog) start(app, name string) bool {
+// start registra a ação; falha se já houver outra rodando no mesmo ambiente.
+func (l *actionLog) start(app swarm.Ref, name string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if a := l.last[app]; a != nil && a.Running {
@@ -35,7 +36,19 @@ func (l *actionLog) start(app, name string) bool {
 	return true
 }
 
-func (l *actionLog) finish(app string, err error) {
+// busy diz se algum ambiente da app tem ação rodando.
+func (l *actionLog) busy(app string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for r, a := range l.last {
+		if r.App == app && a.Running {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *actionLog) finish(app swarm.Ref, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.last[app]
@@ -49,7 +62,7 @@ func (l *actionLog) finish(app string, err error) {
 	}
 }
 
-func (l *actionLog) get(app string) *Action {
+func (l *actionLog) get(app swarm.Ref) *Action {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if a := l.last[app]; a != nil {

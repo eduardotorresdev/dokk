@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -90,7 +92,7 @@ func main() {
 	mux.HandleFunc("GET /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		apps, err := monitor.Apps(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+			writeErr(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, apps)
@@ -137,18 +139,72 @@ func main() {
 			}
 		}
 	})
-	// Resolve {name} contra a lista de apps conhecidas: o nome vira argumento
-	// de comando, então nunca repassamos algo que não seja uma app real.
-	lookup := func(w http.ResponseWriter, r *http.Request) (swarm.AppWithHistory, bool) {
-		app, ok, err := findApp(r.Context(), monitor, r.PathValue("name"))
-		switch {
-		case err != nil:
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
-		case !ok:
-			writeError(w, r, http.StatusNotFound, "err.appNotFound")
-		}
-		return app, err == nil && ok
+	mux.Handle("GET /", uiHandler(ui))
+
+	// Superusuário criado no primeiro acesso (formulário de setup).
+	a, err := newAuth(filepath.Join(*dataDir, "auth.json"))
+	if err != nil {
+		log.Fatalf("auth: %v", err)
 	}
+	// Idioma da UI escolhido pelo usuário (vale para a instalação toda).
+	p := loadPrefs(filepath.Join(*dataDir, "prefs.json"))
+	a.prefs = p
+	// Hoje há um único superusuário: é ele quem assina os deploys.
+	appRoutes(ctx, mux, client, monitor, actions, releases, digestTags, func() string {
+		if u := a.current(); u != nil {
+			return cmp.Or(u.Name, u.Email)
+		}
+		return ""
+	})
+	prefsRoutes(mux, p)
+	newOnboarding(*dataDir, client, monitor).routes(mux)
+	registryRoutes(mux, client, monitor)
+	if a.tokens, err = loadTokens(filepath.Join(*dataDir, "tokens.json")); err != nil {
+		log.Fatalf("tokens: %v", err)
+	}
+	tokenRoutes(mux, a, a.tokens)
+	gh, err := newGitHub(*dataDir, "")
+	if err != nil {
+		log.Fatalf("github: %v", err)
+	}
+	exists := func(ctx context.Context, name string) (bool, error) { return appExists(ctx, monitor, name) }
+	gl, err := newGitLab(*dataDir)
+	if err != nil {
+		log.Fatalf("gitlab: %v", err)
+	}
+	if *gitlabInsecure {
+		swarm.SetInsecureTLSHost(gl.Host)
+		log.Printf("AVISO: -gitlab-insecure-tls ligado: o certificado TLS de %s (e subdomínios) NÃO é verificado", gl.Host())
+	}
+	githubRoutes(mux, gh)
+	manifestRoutes(mux, gh, a, "")
+	gitlabRoutes(mux, gl, a)
+	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, exists)
+	execRoutes(mux, a, lookupApp(monitor), client.Exec)
+	oauthRoutes(mux, a, uiHandler(ui))
+	mux.HandleFunc("POST /api/setup", a.setup)
+	mux.HandleFunc("POST /api/login", a.login)
+	mux.HandleFunc("POST /api/logout", a.logout)
+	mux.HandleFunc("GET /api/session", a.session)
+
+	srv := &http.Server{Addr: *addr, Handler: withBasePath(basePath, sameOrigin(a.middleware(mux)))}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
+
+	log.Printf("dokk ouvindo em http://%s%s/", *addr, basePath)
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}
+
+// appRoutes registra as rotas das apps, dos ambientes e das redes. ctx é o
+// do processo: as ações em segundo plano sobrevivem à requisição.
+func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, monitor *swarm.Monitor, actions *actionLog, releases *releaseCache, digestTags *digestTagCache, actor func() string) {
+	lookup := lookupApp(monitor)
 
 	mux.HandleFunc("GET /api/apps/{name}", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
@@ -157,20 +213,19 @@ func main() {
 		}
 		detail, err := monitor.Detail(r.Context(), app.Ref())
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+			writeErr(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"app": app, "detail": detail, "action": actions.get(app.Name)})
+		writeJSON(w, http.StatusOK, map[string]any{"app": app, "detail": detail, "action": actions.get(app.Ref())})
 	})
 
 	// Ações que reiniciam a app demoram (às vezes minutos): rodam em segundo
 	// plano e o andamento aparece no detalhe e no status do monitor.
 	// start registra e dispara fn em segundo plano; false se já houver
-	// outra ação rodando na app.
+	// outra ação rodando no ambiente.
 	// lang é o idioma de quem disparou: o erro guardado na ação sai traduzido.
 	start := func(lang string, ref swarm.Ref, label string, fn func(context.Context) error) (*Action, bool) {
-		app := ref.App
-		if !actions.start(app, label) {
+		if !actions.start(ref, label) {
 			return nil, false
 		}
 		monitor.SetAction(ref, label)
@@ -178,22 +233,17 @@ func main() {
 		go func() {
 			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 			defer cancel()
-			err := fn(actx)
+			// Quem pediu vai para o histórico de deploys.
+			err := fn(swarm.WithActor(actx, actor()))
 			if err != nil {
-				log.Printf("%s %s: %v", label, app, err)
+				log.Printf("%s %s: %v", label, ref.Service(), err)
 				err = errors.New(errMsg(lang, err))
 			}
-			// destroy bem sucedido: some da lista na hora (SSE inclusive),
-			// sem esperar a coleta que o Poke dispara. Antes do finish, para
-			// quem consulta a ação já não achar a app quando ela terminar.
-			if err == nil && label == "destroy" {
-				monitor.Remove(app)
-			}
-			actions.finish(app, err)
+			actions.finish(ref, err)
 			monitor.SetAction(ref, "")
 			monitor.Poke()
 		}()
-		return actions.get(app), true
+		return actions.get(ref), true
 	}
 	run := func(w http.ResponseWriter, r *http.Request, app swarm.Ref, label string, fn func(context.Context) error) {
 		a, ok := start(requestLang(r), app, label, fn)
@@ -204,8 +254,9 @@ func main() {
 		writeJSON(w, http.StatusAccepted, a)
 	}
 
-	// Cria a app (ambiente prod + porta + variáveis) e, com imagem, já dispara
-	// o primeiro deploy em segundo plano. O HTTPS é do Caddy, automático.
+	// Cria a app (ambiente ?env=, padrão prod, + porta + variáveis) e, com
+	// imagem, já dispara o primeiro deploy em segundo plano. O HTTPS é do
+	// Caddy, automático. No corpo, "env" são as variáveis.
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Name  string            `json:"name"`
@@ -236,9 +287,14 @@ func main() {
 				return
 			}
 		}
-		_, exists, err := findApp(r.Context(), monitor, body.Name)
+		ref := swarm.Ref{App: body.Name, Env: cmp.Or(r.URL.Query().Get("env"), swarm.DefaultEnv)}
+		if !swarm.ValidEnvName(ref.Env) {
+			bad("err.invalidEnvName")
+			return
+		}
+		exists, err := appExists(r.Context(), monitor, body.Name)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+			writeErr(w, r, err)
 			return
 		}
 		if exists {
@@ -247,12 +303,11 @@ func main() {
 		}
 		c, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		if err := client.CreateApp(c, body.Name); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+		if err := client.CreateEnv(c, ref); err != nil {
+			writeErr(w, r, err)
 			return
 		}
 		// Um destroy recente com o mesmo nome a esconderia da lista.
-		ref := swarm.Ref{App: body.Name, Env: swarm.DefaultEnv}
 		monitor.Added(ref)
 		// A app já existe: um erro daqui em diante não desfaz a criação.
 		if body.Port > 0 {
@@ -263,7 +318,7 @@ func main() {
 		}
 		monitor.Poke()
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": errMsg(requestLang(r), err), "created": true, "name": body.Name})
+			writeJSON(w, errStatus(err), map[string]any{"error": errMsg(requestLang(r), err), "created": true, "name": body.Name})
 			return
 		}
 		if body.Image == "" {
@@ -282,7 +337,7 @@ func main() {
 		}
 		vars, err := monitor.Config(r.Context(), app.Ref())
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+			writeErr(w, r, err)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -305,7 +360,7 @@ func main() {
 		}
 		if !body.Restart {
 			if err := client.SetConfig(r.Context(), app.Ref(), key, body.Value, false); err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+				writeErr(w, r, err)
 				return
 			}
 			monitor.RefreshConfig(r.Context(), app.Ref())
@@ -328,7 +383,7 @@ func main() {
 		restart := r.URL.Query().Get("restart") == "1"
 		if !restart {
 			if err := client.UnsetConfig(r.Context(), app.Ref(), key, false); err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
+				writeErr(w, r, err)
 				return
 			}
 			monitor.RefreshConfig(r.Context(), app.Ref())
@@ -343,8 +398,221 @@ func main() {
 		if !ok {
 			return
 		}
-		writeJSON(w, http.StatusOK, client.Versions(app.Ref(), app.GitSHA))
+		// Histórico ilegível é erro, não lista vazia.
+		list, err := client.VersionsErr(app.Ref(), app.GitSHA)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMsg(requestLang(r), err)})
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
 	})
+
+	// Volta para uma versão do histórico (o id que /versions devolve).
+	mux.HandleFunc("POST /api/apps/{name}/rollback", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Version string `json:"version"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		list, err := client.VersionsErr(app.Ref(), app.GitSHA)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMsg(requestLang(r), err)})
+			return
+		}
+		// Confere antes de virar ação: id desconhecido é 404 na hora.
+		if !slices.ContainsFunc(list, func(v swarm.Version) bool { return v.ID == body.Version && v.ID != "" }) {
+			writeErr(w, r, &swarm.VersionNotFoundError{App: app.Name, Env: app.Env, ID: body.Version})
+			return
+		}
+		run(w, r, app.Ref(), "install", func(c context.Context) error { return client.Rollback(c, app.Ref(), body.Version) })
+	})
+
+	// Domínios e porta: só labels e Caddyfile, sem recriar o container.
+	mux.HandleFunc("PUT /api/apps/{name}/domains", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Domains []string `json:"domains"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+			return
+		}
+		if !slices.ContainsFunc(body.Domains, func(d string) bool { return !swarm.ValidDomain(d) }) {
+			err := client.SetDomains(r.Context(), app.Ref(), body.Domains)
+			monitor.Poke()
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"domains": body.Domains})
+			return
+		}
+		writeError(w, r, http.StatusBadRequest, "err.invalidDomain")
+	})
+
+	mux.HandleFunc("PUT /api/apps/{name}/port", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Port int `json:"port"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil || body.Port < 1 || body.Port > 65535 {
+			writeError(w, r, http.StatusBadRequest, "err.invalidPort")
+			return
+		}
+		err := client.SetPort(r.Context(), app.Ref(), body.Port)
+		monitor.Poke()
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"port": body.Port})
+	})
+
+	// Volumes recriam o container: ação em segundo plano.
+	mux.HandleFunc("PUT /api/apps/{name}/mounts", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Mounts []swarm.Mount `json:"mounts"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+			return
+		}
+		// A regra completa é do swarm (SetMounts); aqui só o formato.
+		if slices.ContainsFunc(body.Mounts, func(m swarm.Mount) bool { return m.Host == "" || !strings.HasPrefix(m.Container, "/") }) {
+			writeError(w, r, http.StatusBadRequest, "err.invalidMount")
+			return
+		}
+		run(w, r, app.Ref(), "mounts", func(c context.Context) error { return client.SetMounts(c, app.Ref(), body.Mounts) })
+	})
+
+	// Ambientes. Criar é rápido (serviço sem réplicas); remover é ação.
+	mux.HandleFunc("POST /api/apps/{name}/envs", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		var body struct {
+			Name string `json:"name"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if !swarm.ValidEnvName(body.Name) {
+			writeError(w, r, http.StatusBadRequest, "err.invalidEnvName")
+			return
+		}
+		if ok, err := appExists(r.Context(), monitor, name); err != nil || !ok {
+			if err != nil {
+				writeErr(w, r, err)
+			} else {
+				writeError(w, r, http.StatusNotFound, "err.appNotFound")
+			}
+			return
+		}
+		ref := swarm.Ref{App: name, Env: body.Name}
+		c, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		if err := client.CreateEnv(c, ref); err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		monitor.Added(ref)
+		monitor.Poke()
+		writeJSON(w, http.StatusCreated, map[string]string{"name": ref.App, "env": ref.Env})
+	})
+
+	mux.HandleFunc("DELETE /api/apps/{name}/envs/{env}", func(w http.ResponseWriter, r *http.Request) {
+		ref := swarm.Ref{App: r.PathValue("name"), Env: r.PathValue("env")}
+		if !swarm.ValidEnvName(ref.Env) {
+			writeError(w, r, http.StatusBadRequest, "err.invalidEnvName")
+			return
+		}
+		if _, ok, err := monitor.App(r.Context(), ref.App, ref.Env); err != nil || !ok {
+			if err != nil {
+				writeErr(w, r, err)
+			} else {
+				writeError(w, r, http.StatusNotFound, "err.appNotFound")
+			}
+			return
+		}
+		// Confirmação explícita: o corpo repete <app>-<env>.
+		var body struct {
+			Confirm string `json:"confirm"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if body.Confirm != ref.Service() {
+			writeError(w, r, http.StatusBadRequest, "err.envConfirmMismatch", ref.Service())
+			return
+		}
+		run(w, r, ref, "destroy", func(c context.Context) error {
+			err := client.RemoveEnv(c, ref)
+			if err == nil {
+				// Some da lista na hora, antes de a ação terminar.
+				monitor.RemoveEnv(ref)
+			}
+			return err
+		})
+	})
+
+	// Redes do usuário (as privadas de cada ambiente não aparecem).
+	mux.HandleFunc("GET /api/networks", func(w http.ResponseWriter, r *http.Request) {
+		list, err := client.Networks(r.Context())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+	})
+	mux.HandleFunc("POST /api/networks", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := client.CreateNetwork(r.Context(), body.Name); err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"name": body.Name})
+	})
+	mux.HandleFunc("DELETE /api/networks/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if err := client.RemoveNetwork(r.Context(), r.PathValue("name")); err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{})
+	})
+	// connect/disconnect esperam o serviço reagendar (como o Swarm faz).
+	network := func(do func(context.Context, string, swarm.Ref) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				App string `json:"app"`
+				Env string `json:"env"`
+			}
+			json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+			ref := swarm.Ref{App: body.App, Env: cmp.Or(body.Env, swarm.DefaultEnv)}
+			if !ref.Valid() {
+				writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+				return
+			}
+			err := do(r.Context(), r.PathValue("name"), ref)
+			monitor.Poke()
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{})
+		}
+	}
+	mux.HandleFunc("POST /api/networks/{name}/connect", network(client.Connect))
+	mux.HandleFunc("POST /api/networks/{name}/disconnect", network(client.Disconnect))
 
 	// Tags publicadas no registry da imagem da app (só deploy por imagem).
 	mux.HandleFunc("GET /api/apps/{name}/releases", func(w http.ResponseWriter, r *http.Request) {
@@ -433,13 +701,17 @@ func main() {
 			writeError(w, r, http.StatusBadRequest, "err.invalidAppName")
 			return
 		}
-		if _, exists, _ := findApp(r.Context(), monitor, body.To); exists {
+		if exists, _ := appExists(r.Context(), monitor, body.To); exists {
 			writeError(w, r, http.StatusConflict, "err.appExists")
 			return
 		}
 		// O nome novo pode ser o de uma app removida há pouco (ver Added).
 		for _, e := range app.Envs {
 			monitor.Added(swarm.Ref{App: body.To, Env: e.Name})
+		}
+		if actions.busy(app.Name) {
+			writeError(w, r, http.StatusConflict, "err.actionRunning")
+			return
 		}
 		run(w, r, app.Ref(), "rename", func(c context.Context) error { return client.Rename(c, app.Name, body.To) })
 	})
@@ -473,7 +745,20 @@ func main() {
 			writeError(w, r, http.StatusBadRequest, "err.confirmMismatch")
 			return
 		}
-		run(w, r, app.Ref(), "destroy", func(c context.Context) error { return client.Destroy(c, app.Name) })
+		// Vale para a app inteira: nenhum ambiente pode estar no meio de uma ação.
+		if actions.busy(app.Name) {
+			writeError(w, r, http.StatusConflict, "err.actionRunning")
+			return
+		}
+		run(w, r, app.Ref(), "destroy", func(c context.Context) error {
+			err := client.Destroy(c, app.Name)
+			if err == nil {
+				// Some da lista na hora (SSE inclusive), antes de a ação
+				// terminar: quem a consulta já não acha a app.
+				monitor.Remove(app.Name)
+			}
+			return err
+		})
 	})
 
 	mux.HandleFunc("GET /api/apps/{name}/builds/{id}/log", func(w http.ResponseWriter, r *http.Request) {
@@ -521,77 +806,43 @@ func main() {
 			flusher.Flush()
 		}
 	})
+}
 
-	mux.Handle("GET /", uiHandler(ui))
+// appLookup resolve {name} e ?env= (padrão prod) contra as apps conhecidas e
+// já responde o erro: 400 ambiente inválido, 404 app ou ambiente inexistente.
+type appLookup func(w http.ResponseWriter, r *http.Request) (swarm.AppWithHistory, bool)
 
-	// Superusuário criado no primeiro acesso (formulário de setup).
-	a, err := newAuth(filepath.Join(*dataDir, "auth.json"))
-	if err != nil {
-		log.Fatalf("auth: %v", err)
-	}
-	// Idioma da UI escolhido pelo usuário (vale para a instalação toda).
-	p := loadPrefs(filepath.Join(*dataDir, "prefs.json"))
-	a.prefs = p
-	prefsRoutes(mux, p)
-	newOnboarding(*dataDir, client, monitor).routes(mux)
-	registryRoutes(mux, client, monitor)
-	if a.tokens, err = loadTokens(filepath.Join(*dataDir, "tokens.json")); err != nil {
-		log.Fatalf("tokens: %v", err)
-	}
-	tokenRoutes(mux, a, a.tokens)
-	gh, err := newGitHub(*dataDir, "")
-	if err != nil {
-		log.Fatalf("github: %v", err)
-	}
-	appExists := func(ctx context.Context, name string) (bool, error) {
-		_, ok, err := findApp(ctx, monitor, name)
-		return ok, err
-	}
-	gl, err := newGitLab(*dataDir)
-	if err != nil {
-		log.Fatalf("gitlab: %v", err)
-	}
-	if *gitlabInsecure {
-		swarm.SetInsecureTLSHost(gl.Host)
-		log.Printf("AVISO: -gitlab-insecure-tls ligado: o certificado TLS de %s (e subdomínios) NÃO é verificado", gl.Host())
-	}
-	githubRoutes(mux, gh)
-	manifestRoutes(mux, gh, a, "")
-	gitlabRoutes(mux, gl, a)
-	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, appExists)
-	// shortcut: exec sempre no ambiente padrão, até a API ganhar o parâmetro env.
-	execRoutes(mux, a, appExists, func(ctx context.Context, mode, app, process string, cmd []string) (swarm.ExecResult, error) {
-		return client.Exec(ctx, mode, swarm.Ref{App: app, Env: swarm.DefaultEnv}, process, cmd)
-	})
-	oauthRoutes(mux, a, uiHandler(ui))
-	mux.HandleFunc("POST /api/setup", a.setup)
-	mux.HandleFunc("POST /api/login", a.login)
-	mux.HandleFunc("POST /api/logout", a.logout)
-	mux.HandleFunc("GET /api/session", a.session)
-
-	srv := &http.Server{Addr: *addr, Handler: withBasePath(basePath, sameOrigin(a.middleware(mux)))}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
-	}()
-
-	log.Printf("dokk ouvindo em http://%s%s/", *addr, basePath)
-	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
-		log.Fatal(err)
+// lookupApp é o único lugar que lê o ambiente da requisição. O nome vira
+// argumento de comando, então nunca repassamos algo que não seja uma app real.
+func lookupApp(m *swarm.Monitor) appLookup {
+	return func(w http.ResponseWriter, r *http.Request) (swarm.AppWithHistory, bool) {
+		env := r.URL.Query().Get("env")
+		if env == "" {
+			env = swarm.DefaultEnv
+		}
+		if !swarm.ValidEnvName(env) {
+			writeError(w, r, http.StatusBadRequest, "err.invalidEnvName")
+			return swarm.AppWithHistory{}, false
+		}
+		app, ok, err := m.App(r.Context(), r.PathValue("name"), env)
+		switch {
+		case err != nil:
+			writeErr(w, r, err)
+		case !ok:
+			writeError(w, r, http.StatusNotFound, "err.appNotFound")
+		}
+		return app, err == nil && ok
 	}
 }
 
-// findApp resolve a app no ambiente padrão; sem prod vale o primeiro
-// ambiente, como na lista da home.
-func findApp(ctx context.Context, m *swarm.Monitor, name string) (swarm.AppWithHistory, bool, error) {
-	app, ok, err := m.App(ctx, name, swarm.DefaultEnv)
+// appExists: a app tem algum ambiente (não precisa ter prod).
+func appExists(ctx context.Context, m *swarm.Monitor, name string) (bool, error) {
+	_, ok, err := m.App(ctx, name, swarm.DefaultEnv)
 	var nf *swarm.EnvNotFoundError
-	if errors.As(err, &nf) && len(nf.Available) > 0 {
-		return m.App(ctx, name, nf.Available[0])
+	if errors.As(err, &nf) {
+		return true, nil
 	}
-	return app, ok, err
+	return ok, err
 }
 
 // uiHandler serve a UI embutida. Arquivos reais (src, assets, node_modules)

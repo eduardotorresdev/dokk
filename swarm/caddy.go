@@ -97,20 +97,19 @@ func (c *Client) EnsureProxy(ctx context.Context) error {
 		}
 	}
 	state, err := c.Runner.Run(ctx, "docker", "inspect", "-f", "{{.State.Running}}", CaddyContainer)
-	switch {
-	case err != nil:
-		// Primeira vez: começa com um Caddyfile só com o bloco global.
+	if err != nil || strings.TrimSpace(state) != "true" {
+		// O Caddy sobe lendo o arquivo do disco sem validate (e um arquivo
+		// ruim o deixaria reiniciando para sempre): sobe só com o bloco
+		// global, e o SyncProxy abaixo valida e carrega o de verdade.
 		cf := filepath.Join(c.caddyDir(), "etc", "Caddyfile")
-		if !fileExists(cf) {
-			if err := writeFile(cf, []byte(GenerateCaddyfile(nil, c.Settings().AcmeEmail))); err != nil {
-				return err
-			}
+		if werr := writeFile(cf, []byte(GenerateCaddyfile(nil, c.Settings().AcmeEmail))); werr != nil {
+			return werr
 		}
-		if _, err := c.Runner.Run(ctx, "docker", caddyRunArgs(c.caddyDir())...); err != nil {
-			return err
+		args := []string{"start", CaddyContainer}
+		if err != nil {
+			args = caddyRunArgs(c.caddyDir())
 		}
-	case strings.TrimSpace(state) != "true":
-		if _, err := c.Runner.Run(ctx, "docker", "start", CaddyContainer); err != nil {
+		if _, err := c.Runner.Run(ctx, "docker", args...); err != nil {
 			return err
 		}
 	}
@@ -137,8 +136,9 @@ func (c *Client) ProxyRunning(ctx context.Context) bool {
 // SyncProxy regenera o Caddyfile a partir dos labels e recarrega o Caddy.
 // Ordem: conecta as redes novas → grava Caddyfile.new → caddy validate →
 // troca o arquivo → caddy reload → desconecta as redes que sobraram. Se o
-// validate recusar, o Caddyfile anterior continua valendo (CaddyConfigError).
-// Sem o container (antes do onboarding) só grava o arquivo.
+// validate ou o reload recusarem, o Caddyfile anterior continua valendo, no
+// disco e no Caddy (CaddyConfigError). Sem o container (antes do onboarding)
+// só grava o arquivo, sem validar: o EnsureProxy nunca sobe o Caddy com ele.
 func (c *Client) SyncProxy(ctx context.Context) error {
 	c.proxyMu.Lock()
 	defer c.proxyMu.Unlock()
@@ -171,10 +171,20 @@ func (c *Client) SyncProxy(ctx context.Context) error {
 		os.Remove(cf + ".new")
 		return &CaddyConfigError{Output: caddyError(err.Error())}
 	}
+	old, oldErr := os.ReadFile(cf)
 	if err := os.Rename(cf+".new", cf); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "docker", "exec", CaddyContainer, "caddy", "reload", "--address", caddyAdmin, "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"); err != nil {
+	_, err = c.Runner.Run(ctx, "docker", "exec", CaddyContainer, "caddy", "reload", "--address", caddyAdmin, "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+	if err != nil && strings.Contains(err.Error(), "dial unix") {
+		// Container de uma versão antiga (admin em localhost:2019) não tem o
+		// socket: reinicia uma vez e ele sobe lendo o arquivo já validado.
+		_, err = c.Runner.Run(ctx, "docker", "restart", CaddyContainer)
+	}
+	if err != nil {
+		if oldErr == nil {
+			writeFile(cf, old)
+		}
 		return &CaddyConfigError{Output: caddyError(err.Error())}
 	}
 	keep := map[string]bool{}
