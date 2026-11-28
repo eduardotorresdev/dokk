@@ -5,7 +5,9 @@ import (
 	"context"
 	"io"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -195,6 +197,19 @@ func (c *Client) collectService(ctx context.Context, service string, r Ref) {
 // ambiente recriado com o mesmo nome ganha outro), sobe o coletor dos novos,
 // para o dos removidos e aplica a política de retenção.
 func (c *Client) CollectLogs(ctx context.Context, every time.Duration) {
+	// Um coletor por diretório de dados: um segundo dokk no mesmo -data (um
+	// restart que se sobrepõe ao anterior) gravaria as mesmas linhas de novo.
+	// Ele espera aqui até o primeiro sair.
+	if err := os.MkdirAll(c.logsDir(), 0o700); err != nil {
+		log.Printf("logs: coleta desligada: %v", err)
+		return
+	}
+	unlock, err := flock(filepath.Join(c.logsDir(), "collector.lock"))
+	if err != nil {
+		log.Printf("logs: coleta desligada: %v", err)
+		return
+	}
+	defer unlock()
 	running := map[string]context.CancelFunc{}
 	t := time.NewTicker(every)
 	defer t.Stop()

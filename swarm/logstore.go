@@ -25,6 +25,7 @@ import (
 //
 //	<data>/logs/policy.json               política de retenção (global + por ambiente)
 //	<data>/logs/lock                      flock de quem grava a política
+//	<data>/logs/collector.lock            flock do processo que coleta (um por vez)
 //	<data>/logs/<app>/<env>/<nanos>.log   segmentos (0600), o nome é o instante de criação
 //
 // Cada linha de um segmento é
@@ -417,10 +418,16 @@ func (lr *logRef) append(l LogLine) error {
 	}
 	lr.load()
 	now := time.Now()
+	was := lr.seg
 	lr.rotate(now)
 	f, err := lr.writer(now)
 	if err != nil {
 		return err
+	}
+	if was != "" && was != lr.seg {
+		// Fechou um segmento: corta já, sem esperar a próxima passada, para
+		// o total não passar do máximo entre duas limpezas.
+		lr.cut(lr.seg, now)
 	}
 	if len(l.Text) > logMaxLine {
 		l.Text = strings.ToValidUTF8(l.Text[:logMaxLine], "")
@@ -517,7 +524,8 @@ func (lr *logRef) resume(tasks map[string]logTask) (logResume, string) {
 
 // prune aplica a política: fecha o segmento ativo vencido e apaga segmentos
 // fechados, do mais velho para o mais novo, enquanto forem mais velhos que
-// a idade máxima (pela última escrita) ou o total passar do tamanho máximo.
+// a idade máxima (pela última escrita) ou o total passar do tamanho máximo
+// (menos um segmento de folga, para o ativo crescer entre duas limpezas).
 // O segmento ativo nunca é apagado nem cortado; a trava é a mesma do append,
 // segurada só durante a listagem e os unlink.
 func (lr *logRef) prune(pol LogPolicy, now time.Time) {
@@ -547,6 +555,16 @@ func (lr *logRef) prune(pol LogPolicy, now time.Time) {
 		}
 		active = lr.seg
 	}
+	lr.cut(active, now)
+}
+
+// cut apaga os segmentos fechados que a política (lr.pol) manda sair; active
+// fica sempre. Exige mu.
+func (lr *logRef) cut(active string, now time.Time) {
+	pol := lr.pol
+	if pol == (LogPolicy{}) {
+		return // a primeira passada da limpeza ainda não trouxe a política
+	}
 	type seg struct {
 		name string
 		size int64
@@ -554,7 +572,7 @@ func (lr *logRef) prune(pol LogPolicy, now time.Time) {
 	}
 	var total int64
 	var closed []seg
-	for _, name := range segs {
+	for _, name := range logSegs(lr.dir) {
 		st, err := os.Stat(filepath.Join(lr.dir, name))
 		if err != nil {
 			continue
@@ -564,9 +582,11 @@ func (lr *logRef) prune(pol LogPolicy, now time.Time) {
 			closed = append(closed, seg{name, st.Size(), st.ModTime()})
 		}
 	}
+	// Folga de um segmento: o ativo cresce até lá antes do próximo corte.
+	segSize, _ := logSegLimits(pol)
 	maxAge := time.Duration(pol.MaxAgeSeconds) * time.Second
 	for _, s := range closed {
-		if now.Sub(s.mod) > maxAge || total > pol.MaxSizeBytes {
+		if now.Sub(s.mod) > maxAge || total > pol.MaxSizeBytes-segSize {
 			if err := os.Remove(filepath.Join(lr.dir, s.name)); err == nil {
 				total -= s.size
 			}

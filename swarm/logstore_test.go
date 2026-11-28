@@ -342,11 +342,39 @@ func TestLogResumeAcrossRotation(t *testing.T) {
 		c.followOnce(context.Background(), "web-prod", lr)
 	}
 	c := &Client{DataDir: dir}
-	if segs := logSegs(c.logDir(r)); len(segs) < 8 {
+	if segs := logSegs(c.logDir(r)); len(segs) < 5 {
 		t.Fatalf("esperava vários segmentos, há %d", len(segs))
 	}
-	if got := texts(allLogs(t, c, r)); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("%d linhas, queria %d", len(got), len(want))
+	// A escrita já cortou o começo (32 KiB): o que ficou é o fim do log, sem
+	// buraco, e o que o Docker reenviou do trecho cortado não voltou.
+	got := texts(allLogs(t, c, r))
+	if len(got) == 0 || len(got) >= len(want) || strings.Join(got, ",") != strings.Join(want[len(want)-len(got):], ",") {
+		t.Fatalf("%d linhas de %d: não é o fim inteiro do log", len(got), len(want))
+	}
+}
+
+// Entre duas passadas da limpeza quem segura o tamanho é a própria escrita,
+// ao fechar cada segmento; sem política conhecida ainda, nada é apagado.
+func TestLogSizeHoldsBetweenPrunes(t *testing.T) {
+	c := &Client{DataDir: t.TempDir()}
+	line := func(i int) LogLine {
+		return LogLine{Time: ts(i), Task: taskA, Slot: "1", Image: "app:1", Text: strings.Repeat("p", 100)}
+	}
+	r := Ref{"web", "prod"}
+	lr := c.logRef(r)
+	lr.pol = LogPolicy{MaxAgeSeconds: 3600, MaxSizeBytes: 64 << 10}
+	for i := 0; i < 4000; i++ {
+		must(t, lr.append(line(i)))
+		if use := c.LogUsage(r); use > 64<<10 {
+			t.Fatalf("linha %d: uso %d acima do limite sem nenhuma passada da limpeza", i, use)
+		}
+	}
+	fresh := Ref{"new", "prod"}
+	for i := 0; i < 400; i++ {
+		must(t, c.logRef(fresh).append(line(i)))
+	}
+	if got := len(allLogs(t, c, fresh)); got != 400 {
+		t.Fatalf("sem política carregada sobraram %d de 400 linhas", got)
 	}
 }
 
