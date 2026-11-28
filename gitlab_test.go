@@ -181,8 +181,8 @@ func TestGitLabFlow(t *testing.T) {
 	gitlabRoutes(mux, gl, a)
 	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, func(_ context.Context, name string) (bool, error) { return name == "web", nil })
 	h := sameOrigin(a.middleware(mux))
-	cookie := &http.Cookie{Name: sessionCookie, Value: a.sign(time.Now().Add(time.Hour))}
-	other := &http.Cookie{Name: sessionCookie, Value: a.sign(time.Now().Add(2 * time.Hour))}
+	cookie := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(time.Hour))}
+	other := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(2 * time.Hour))}
 	do := func(method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("X-Dokk", "1")

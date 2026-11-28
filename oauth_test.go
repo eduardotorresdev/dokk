@@ -27,7 +27,7 @@ func TestOAuthFlow(t *testing.T) {
 	clock := time.Now()
 	o.now = func() time.Time { return clock }
 	h := sameOrigin(a.middleware(mux))
-	cookie := &http.Cookie{Name: sessionCookie, Value: a.sign(time.Now().Add(time.Hour))}
+	cookie := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(time.Hour))}
 
 	do := func(r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -151,7 +151,7 @@ func TestOAuthFlow(t *testing.T) {
 	if w := do(r); w.Code != 200 {
 		t.Fatalf("token OAuth = %d", w.Code)
 	}
-	if l := a.tokens.all(); len(l) != 1 || l[0].Name != "dokk-cli (OAuth)" {
+	if l := a.tokens.all(&a.snapshot().Users[0]); len(l) != 1 || l[0].Name != "dokk-cli (OAuth)" {
 		t.Fatalf("tokens = %+v", l)
 	}
 

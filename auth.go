@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,9 +22,9 @@ import (
 )
 
 // Login por e-mail e senha com sessão em cookie assinado (HMAC), sem estado
-// de sessão no servidor. O superusuário fica num arquivo (criado pelo
-// formulário de primeira execução); enquanto ele não existir, o site só
-// mostra esse formulário.
+// de sessão no servidor. Os usuários ficam em <data>/users.json (ver
+// users.go); enquanto não houver nenhum, o site só mostra o formulário de
+// primeira execução, que cria o primeiro admin.
 const (
 	sessionCookie = "dokk_session"
 	sessionTTL    = 30 * 24 * time.Hour
@@ -33,43 +32,26 @@ const (
 	minPassword   = 10
 )
 
-// superuser é o que vai para o disco: a senha só como hash PBKDF2-SHA256, e
-// a chave que assina as sessões (nova a cada troca de senha, o que derruba
-// todas as sessões abertas).
-type superuser struct {
-	Name       string    `json:"name"`
-	Email      string    `json:"email"`
-	Salt       []byte    `json:"salt"`
-	Hash       []byte    `json:"hash"`
-	SessionKey []byte    `json:"session-key"`
-	CreatedAt  time.Time `json:"created-at"`
-}
-
 type auth struct {
-	path    string
-	mu      sync.RWMutex
-	user    *superuser // nil = primeira execução
+	legacy  string // auth.json de antes dos múltiplos usuários (migrado na carga)
+	path    string // users.json
+	mu      sync.Mutex
+	db      usersFile
+	stamp   fileStamp // users.json como foi lido: outro processo (dokk user) pode regravar
 	limiter *loginLimiter
 	prefs   *prefs      // idioma salvo; main.go liga depois do newAuth
 	tokens  *tokenStore // tokens de API (Bearer); main.go liga depois do newAuth
+	now     func() time.Time
 }
 
 var errSuperuserExists = errors.New("o superusuário já foi criado")
 
+// newAuth recebe o caminho do auth.json antigo; o users.json fica ao lado.
 func newAuth(path string) (*auth, error) {
-	a := &auth{path: path, limiter: &loginLimiter{fails: map[string][]time.Time{}}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return a, nil
-	}
-	if err != nil {
+	a := &auth{legacy: path, path: filepath.Join(filepath.Dir(path), "users.json"), limiter: &loginLimiter{fails: map[string][]time.Time{}}, now: time.Now}
+	if err := a.load(); err != nil {
 		return nil, err
 	}
-	var u superuser
-	if err := json.Unmarshal(b, &u); err != nil {
-		return nil, err
-	}
-	a.user = &u
 	return a, nil
 }
 
@@ -84,84 +66,101 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-// createSuperuser grava o superusuário (só se ainda não existir).
-func (a *auth) createSuperuser(name, email, password string) (*superuser, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.user != nil {
-		return nil, errSuperuserExists
-	}
-	salt := randomBytes(16)
-	u := &superuser{Name: name, Email: email, Salt: salt, Hash: hashPassword(password, salt), SessionKey: randomBytes(32), CreatedAt: time.Now().UTC()}
-	b, _ := json.MarshalIndent(u, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
+// createSuperuser grava o primeiro admin (só se ainda não houver usuário).
+func (a *auth) createSuperuser(name, email, password string) (*user, error) {
+	u := newUser(name, email, password, roleAdmin, nil, a.now())
+	err := a.update(func(db *usersFile) error {
+		if len(db.Users) > 0 {
+			return errSuperuserExists
+		}
+		db.Users = append(db.Users, u)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	// Grava num temporário e renomeia: nunca fica um arquivo pela metade.
-	tmp := a.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, a.path); err != nil {
-		return nil, err
-	}
-	a.user = u
-	return u, nil
+	return &u, nil
 }
 
-func (a *auth) current() *superuser {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.user
+func sessionMAC(key, payload []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(payload)
+	return mac.Sum(nil)
 }
 
-// token = base64(expiração unix) + "." + base64(hmac).
-func (a *auth) sign(exp time.Time) string {
-	u := a.current()
-	if u == nil {
-		return ""
-	}
-	payload := strconv.FormatInt(exp.Unix(), 10)
-	mac := hmac.New(sha256.New, u.SessionKey)
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+// cookie = base64(id do usuário + ":" + expiração unix) + "." + base64(hmac),
+// assinado com a chave DO usuário: trocar a senha ou remover o usuário
+// derruba as sessões dele na hora.
+func (a *auth) sign(u *user, exp time.Time) string {
+	payload := []byte(u.ID + ":" + strconv.FormatInt(exp.Unix(), 10))
+	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(sessionMAC(u.SessionKey, payload))
 }
 
-func (a *auth) valid(token string) bool {
-	u := a.current()
-	if u == nil {
-		return false
-	}
+// cookieUser devolve o dono de um cookie válido (nil caso contrário).
+func (a *auth) cookieUser(token string) *user {
 	p64, sig64, ok := strings.Cut(token, ".")
 	if !ok {
-		return false
+		return nil
 	}
 	payload, err1 := base64.RawURLEncoding.DecodeString(p64)
 	sig, err2 := base64.RawURLEncoding.DecodeString(sig64)
 	if err1 != nil || err2 != nil {
-		return false
+		return nil
 	}
-	mac := hmac.New(sha256.New, u.SessionKey)
-	mac.Write(payload)
-	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return false
+	// Cookie de antes da migração só tem a expiração: vale para quem ainda
+	// tem a chave que o assinou (o superusuário migrado).
+	id, expStr, hasID := strings.Cut(string(payload), ":")
+	if !hasID {
+		id, expStr = "", id
 	}
-	exp, err := strconv.ParseInt(string(payload), 10, 64)
-	return err == nil && time.Now().Unix() < exp
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || a.now().Unix() >= exp {
+		return nil
+	}
+	for _, u := range a.snapshot().Users {
+		if (id == "" || u.ID == id) && len(u.SessionKey) >= 16 && hmac.Equal(sig, sessionMAC(u.SessionKey, payload)) {
+			return &u
+		}
+	}
+	return nil
 }
 
-// loggedIn: com Authorization, só o token de API conta (o cookie é ignorado);
-// sem ele, vale o cookie de sessão.
-func (a *auth) loggedIn(r *http.Request) bool {
+// identify: com Authorization, só o token de API conta (o cookie é ignorado);
+// sem ele, vale o cookie de sessão. O token vale enquanto o dono existir e
+// não trocar a senha (a marca da chave é a de quando o token foi criado), e
+// tem as permissões que o dono tiver agora.
+func (a *auth) identify(r *http.Request) *user {
 	if tok, has := bearer(r); has {
-		return a.current() != nil && a.tokens.check(tok)
+		t, ok := a.tokens.check(tok)
+		if !ok {
+			return nil
+		}
+		if u := a.byID(t.Owner); u != nil && t.Key == keyPrint(u) {
+			return u
+		}
+		return nil
 	}
-	return a.cookieLoggedIn(r)
+	return a.cookieOwner(r)
 }
 
-func (a *auth) cookieLoggedIn(r *http.Request) bool {
+func (a *auth) cookieOwner(r *http.Request) *user {
 	c, err := r.Cookie(sessionCookie)
-	return err == nil && a.valid(c.Value)
+	if err != nil {
+		return nil
+	}
+	return a.cookieUser(c.Value)
+}
+
+func (a *auth) cookieLoggedIn(r *http.Request) bool { return a.cookieOwner(r) != nil }
+
+// cookieOnly: operações de conta exigem a sessão do navegador, nunca um token.
+func (a *auth) cookieOnly(w http.ResponseWriter, r *http.Request) (*user, bool) {
+	u := a.cookieOwner(r)
+	if _, has := bearer(r); has || u == nil {
+		writeError(w, r, http.StatusForbidden, "err.cookieRequired")
+		return nil, false
+	}
+	return u, true
 }
 
 func (a *auth) setCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
@@ -176,17 +175,36 @@ func (a *auth) setCookie(w http.ResponseWriter, r *http.Request, value string, m
 	})
 }
 
-func (a *auth) startSession(w http.ResponseWriter, r *http.Request) {
-	a.setCookie(w, r, a.sign(time.Now().Add(sessionTTL)), int(sessionTTL.Seconds()))
+func (a *auth) startSession(w http.ResponseWriter, r *http.Request, u *user) {
+	a.setCookie(w, r, a.sign(u, a.now().Add(sessionTTL)), int(sessionTTL.Seconds()))
 }
 
-func userJSON(u *superuser) map[string]string {
-	return map[string]string{"name": u.Name, "email": u.Email}
+// userJSON é o que a UI sabe de quem está logado: o papel e, para membro, o
+// nível em cada app liberada (admin não precisa: pode tudo).
+func userJSON(u *user) map[string]any {
+	apps := map[string]string{}
+	if !u.admin() {
+		for k, v := range u.Grants {
+			apps[k] = v
+		}
+	}
+	return map[string]any{"id": u.ID, "name": u.Name, "email": u.Email, "role": u.Role, "apps": apps}
 }
 
-// setup cria o superusuário na primeira execução e já abre a sessão.
+// validAccount confere e-mail e senha de uma conta nova; "" = ok.
+func validAccount(email, password string) (key string, args []any) {
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
+		return "err.invalidEmail", nil
+	}
+	if len(password) < minPassword {
+		return "err.passwordTooShort", []any{minPassword}
+	}
+	return "", nil
+}
+
+// setup cria o primeiro admin na primeira execução e já abre a sessão.
 func (a *auth) setup(w http.ResponseWriter, r *http.Request) {
-	if a.current() != nil {
+	if a.hasUsers() {
 		writeError(w, r, http.StatusConflict, "err.superuserExists")
 		return
 	}
@@ -200,12 +218,8 @@ func (a *auth) setup(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(body.Name)
 	email := strings.ToLower(strings.TrimSpace(body.Email))
 	// Sem nome fica vazio: a UI mostra o nome padrão no idioma ativo.
-	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
-		writeError(w, r, http.StatusBadRequest, "err.invalidEmail")
-		return
-	}
-	if len(body.Password) < minPassword {
-		writeError(w, r, http.StatusBadRequest, "err.passwordTooShort", minPassword)
+	if key, args := validAccount(email, body.Password); key != "" {
+		writeError(w, r, http.StatusBadRequest, key, args...)
 		return
 	}
 	u, err := a.createSuperuser(name, email, body.Password)
@@ -223,13 +237,15 @@ func (a *auth) setup(w http.ResponseWriter, r *http.Request) {
 			log.Printf("prefs: %v", err)
 		}
 	}
-	a.startSession(w, r)
+	a.startSession(w, r, u)
 	writeJSON(w, http.StatusOK, userJSON(u))
 }
 
+// dummySalt iguala o tempo do login de um e-mail que não existe.
+var dummySalt = randomBytes(16)
+
 func (a *auth) login(w http.ResponseWriter, r *http.Request) {
-	u := a.current()
-	if u == nil {
+	if !a.hasUsers() {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": msg(r, "err.setupRequired"), "setup": true, "lang": a.prefs.lang()})
 		return
 	}
@@ -243,17 +259,27 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-	email := strings.ToLower(strings.TrimSpace(body.Email))
-	okEmail := subtle.ConstantTimeCompare([]byte(email), []byte(u.Email)) == 1
-	okPass := subtle.ConstantTimeCompare(hashPassword(body.Password, u.Salt), u.Hash) == 1
-	if !okEmail || !okPass {
+	u := a.byEmail(strings.ToLower(strings.TrimSpace(body.Email)))
+	salt, hash := dummySalt, []byte(nil)
+	if u != nil {
+		salt, hash = u.Salt, u.Hash
+	}
+	if subtle.ConstantTimeCompare(hashPassword(body.Password, salt), hash) != 1 || u == nil {
 		a.limiter.fail(ip)
 		time.Sleep(400 * time.Millisecond)
 		writeError(w, r, http.StatusUnauthorized, "err.badCredentials")
 		return
 	}
 	a.limiter.reset(ip)
-	a.startSession(w, r)
+	a.finishLogin(w, r, u)
+}
+
+// finishLogin roda com a senha já conferida. É o ponto do segundo passo
+// (2FA): em vez de abrir a sessão aqui, responder com um desafio pendente e
+// só chamar startSession quando ele for cumprido. As falhas do segundo passo
+// devem contar no mesmo a.limiter (por IP) do login.
+func (a *auth) finishLogin(w http.ResponseWriter, r *http.Request, u *user) {
+	a.startSession(w, r, u)
 	writeJSON(w, http.StatusOK, userJSON(u))
 }
 
@@ -262,42 +288,24 @@ func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{})
 }
 
-// session diz quem está logado; sem superusuário, avisa que é a primeira
+// session diz quem está logado; sem usuário nenhum, avisa que é a primeira
 // execução (setup: true) para a UI mostrar o formulário de criação. Toda
 // resposta leva o idioma salvo ("lang", "" = não escolhido).
 func (a *auth) session(w http.ResponseWriter, r *http.Request) {
 	lang := a.prefs.lang()
-	u := a.current()
-	if u == nil {
+	if !a.hasUsers() {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": msg(r, "err.setupRequired"), "setup": true, "lang": lang})
 		return
 	}
-	if !a.loggedIn(r) {
+	u := a.identify(r)
+	if u == nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": msg(r, "err.unauthenticated"), "lang": lang})
 		return
 	}
-	body := map[string]any{"lang": lang}
-	for k, v := range userJSON(u) {
-		body[k] = v
-	}
+	body := userJSON(u)
+	body["lang"] = lang
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, body)
-}
-
-// middleware: a API exige sessão (menos login/setup/sessão); os arquivos da
-// UI são públicos (a própria UI manda para o login ou para o setup).
-func (a *auth) middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/login", "/api/logout", "/api/session", "/api/setup":
-			next.ServeHTTP(w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/") && !a.loggedIn(r) {
-			writeError(w, r, http.StatusUnauthorized, "err.unauthenticated")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // clientIP usa o X-Real-IP do nginx quando a conexão vem do próprio host.

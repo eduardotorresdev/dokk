@@ -115,7 +115,7 @@ func TestCookieAndRedirectsWithBasePath(t *testing.T) {
 	setBasePath(t, "/panel")
 	a, _ := newAuth(filepath.Join(t.TempDir(), "auth.json"))
 	rec := httptest.NewRecorder()
-	a.startSession(rec, httptest.NewRequest("POST", "/api/login", nil))
+	a.startSession(rec, httptest.NewRequest("POST", "/api/login", nil), &user{ID: "u", SessionKey: randomBytes(32)})
 	c := rec.Result().Cookies()
 	if len(c) != 1 || c[0].Path != "/panel/" {
 		t.Fatalf("cookie path = %+v; want /panel/", c)

@@ -32,6 +32,7 @@ var (
 type authCode struct {
 	clientID, redirect, challenge string
 	exp                           time.Time
+	owner                         string // id do usuário que consentiu: o token é dele
 }
 
 type oauthServer struct {
@@ -154,7 +155,7 @@ func (o *oauthServer) errorPage(w http.ResponseWriter, r *http.Request, key stri
 	oauthErrorPage.Execute(w, map[string]string{"Lang": requestLang(r), "Title": msg(r, "err.oauthTitle"), "Msg": msg(r, key), "Hint": msg(r, "err.oauthHint"), "Base": basePath})
 }
 
-func (o *oauthServer) issueCode(p authzParams) string {
+func (o *oauthServer) issueCode(p authzParams, owner string) string {
 	code := base64.RawURLEncoding.EncodeToString(randomBytes(32))
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -164,7 +165,7 @@ func (o *oauthServer) issueCode(p authzParams) string {
 			delete(o.codes, k)
 		}
 	}
-	o.codes[code] = authCode{p.ClientID, p.RedirectURI, p.Challenge, now.Add(codeTTL)}
+	o.codes[code] = authCode{p.ClientID, p.RedirectURI, p.Challenge, now.Add(codeTTL), owner}
 	return code
 }
 
@@ -211,7 +212,8 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 	// POST (da tela de consentimento): exige cookie e o X-Dokk do sameOrigin.
 	// Devolve para onde o navegador deve ir.
 	mux.HandleFunc("POST /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
-		if _, has := bearer(r); has || !a.cookieLoggedIn(r) || r.Header.Get("X-Dokk") != "1" {
+		u := a.cookieOwner(r)
+		if _, has := bearer(r); has || u == nil || r.Header.Get("X-Dokk") != "1" {
 			writeError(w, r, http.StatusUnauthorized, "err.unauthenticated")
 			return
 		}
@@ -233,7 +235,7 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 		case !body.Approve:
 			writeJSON(w, http.StatusOK, map[string]string{"redirect": withQuery(p.RedirectURI, "error", "access_denied", "state", p.State)})
 		default:
-			writeJSON(w, http.StatusOK, map[string]string{"redirect": withQuery(p.RedirectURI, "code", o.issueCode(p), "state", p.State)})
+			writeJSON(w, http.StatusOK, map[string]string{"redirect": withQuery(p.RedirectURI, "code", o.issueCode(p, u.ID), "state", p.State)})
 		}
 	})
 
@@ -268,7 +270,13 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 			fail(400, "invalid_grant", "client_id, redirect_uri ou code_verifier não conferem")
 			return
 		}
-		if a.tokens.count() >= maxTokens {
+		// O dono pode ter sido removido entre o consentimento e a troca.
+		owner := a.byID(c.owner)
+		if owner == nil {
+			fail(400, "invalid_grant", "code inválido, expirado ou já usado")
+			return
+		}
+		if a.tokens.count(owner) >= maxTokens {
 			fail(400, "invalid_request", "limite de tokens atingido; revogue algum em Configurações")
 			return
 		}
@@ -276,7 +284,7 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 		if len(name) > maxTokenName-8 {
 			name = name[:maxTokenName-8]
 		}
-		_, raw, err := a.tokens.create(name + " (OAuth)")
+		_, raw, err := a.tokens.create(name+" (OAuth)", owner)
 		if err != nil {
 			fail(500, "server_error", err.Error())
 			return

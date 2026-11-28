@@ -51,6 +51,10 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 	docker := func(parts ...string) func() bool {
 		return func() bool { return len(run.called(parts...)) > 0 }
 	}
+	logOverride := func(r swarm.Ref) bool {
+		p, err := client.LogPolicy(r)
+		return err == nil && p.Override
+	}
 	type req struct {
 		method, path, body string
 		hit                func() bool // prova de que chegou em qa
@@ -64,12 +68,15 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		"PUT /api/apps/{name}/domains":         {{"PUT", "/api/apps/web/domains?env=qa", `{"domains":["qa.example.com"]}`, docker("service update", "dokk.domains=qa.example.com", " web-qa")}},
 		"PUT /api/apps/{name}/port":            {{"PUT", "/api/apps/web/port?env=qa", `{"port":8080}`, docker("service update", "dokk.port=8080", " web-qa")}},
 		"PUT /api/apps/{name}/port-timeout":    {{"PUT", "/api/apps/web/port-timeout?env=qa", `{"timeout":"90s"}`, docker("service update", "dokk.port-timeout=90s", " web-qa")}},
-		"PUT /api/apps/{name}/cert":            {{"PUT", "/api/apps/web/cert?env=qa", string(pair), func() bool { return certFile("qa") }}},
-		"DELETE /api/apps/{name}/cert":         {{"DELETE", "/api/apps/web/cert?env=qa", ``, func() bool { return !certFile("qa") }}},
-		"PUT /api/apps/{name}/mounts":          {{"PUT", "/api/apps/web/mounts?env=qa", `{"mounts":[{"host":"data","container":"/data"}]}`, docker("service update", "--mount-add", " web-qa")}},
-		"POST /api/apps/{name}/install":        {{"POST", "/api/apps/web/install?env=qa", `{"image":"nginx:2"}`, docker("service update", "--image nginx:2", " web-qa")}},
-		"POST /api/apps/{name}/deploy":         {{"POST", "/api/apps/web/deploy?env=qa", `{"image":"nginx:9"}`, docker("service update", "--image nginx:9", " web-qa")}},
-		"POST /api/apps/{name}/exec":           {{"POST", "/api/apps/web/exec?env=qa", `{"cmd":["true"]}`, func() bool { return len(execOn) == 1 && execOn[0] == qa }}},
+		// Registradas nesta ordem: o DELETE só prova algo depois do PUT ter dado override em qa.
+		"PUT /api/apps/{name}/logs/policy":    {{"PUT", "/api/apps/web/logs/policy?env=qa", `{"maxAge":"30d"}`, func() bool { return logOverride(qa) && !logOverride(swarm.Ref{App: "web", Env: "prod"}) }}},
+		"DELETE /api/apps/{name}/logs/policy": {{"DELETE", "/api/apps/web/logs/policy?env=qa", ``, func() bool { return !logOverride(qa) }}},
+		"PUT /api/apps/{name}/cert":           {{"PUT", "/api/apps/web/cert?env=qa", string(pair), func() bool { return certFile("qa") }}},
+		"DELETE /api/apps/{name}/cert":        {{"DELETE", "/api/apps/web/cert?env=qa", ``, func() bool { return !certFile("qa") }}},
+		"PUT /api/apps/{name}/mounts":         {{"PUT", "/api/apps/web/mounts?env=qa", `{"mounts":[{"host":"data","container":"/data"}]}`, docker("service update", "--mount-add", " web-qa")}},
+		"POST /api/apps/{name}/install":       {{"POST", "/api/apps/web/install?env=qa", `{"image":"nginx:2"}`, docker("service update", "--image nginx:2", " web-qa")}},
+		"POST /api/apps/{name}/deploy":        {{"POST", "/api/apps/web/deploy?env=qa", `{"image":"nginx:9"}`, docker("service update", "--image nginx:9", " web-qa")}},
+		"POST /api/apps/{name}/exec":          {{"POST", "/api/apps/web/exec?env=qa", `{"cmd":["true"]}`, func() bool { return len(execOn) == 1 && execOn[0] == qa }}},
 		"POST /api/apps/{name}/{action}": {
 			{"POST", "/api/apps/web/restart?env=qa", ``, docker("service update", "--force", " web-qa")},
 			{"POST", "/api/apps/web/start?env=qa", ``, docker("service update", "--replicas 1", " web-qa")},

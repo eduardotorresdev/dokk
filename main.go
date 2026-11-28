@@ -135,15 +135,14 @@ func main() {
 		log.Fatal(err)
 	}
 
+	// Usuários (o primeiro admin nasce no formulário de setup). Um auth.json
+	// de antes dos múltiplos usuários é migrado aqui.
+	a, err := newAuth(filepath.Join(*dataDir, "auth.json"))
+	if err != nil {
+		log.Fatalf("auth: %v", err)
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/apps", func(w http.ResponseWriter, r *http.Request) {
-		apps, err := monitor.Apps(r.Context())
-		if err != nil {
-			writeErr(w, r, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, apps)
-	})
 	mux.HandleFunc("GET /api/host", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		// version: qual build está rodando (commit, ver withRevision).
@@ -152,70 +151,20 @@ func main() {
 			Version string `json:"version"`
 		}{host.get(), version})
 	})
-	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, msg(r, "err.streamingUnsupported"), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("X-Accel-Buffering", "no")
-
-		ping := time.NewTicker(25 * time.Second)
-		defer ping.Stop()
-		for {
-			changed := monitor.Changed()
-			apps, err := monitor.Apps(r.Context())
-			if err != nil && r.Context().Err() != nil {
-				return
-			}
-			event, payload := "apps", any(apps)
-			if err != nil {
-				event, payload = "failure", map[string]string{"error": err.Error()}
-			}
-			data, _ := json.Marshal(payload)
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
-			flusher.Flush()
-
-		wait:
-			select {
-			case <-r.Context().Done():
-				return
-			case <-ctx.Done():
-				// Painel desligando: avisa e fecha (o EventSource reconecta).
-				fmt.Fprint(w, "event: shutdown\ndata: {}\n\n")
-				flusher.Flush()
-				return
-			case <-changed:
-			case <-ping.C:
-				fmt.Fprint(w, ": ping\n\n")
-				flusher.Flush()
-				goto wait
-			}
-		}
-	})
 	mux.Handle("GET /", uiHandler(ui))
 
-	// Superusuário criado no primeiro acesso (formulário de setup).
-	a, err := newAuth(filepath.Join(*dataDir, "auth.json"))
-	if err != nil {
-		log.Fatalf("auth: %v", err)
-	}
 	// Idioma da UI escolhido pelo usuário (vale para a instalação toda).
 	p := loadPrefs(filepath.Join(*dataDir, "prefs.json"))
 	a.prefs = p
-	// Hoje há um único superusuário: é ele quem assina os deploys.
-	appRoutes(ctx, mux, client, monitor, actions, releases, digestTags, func() string {
-		if u := a.current(); u != nil {
-			return cmp.Or(u.Name, u.Email)
-		}
-		return ""
-	})
+	appRoutes(ctx, mux, client, monitor, actions, releases, digestTags, a)
+	userRoutes(mux, a)
 	prefsRoutes(mux, p)
 	newOnboarding(*dataDir, client, monitor).routes(mux)
 	registryRoutes(mux, client, monitor)
 	if a.tokens, err = loadTokens(filepath.Join(*dataDir, "tokens.json")); err != nil {
+		log.Fatalf("tokens: %v", err)
+	}
+	if err := a.adoptTokens(); err != nil {
 		log.Fatalf("tokens: %v", err)
 	}
 	tokenRoutes(mux, a, a.tokens)
@@ -275,8 +224,67 @@ func main() {
 
 // appRoutes registra as rotas das apps, dos ambientes e das redes. ctx é o
 // do processo: as ações em segundo plano sobrevivem à requisição.
-func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, monitor *swarm.Monitor, actions *actionLog, releases *releaseCache, digestTags *digestTagCache, actor func() string) {
+func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, monitor *swarm.Monitor, actions *actionLog, releases *releaseCache, digestTags *digestTagCache, users *auth) {
 	lookup := lookupApp(monitor)
+
+	// Lista e eventos: cada usuário só recebe as apps liberadas para ele.
+	mux.HandleFunc("GET /api/apps", func(w http.ResponseWriter, r *http.Request) {
+		apps, err := monitor.Apps(r.Context())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, visibleApps(userOf(r), apps))
+	})
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, msg(r, "err.streamingUnsupported"), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+
+		ping := time.NewTicker(25 * time.Second)
+		defer ping.Stop()
+		for {
+			changed := monitor.Changed()
+			apps, err := monitor.Apps(r.Context())
+			if err != nil && r.Context().Err() != nil {
+				return
+			}
+			// Relido a cada evento: usuário removido, senha trocada ou
+			// acesso mudado valem na hora, sem esperar a conexão cair.
+			u := users.identify(r)
+			if u == nil {
+				return
+			}
+			event, payload := "apps", any(visibleApps(u, apps))
+			if err != nil {
+				event, payload = "failure", map[string]string{"error": err.Error()}
+			}
+			data, _ := json.Marshal(payload)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+			flusher.Flush()
+
+		wait:
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ctx.Done():
+				// Painel desligando: avisa e fecha (o EventSource reconecta).
+				fmt.Fprint(w, "event: shutdown\ndata: {}\n\n")
+				flusher.Flush()
+				return
+			case <-changed:
+			case <-ping.C:
+				fmt.Fprint(w, ": ping\n\n")
+				flusher.Flush()
+				goto wait
+			}
+		}
+	})
 
 	mux.HandleFunc("GET /api/apps/{name}", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
@@ -288,7 +296,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeErr(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"app": app, "detail": detail, "action": actions.get(app.Ref())})
+		writeJSON(w, http.StatusOK, map[string]any{"app": app, "detail": visibleDetail(userOf(r), detail), "action": actions.get(app.Ref())})
 	})
 
 	// Ações que reiniciam a app demoram (às vezes minutos): rodam em segundo
@@ -296,7 +304,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	// start registra e dispara fn em segundo plano; false se já houver
 	// outra ação rodando no ambiente.
 	// lang é o idioma de quem disparou: o erro guardado na ação sai traduzido.
-	start := func(lang string, ref swarm.Ref, label string, fn func(context.Context) error) (*Action, bool) {
+	start := func(r *http.Request, ref swarm.Ref, label string, fn func(context.Context) error) (*Action, bool) {
+		lang, by := requestLang(r), users.actor(r)
 		// O contexto da ação não acaba com o do processo: no desligamento quem
 		// decide o que interromper é o actions.drain.
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
@@ -315,7 +324,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				monitor.SetAction(ref, label)
 			})
 			// Quem pediu vai para o histórico de deploys.
-			err := fn(swarm.WithActor(pctx, actor()))
+			err := fn(swarm.WithActor(pctx, by))
 			if err != nil {
 				log.Printf("%s %s: %v", label, ref.Service(), err)
 				err = errors.New(errMsg(lang, err))
@@ -327,7 +336,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		return actions.get(ref), true
 	}
 	run := func(w http.ResponseWriter, r *http.Request, app swarm.Ref, label string, fn func(context.Context) error) {
-		a, ok := start(requestLang(r), app, label, fn)
+		a, ok := start(r, app, label, fn)
 		if !ok && actions.closing() {
 			writeError(w, r, http.StatusServiceUnavailable, "err.shuttingDown")
 			return
@@ -424,7 +433,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		image := body.Image
-		a, _ := start(requestLang(r), ref, "deploy", func(c context.Context) error { return client.Install(c, ref, image) })
+		a, _ := start(r, ref, "deploy", func(c context.Context) error { return client.Install(c, ref, image) })
 		writeJSON(w, http.StatusAccepted, map[string]any{"name": ref.App, "action": a})
 	})
 
@@ -439,6 +448,11 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		// Só com operar os valores saem; com ver, os nomes (valor null).
+		if userOf(r).level(app.Name) != levelOperate {
+			writeJSON(w, http.StatusOK, configNames(vars))
+			return
+		}
 		writeJSON(w, http.StatusOK, vars)
 	})
 
@@ -766,6 +780,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				// Some da lista na hora, antes de a ação terminar.
 				monitor.RemoveEnv(ref, cur.ServiceID)
 				actions.drop(ref)
+				// Era o último ambiente: a app acabou, e os acessos com ela.
+				if ok, err := appExists(c, monitor, ref.App); err == nil && !ok {
+					users.appRemoved(ref.App)
+				}
 			}
 			return err
 		})
@@ -778,7 +796,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeErr(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, list)
+		writeJSON(w, http.StatusOK, visibleNetworks(userOf(r), list))
 	})
 	mux.HandleFunc("POST /api/networks", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -956,6 +974,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				actions.dropApp(app.Name)
 				// O nome antigo some na hora (e o cache dele junto).
 				monitor.Remove(app.Name, serviceIDs(app)...)
+				users.appRenamed(app.Name, body.To)
 			}
 			return err
 		})
@@ -1005,6 +1024,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				// terminar: quem a consulta já não acha a app.
 				monitor.Remove(app.Name, serviceIDs(app)...)
 				actions.dropApp(app.Name)
+				users.appRemoved(app.Name)
 			}
 			return err
 		})
@@ -1111,14 +1131,18 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		}
 		writeJSON(w, http.StatusOK, info)
 	}
-	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
-		mux.HandleFunc(method+" /api/logs/policy", func(w http.ResponseWriter, r *http.Request) { logPolicy(w, r, swarm.Ref{}) })
-		mux.HandleFunc(method+" /api/apps/{name}/logs/policy", func(w http.ResponseWriter, r *http.Request) {
-			if app, ok := lookup(w, r); ok {
-				logPolicy(w, r, app.Ref())
-			}
-		})
+	hostPolicy := func(w http.ResponseWriter, r *http.Request) { logPolicy(w, r, swarm.Ref{}) }
+	appPolicy := func(w http.ResponseWriter, r *http.Request) {
+		if app, ok := lookup(w, r); ok {
+			logPolicy(w, r, app.Ref())
+		}
 	}
+	mux.HandleFunc("GET /api/logs/policy", hostPolicy)
+	mux.HandleFunc("PUT /api/logs/policy", hostPolicy)
+	mux.HandleFunc("DELETE /api/logs/policy", hostPolicy)
+	mux.HandleFunc("GET /api/apps/{name}/logs/policy", appPolicy)
+	mux.HandleFunc("PUT /api/apps/{name}/logs/policy", appPolicy)
+	mux.HandleFunc("DELETE /api/apps/{name}/logs/policy", appPolicy)
 }
 
 // appLookup resolve {name} e ?env= (padrão prod) contra as apps conhecidas e

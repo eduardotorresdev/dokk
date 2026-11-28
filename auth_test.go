@@ -83,17 +83,17 @@ func TestAuthFlow(t *testing.T) {
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 		t.Errorf("cookie = %+v", cookie)
 	}
-	forged := &http.Cookie{Name: sessionCookie, Value: a.sign(time.Now().Add(time.Hour))[:10] + "x.y"}
+	forged := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(time.Hour))[:10] + "x.y"}
 	if c := do("GET", "/api/apps", "", forged, false).Code; c != 401 {
 		t.Fatalf("cookie forjado = %d", c)
 	}
-	if a.valid(a.sign(time.Now().Add(-time.Second))) {
+	if a.cookieUser(a.signFirst(time.Now().Add(-time.Second))) != nil {
 		t.Error("token expirado aceito")
 	}
 
 	// O superusuário sobrevive a um restart (relido do disco).
 	b, err := newAuth(path)
-	if err != nil || b.current() == nil || !b.valid(cookie.Value) {
+	if err != nil || !b.hasUsers() || b.cookieUser(cookie.Value) == nil {
 		t.Fatalf("recarregar do disco: %v", err)
 	}
 }

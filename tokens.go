@@ -28,9 +28,13 @@ const (
 )
 
 type apiToken struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Hash       string     `json:"hash"` // hex(sha256(token))
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Hash string `json:"hash"` // hex(sha256(token))
+	// Owner é o id do usuário dono; Key, a marca da chave dele na criação
+	// (keyPrint): o token cai quando o dono some ou troca a senha.
+	Owner      string     `json:"owner,omitempty"`
+	Key        string     `json:"key,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }
@@ -76,9 +80,9 @@ func (s *tokenStore) save() error {
 }
 
 // create devolve o token novo e o valor em claro (só agora).
-func (s *tokenStore) create(name string) (apiToken, string, error) {
+func (s *tokenStore) create(name string, owner *user) (apiToken, string, error) {
 	raw := tokenPrefix + base64.RawURLEncoding.EncodeToString(randomBytes(32))
-	t := apiToken{ID: hex.EncodeToString(randomBytes(8)), Name: name, Hash: hashToken(raw), CreatedAt: s.now().UTC()}
+	t := apiToken{ID: hex.EncodeToString(randomBytes(8)), Name: name, Hash: hashToken(raw), Owner: owner.ID, Key: keyPrint(owner), CreatedAt: s.now().UTC()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.list = append(s.list, t)
@@ -89,10 +93,10 @@ func (s *tokenStore) create(name string) (apiToken, string, error) {
 	return t, raw, nil
 }
 
-func (s *tokenStore) remove(id string) (bool, error) {
+func (s *tokenStore) remove(id string, owner *user) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.list, func(t apiToken) bool { return t.ID == id })
+	i := slices.IndexFunc(s.list, func(t apiToken) bool { return t.ID == id && t.Owner == owner.ID })
 	if i < 0 {
 		return false, nil
 	}
@@ -105,23 +109,64 @@ func (s *tokenStore) remove(id string) (bool, error) {
 	return true, nil
 }
 
-func (s *tokenStore) all() []apiToken {
+// all devolve os tokens vivos do usuário (os de antes de uma troca de senha
+// não contam).
+func (s *tokenStore) all(owner *user) []apiToken {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.list)
+	out := []apiToken{}
+	for _, t := range s.list {
+		if t.Owner == owner.ID && t.Key == keyPrint(owner) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
-func (s *tokenStore) count() int {
+func (s *tokenStore) count(owner *user) int { return len(s.all(owner)) }
+
+// removeOwner apaga os tokens de um usuário (removido ou de senha trocada).
+func (s *tokenStore) removeOwner(id string) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.list)
+	old := slices.Clone(s.list)
+	s.list = slices.DeleteFunc(s.list, func(t apiToken) bool { return t.Owner == id })
+	if len(s.list) != len(old) {
+		if err := s.save(); err != nil {
+			s.list = old
+			log.Printf("tokens: %v", err)
+		}
+	}
+}
+
+// adopt dá dono aos tokens que não têm (os de antes dos múltiplos usuários).
+func (s *tokenStore) adopt(owner, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := slices.Clone(s.list)
+	for i := range s.list {
+		if s.list[i].Owner == "" {
+			s.list[i].Owner, s.list[i].Key = owner, key
+		}
+	}
+	if slices.Equal(old, s.list) {
+		return nil
+	}
+	if err := s.save(); err != nil {
+		s.list = old
+		return err
+	}
+	return nil
 }
 
 // check compara o hash com todos os tokens em tempo constante e atualiza o
-// lastUsedAt de quem bater.
-func (s *tokenStore) check(raw string) bool {
+// lastUsedAt de quem bater. Quem chama confere o dono (auth.identify).
+func (s *tokenStore) check(raw string) (apiToken, bool) {
 	if s == nil || !strings.HasPrefix(raw, tokenPrefix) {
-		return false
+		return apiToken{}, false
 	}
 	h := []byte(hashToken(raw))
 	s.mu.Lock()
@@ -133,7 +178,7 @@ func (s *tokenStore) check(raw string) bool {
 		}
 	}
 	if found < 0 {
-		return false
+		return apiToken{}, false
 	}
 	now := s.now().UTC()
 	if last := s.list[found].LastUsedAt; last == nil || now.Sub(*last) >= lastUsedInterval {
@@ -142,7 +187,7 @@ func (s *tokenStore) check(raw string) bool {
 			log.Printf("tokens: %v", err)
 		}
 	}
-	return true
+	return s.list[found], true
 }
 
 // bearer extrai o token do cabeçalho Authorization ("" se não houver).
@@ -167,17 +212,15 @@ type tokenJSON struct {
 
 func tokenRoutes(mux *http.ServeMux, a *auth, s *tokenStore) {
 	// Criar e apagar exigem a sessão do navegador: um token não cria outro.
+	// Cada usuário só vê e apaga os próprios tokens.
 	cookieOnly := func(w http.ResponseWriter, r *http.Request) bool {
-		if _, has := bearer(r); has || !a.cookieLoggedIn(r) {
-			writeError(w, r, http.StatusForbidden, "err.cookieRequired")
-			return false
-		}
-		return true
+		_, ok := a.cookieOnly(w, r)
+		return ok
 	}
 
 	mux.HandleFunc("GET /api/tokens", func(w http.ResponseWriter, r *http.Request) {
 		out := []tokenJSON{}
-		for _, t := range s.all() {
+		for _, t := range s.all(userOf(r)) {
 			out = append(out, tokenJSON{t.ID, t.Name, t.CreatedAt, t.LastUsedAt})
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -197,11 +240,11 @@ func tokenRoutes(mux *http.ServeMux, a *auth, s *tokenStore) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidTokenName")
 			return
 		}
-		if s.count() >= maxTokens {
+		if s.count(userOf(r)) >= maxTokens {
 			writeError(w, r, http.StatusConflict, "err.tooManyTokens", maxTokens)
 			return
 		}
-		t, raw, err := s.create(name)
+		t, raw, err := s.create(name, userOf(r))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -214,7 +257,7 @@ func tokenRoutes(mux *http.ServeMux, a *auth, s *tokenStore) {
 		if !cookieOnly(w, r) {
 			return
 		}
-		ok, err := s.remove(r.PathValue("id"))
+		ok, err := s.remove(r.PathValue("id"), userOf(r))
 		switch {
 		case err != nil:
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

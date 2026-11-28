@@ -91,13 +91,15 @@ func apiFixture(t *testing.T) (*http.ServeMux, *scriptRunner, *actionLog, *swarm
 	go monitor.Run(ctx)
 	actions := newActions()
 	mux := http.NewServeMux()
-	appRoutes(ctx, mux, client, monitor, actions, newReleaseCache(client), &digestTagCache{m: map[string]string{}}, func() string { return "edu" })
+	users, _ := newAuth(filepath.Join(dir, "auth.json"))
+	appRoutes(ctx, mux, client, monitor, actions, newReleaseCache(client), &digestTagCache{m: map[string]string{}}, users)
 	return mux, run, actions, client
 }
 
 func call(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	// Sem o middleware de acesso: quem chama é um admin.
+	mux.ServeHTTP(w, withUser(httptest.NewRequest(method, path, strings.NewReader(body)), &user{Name: "edu", Role: roleAdmin}))
 	return w
 }
 

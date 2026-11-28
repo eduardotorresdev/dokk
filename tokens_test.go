@@ -27,7 +27,7 @@ func TestAPITokens(t *testing.T) {
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	tokenRoutes(mux, a, store)
 	h := sameOrigin(a.middleware(mux))
-	cookie := &http.Cookie{Name: sessionCookie, Value: a.sign(time.Now().Add(time.Hour))}
+	cookie := &http.Cookie{Name: sessionCookie, Value: a.signFirst(time.Now().Add(time.Hour))}
 
 	do := func(method, path, body string, c *http.Cookie, bearerTok string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -93,7 +93,7 @@ func TestAPITokens(t *testing.T) {
 
 	// Sobrevive a restart; depois de apagado, para de valer.
 	re, _ := loadTokens(filepath.Join(dir, "tokens.json"))
-	if !re.check(created.Token) {
+	if _, ok := re.check(created.Token); !ok {
 		t.Fatal("recarregar do disco")
 	}
 	if c := do("DELETE", "/api/tokens/nope", "", cookie, "").Code; c != 404 {
