@@ -666,42 +666,58 @@ function settingsPanel(name, data, reload) {
     return el
 }
 
-// Linha de log: "<timestamp RFC3339Nano> <mensagem>".
-const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))\s(.*)$/
+// Linha de log como a API manda: { time, task, slot, image, text, cursor }.
+// task/slot/image dizem qual versão da app a escreveu; cursor aponta a linha
+// (as anteriores a ela vêm com ?before=cursor).
 const LOG_PAGE = 100
+const LOG_HISTORY = 500
 
-function parseLog(raw) {
-    const m = LOG_LINE.exec(raw)
-    const msg = m ? m[2] : raw
+function parseLog(l) {
+    const msg = l.text
     let level = ""
     if (/\b(error|fatal|panic|exception|traceback)\b/i.test(msg) || /" 5\d\d /.test(msg)) level = "error"
     else if (/\bwarn(ing)?\b/i.test(msg) || /" 4\d\d /.test(msg)) level = "warn"
-    if (raw.startsWith("[dokk]")) level = "system"
-    return { time: m ? new Date(m[1]) : null, msg, level }
+    if (l.system) level = "system"
+    return { time: l.time ? new Date(l.time) : null, msg, level, task: l.task || "", slot: l.slot, image: l.image, cursor: l.cursor }
 }
 
-function logRow(line) {
-    return t.div({ className: `log-row${line.level ? ` log-${line.level}` : ""}` },
+const logSize = (b) => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : b >= 2 ** 20 ? `${(b / 2 ** 20).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`
+
+// Versão que escreveu a linha: imagem + slot.task (curta).
+const logVersion = (line) => `${line.image && line.image !== "-" ? `${line.image} · ` : ""}${line.slot}.${line.task.slice(0, 8)}`
+
+// first: a task aparece aqui pela primeira vez no buffer (deploy, rollback,
+// restart, troca de variável): a linha ganha o divisor com a versão. Enquanto
+// a versão antiga e a nova escrevem juntas, cada troca (prev é a linha
+// anterior) leva só a etiqueta da versão antes do texto.
+function logRow(line, prev, first) {
+    const swap = !first && line.task && prev?.task && prev.task !== line.task
+    return t.div({ className: `log-row${line.level ? ` log-${line.level}` : ""}`, title: line.task ? logVersion(line) : "" },
+        first ? t.div({ className: "log-version", textContent: logVersion(line) }) : null,
         t.time({
             className: "log-time",
             title: line.time ? fmtDateTime(line.time) : "",
             textContent: line.time ? fmtTime(line.time) : "",
         }),
-        t.span({ className: "log-msg", textContent: line.msg }),
+        t.span({ className: "log-msg" }, swap ? t.span({ className: "log-task", textContent: logVersion(line) }) : null, line.msg),
     )
 }
 
 // Logs como lista plana paginada: guarda até MAX_LOG_LINES em memória, mas só
 // põe no DOM as últimas `shown` (começa com uma página). Rolar até o topo
-// carrega a página anterior; linhas novas entram animadas embaixo. Horários e
-// textos são escritos direto no DOM: a troca de idioma reconstrói a janela
-// visível (o buffer fica intacto).
+// carrega a página anterior; acabado o buffer, "carregar anteriores" busca
+// no servidor o histórico persistido (de qualquer versão da app). Linhas
+// novas entram animadas embaixo. Horários e textos são escritos direto no
+// DOM: a troca de idioma reconstrói a janela visível (o buffer fica intacto).
 function logsPanel(name, data) {
     let lines = []
     let shown = LOG_PAGE
     let pending = []
     let unseen = 0
     let events = null
+    let cap = MAX_LOG_LINES // cresce com o histórico que o usuário pediu
+    let more = false // o servidor tem linhas anteriores ao buffer
+    let loading = false
 
     const list = t.div({ className: "log-list", role: "log" })
     const top = t.div({ className: "log-top" })
@@ -716,13 +732,26 @@ function logsPanel(name, data) {
     }
     const updateTop = () => {
         const older = lines.length - shown
-        top.textContent = older > 0 ? trn("app.logs.older", older) : lines.length ? tr("app.logs.bufferStart") : ""
+        if (older > 0) top.replaceChildren(trn("app.logs.older", older))
+        else if (more && lines.length) top.replaceChildren(t.button({
+            type: "button",
+            className: "ghost",
+            disabled: loading,
+            textContent: loading ? tr("app.logs.loadingOlder") : tr("app.logs.loadOlder"),
+            onclick: loadHistory,
+        }))
+        else top.replaceChildren(...(lines.length ? [tr("app.logs.bufferStart")] : []))
     }
     const updateJump = () => { jump.textContent = trn("app.logs.newLines", unseen) }
 
+    // Linhas [from, to) do buffer, cada uma sabendo a anterior e se é a
+    // primeira da task dela (divisor de versão).
+    const rowsOf = (from, to) => lines.slice(from, to).map((l, i) =>
+        logRow(l, lines[from + i - 1], !!l.task && lines.findIndex((x) => x.task === l.task) === from + i))
+
     // Reconstrói a lista inteira (abrir, limpar, reconectar).
     const render = () => {
-        list.replaceChildren(...lines.slice(-shown).map(logRow))
+        list.replaceChildren(...rowsOf(Math.max(0, lines.length - shown), lines.length))
         updateTop()
     }
 
@@ -730,11 +759,37 @@ function logsPanel(name, data) {
     const loadOlder = () => {
         const visible = Math.min(shown, lines.length)
         if (visible >= lines.length) return
-        const older = lines.slice(Math.max(0, lines.length - visible - LOG_PAGE), lines.length - visible)
+        const from = Math.max(0, lines.length - visible - LOG_PAGE)
         const height = body.scrollHeight
-        list.prepend(...older.map(logRow))
-        shown = visible + older.length
+        list.prepend(...rowsOf(from, lines.length - visible))
+        shown = lines.length - from
         body.scrollTop += body.scrollHeight - height
+        updateTop()
+    }
+
+    // Histórico persistido, anterior à primeira linha do buffer.
+    const loadHistory = async () => {
+        const first = lines[0]
+        if (loading || !first?.cursor) return
+        loading = true
+        updateTop()
+        try {
+            const page = await api("GET", appApi(name, "/logs", { lines: LOG_HISTORY, before: first.cursor }))
+            // O buffer foi cortado enquanto a página vinha: ela já não encosta nele.
+            if (lines[0] === first) {
+                const older = page.lines.map(parseLog)
+                const height = body.scrollHeight
+                lines = [...older, ...lines]
+                cap += older.length
+                shown += older.length
+                more = !!page.before
+                render()
+                body.scrollTop += body.scrollHeight - height
+            }
+        } catch (err) {
+            toast(err.message, { kind: "error", ms: 8000 })
+        }
+        loading = false
         updateTop()
     }
     new IntersectionObserver((entries) => entries[0].isIntersecting && lines.length && loadOlder(), { root: body }).observe(top)
@@ -745,10 +800,12 @@ function logsPanel(name, data) {
         pending = []
         const stick = atBottom()
         lines.push(...batch)
-        if (lines.length > MAX_LOG_LINES) lines = lines.slice(-MAX_LOG_LINES)
-
-        const fresh = batch.slice(-LOG_PAGE)
-        const rows = fresh.map(logRow)
+        const fresh = Math.min(batch.length, LOG_PAGE)
+        const rows = rowsOf(lines.length - fresh, lines.length)
+        if (lines.length > cap) {
+            lines = lines.slice(-cap)
+            more = true // o que saiu do buffer continua no servidor
+        }
         list.append(...rows)
         if (stick) {
             // Grudado no fim: a janela continua com uma página só.
@@ -756,7 +813,7 @@ function logsPanel(name, data) {
             while (list.childElementCount > shown) list.firstElementChild.remove()
             toBottom(false)
         } else {
-            shown = Math.min(shown + fresh.length, lines.length)
+            shown = Math.min(shown + fresh, lines.length)
             unseen += batch.length
             updateJump()
             jump.hidden = false
@@ -778,6 +835,12 @@ function logsPanel(name, data) {
             t.span({ className: () => `dot ${data.logsLive && !data.paused ? "dot-running dot-pulse" : "dot-exited"}` }),
             t.span({ className: "muted", textContent: () => data.paused ? tr("app.logs.paused") : data.logsLive ? tr("app.logs.live") : tr("app.logs.connecting") }),
             t.div({ className: "spacer" }),
+            // Só leitura: a política muda pela CLI no servidor, pela API ou pelo MCP.
+            t.span({
+                className: "muted log-retention",
+                hidden: () => !data.logsInfo,
+                textContent: () => data.logsInfo ? tr("app.logs.retention", { age: data.logsInfo.policy.maxAge, size: data.logsInfo.policy.maxSize, used: logSize(data.logsInfo.size) }) : "",
+            }),
             t.button({
                 type: "button",
                 className: "ghost",
@@ -792,17 +855,23 @@ function logsPanel(name, data) {
     el.start = () => {
         if (events) return
         events = new EventSource(appApi(name, "/logs"))
-        events.onopen = () => {
-            // Ao (re)conectar o servidor reenvia as últimas linhas.
-            lines = []
+        events.onopen = () => data.logsLive = true
+        events.onerror = () => data.logsLive = false
+        // Ao (re)conectar o servidor manda a última página persistida, a
+        // política de retenção e o espaço usado; depois, cada linha nova.
+        events.addEventListener("history", (e) => {
+            const view = JSON.parse(e.data)
+            lines = view.lines.map(parseLog)
             pending = []
             shown = LOG_PAGE
+            cap = MAX_LOG_LINES
+            more = !!view.before
+            data.logsInfo = { policy: view.policy, size: view.size }
             render()
-            data.logsLive = true
-        }
-        events.onerror = () => data.logsLive = false
+            toBottom(false)
+        })
         events.onmessage = (e) => pending.push(JSON.parse(e.data))
-        events.addEventListener("failure", (e) => pending.push(`[dokk] ${JSON.parse(e.data)}`))
+        events.addEventListener("failure", (e) => pending.push({ text: `[dokk] ${JSON.parse(e.data)}`, system: true }))
     }
     // Troca de idioma: refaz a janela visível e os textos imperativos.
     const langWatch = watch(() => i18n.lang, () => {
@@ -1058,7 +1127,7 @@ function networksCard(name) {
 export function appDetail(route) {
     const name = route.params.name
     ENV = route.query?.env?.[0] || "prod"
-    const data = store({ apps: [], allApps: [], app: null, detail: null, error: "", live: false, logsLive: false, paused: false, tab: "history", action: null, versions: null, envs: [] })
+    const data = store({ apps: [], allApps: [], app: null, detail: null, error: "", live: false, logsLive: false, logsInfo: null, paused: false, tab: "history", action: null, versions: null, envs: [] })
 
     // SWR: o que veio do preload/visita anterior aparece na hora; a busca
     // nova só atualiza por cima (requisições simultâneas são compartilhadas).

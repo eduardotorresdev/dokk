@@ -701,6 +701,9 @@ button {
 .log-error { border-left-color: #f85149; background: #f8514912; }
 .log-error .log-msg { color: #ff7b72; }
 .log-system .log-msg { color: #a5a5ff; font-style: italic; }
+.log-version { grid-column: 1 / -1; margin: 6px 0 2px; padding-top: 6px; border-top: 1px dashed #ffffff24; color: #7d8590; font-size: 11px; }
+.log-task { margin-right: 8px; padding: 0 5px; border-radius: 4px; background: #ffffff12; color: #7d8590; font-size: 11px; }
+.log-top .ghost { font-size: 11px; }
 .log-jump {
     position: absolute;
     left: 50%;

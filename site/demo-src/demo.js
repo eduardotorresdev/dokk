@@ -716,6 +716,10 @@
                 },
             }))
         }
+        if (rest === "logs" && method === "GET") {
+            const before = Number(String(query.get("before") || "").replace(/^demo:/, "")) || now()
+            return ok(logPage(a, before, clamp(Number(query.get("lines")) || 200, 1, 1000)))
+        }
         if ((m = rest.match(/^builds\/([^/]+)\/log$/))) {
             const b = a.builds.find((x) => x.id === m[1])
             return b ? { status: 200, text: b.log } : { status: 404, body: { error: "log not found" } }
@@ -806,15 +810,13 @@
             const a = envsOf(apps.get(decodeURIComponent(m[1])) || { others: [] }).find((e) => e.envName === env)
             if (!a) return null
             es._open()
-            // As últimas linhas primeiro (como `docker service logs --tail`), depois ao vivo.
-            const t0 = now()
-            const backlog = Array.from({ length: 140 }, (_, i) => logLine(a, t0 - (140 - i) * rand(1200, 3800)))
-            backlog.sort((x, y) => x.t - y.t)
-            for (const l of backlog) es._emit("message", JSON.stringify(l.text))
+            // Primeiro o evento history (a última página do log persistido, com a
+            // política de retenção e o espaço usado), depois as linhas ao vivo.
+            es._emit("history", JSON.stringify(logPage(a, now(), 200)))
             let timer = 0
             const next = () => {
                 const burst = Math.random() < 0.2 ? Math.ceil(rand(2, 5)) : 1
-                for (let i = 0; i < burst; i++) es._emit("message", JSON.stringify(logLine(a, now()).text))
+                for (let i = 0; i < burst; i++) es._emit("message", JSON.stringify(logLine(a, now())))
                 timer = setTimeout(next, a.status === "suspended" ? rand(6000, 9000) : rand(350, 1700))
             }
             timer = setTimeout(next, rand(400, 900))
@@ -876,8 +878,30 @@
                     : `logger=context userId=1 orgId=1 uname=ana t=${iso(t)} level=info msg="Request Completed" method=GET path=/api/ds/query status=200 duration=${ms(4, 300)}`
             }
         }
-        // Como o servidor manda: "<timestamp RFC3339> <texto>".
-        return { t, text: `${iso(t)} ${msg}` }
+        // Como o servidor manda: a linha com o horário e a versão que a
+        // escreveu (imagem + task). Antes de LOG_SWITCH rodava a versão anterior.
+        const old = t < LOG_SWITCH
+        const image = old ? a.builds?.find((b) => b.image && b.image !== a.image)?.image || a.image : a.image
+        return { time: iso(t), task: logTask(a, old), slot: "1", image, text: msg, cursor: `demo:${Math.round(t)}` }
+    }
+
+    // O log persistido da demo começa 2 h atrás e trocou de versão há 4 min.
+    const LOG_START = now() - 2 * HOUR
+    const LOG_SWITCH = now() - 4 * MIN
+    const logTask = (a, old) => [...`${old ? "p" : "n"}${a.name}${a.envName}`].map((c) => c.charCodeAt(0).toString(36)).join("").padEnd(25, "k").slice(0, 25)
+
+    // GET /api/apps/{name}/logs?lines=N&before=<cursor>: as N linhas
+    // anteriores ao cursor, o cursor das anteriores ("" no começo do log), a
+    // política de retenção em vigor e o espaço usado.
+    function logPage(a, before, n) {
+        const lines = []
+        for (let t = before - rand(400, 2600); lines.length < n && t > LOG_START; t -= rand(1200, 3800)) lines.unshift(logLine(a, t))
+        return {
+            lines,
+            before: lines.length === n ? lines[0].cursor : "",
+            policy: { maxAge: "14d", maxSize: "200MB", maxAgeSeconds: 14 * DAY / SEC, maxSizeBytes: 200 * 1024 ** 2, override: false },
+            size: Math.round((now() - LOG_START) / 2500 * 180),
+        }
     }
 
     // ---------- links externos e aba inicial ----------
