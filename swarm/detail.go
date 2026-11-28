@@ -8,7 +8,6 @@ import (
 	"encoding/pem"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -338,28 +337,6 @@ func parseDetailContainers(out string, stats map[string]containerStats, svc, id 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
 func StripANSI(s string) string { return ansi.ReplaceAllString(s, "") }
-
-// StreamLogs roda `docker service logs -f` e entrega cada linha até o
-// contexto acabar (o processo é morto junto). Cada linha vem como
-// "<RFC3339Nano> <texto>".
-func (c *Client) StreamLogs(ctx context.Context, r Ref, tail int, line func(string)) error {
-	cmd := exec.CommandContext(ctx, "docker", logsArgs(r, tail)...)
-	ownGroup(cmd)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	readLines(out, line)
-	return cmd.Wait()
-}
-
-func logsArgs(r Ref, tail int) []string {
-	return []string{"service", "logs", "--raw", "--timestamps", "--no-trunc", "-f", "--tail", strconv.Itoa(tail), r.Service()}
-}
 
 func readLines(r io.Reader, line func(string)) {
 	sc := bufio.NewScanner(r)

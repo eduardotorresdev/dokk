@@ -77,16 +77,16 @@ func TestExecRoute(t *testing.T) {
 
 func TestLogsSnapshot(t *testing.T) {
 	var asked int
-	logs := func(_ context.Context, app swarm.Ref, n int) ([]string, error) {
+	logs := func(app swarm.Ref, before string, n int) (swarm.LogView, error) {
 		asked = n
-		return []string{"a", "b"}, nil
+		return swarm.LogView{LogPage: swarm.LogPage{Lines: []swarm.LogLine{{Text: "a"}, {Text: before}}}}, nil
 	}
 	get := func(q string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		logsSnapshot(w, httptest.NewRequest("GET", "/api/apps/web/logs"+q, nil), logs, swarm.Ref{App: "web", Env: swarm.DefaultEnv})
 		return w
 	}
-	if w := get("?lines=50"); w.Code != 200 || asked != 50 || w.Body.String() != `{"lines":["a","b"]}`+"\n" {
+	if w := get("?lines=50&before=c"); w.Code != 200 || asked != 50 || !strings.Contains(w.Body.String(), `"text":"a"},{"time":"","task":"","slot":"","image":"","text":"c"}],"before":"","policy":`) {
 		t.Fatalf("lines=50 = %d %s (%d)", w.Code, w.Body, asked)
 	}
 	if get("?lines=999999"); asked != maxLogLines {

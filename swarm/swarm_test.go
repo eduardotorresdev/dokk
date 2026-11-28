@@ -516,9 +516,6 @@ func TestDetailPortAndLogsArgs(t *testing.T) {
 	if js := mustJSON(t, c.BuildDetail(src, Ref{"api", "prod"})); strings.Contains(js, `"port"`) {
 		t.Fatalf("port sem label: %s", js)
 	}
-	if got := strings.Join(logsArgs(Ref{"web", "prod"}, 100), " "); got != "service logs --raw --timestamps --no-trunc -f --tail 100 web-prod" {
-		t.Fatal(got)
-	}
 }
 
 func TestValidateCertPair(t *testing.T) {
@@ -769,13 +766,6 @@ func TestStaleCollectKeepsRefreshedConfig(t *testing.T) {
 	m.storeDetailsLocked(&DetailSource{services: []service{svc("K=newer")}, at: time.Now().Add(time.Second)})
 	if s, _ := m.details.find(Ref{"web", "prod"}); s.env()["K"] != "newer" || len(m.patches) != 0 {
 		t.Fatalf("patch velho ficou: %v %d", s.env(), len(m.patches))
-	}
-}
-
-func TestLastLinesSortsAcrossTasks(t *testing.T) {
-	out := "2026-11-28T15:18:00.517569160Z c\n2026-11-28T15:16:40.100000000Z a\n2026-11-28T15:17:46.000000001Z b b\n"
-	if got := lastLines(out, 2); strings.Join(got, "|") != "b b|c" {
-		t.Fatalf("got %q", got)
 	}
 }
 

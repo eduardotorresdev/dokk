@@ -119,7 +119,7 @@ func (f *fakePanel) server(t *testing.T) *httptest.Server {
 		io.WriteString(w, "{\"output\":\"\\u001b[32mok\\u001b[0m\\n\",\"exitCode\":3}")
 	})
 	mux.HandleFunc("GET /api/apps/web/logs", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "\x1b[36mweb.1\x1b[0m started\nweb.1 listening :5000\n")
+		io.WriteString(w, `{"lines":[{"time":"2026-11-28T10:00:00.000000000Z","task":"abcdefghijkl","slot":"1","image":"nginx:1","text":"\u001b[36mweb.1\u001b[0m started"},{"time":"2026-11-28T10:00:01.000000000Z","task":"abcdefghijkl","slot":"1","image":"nginx:1","text":"web.1 listening :5000"}],"before":""}`)
 	})
 	mux.HandleFunc("GET /api/apps/nope", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -522,7 +522,7 @@ func (p *recPanel) server(t *testing.T) *httptest.Server {
 		case path == "/api/apps/web":
 			io.WriteString(w, `{"app":{"name":"web","deploy-source":"docker-image","git-sha":"nginx:1","checks":{"status":"healthy"},"envs":[{"name":"prod"},{"name":"qa"}]},"detail":{"builds":[{"id":"old1","status":"succeeded","source":"nginx:0"},{"id":"bad1","status":"failed","source":"nginx:nope"}]}}`)
 		case strings.HasSuffix(path, "/logs"):
-			io.WriteString(w, "linha\n")
+			io.WriteString(w, `{"lines":[{"time":"2026-11-28T10:00:00.000000000Z","task":"abcdefghijkl","slot":"1","image":"nginx:1","text":"linha"}],"before":""}`)
 		default:
 			io.WriteString(w, `{}`)
 		}

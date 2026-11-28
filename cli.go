@@ -61,6 +61,7 @@ var subcommands = map[string][]string{
 	"mounts":  {"set"},
 	"certs":   {"set", "remove", "show"},
 	"config":  {"get", "set", "unset", "list"},
+	"logs":    {"policy show", "policy set", "policy reset"},
 }
 
 func knownSub(cmd, sub string) bool { return slices.Contains(subcommands[cmd], sub) }
@@ -72,7 +73,8 @@ func init() {
 		{"whoami", "[--json]", "mostra o painel e o usuário em uso", (*cli).whoami},
 		{"apps", "[--json]", "lista as apps com status, imagem e URL", (*cli).apps},
 		{"status", "<app> [--env <amb>] [--json]", "detalhe da app: imagem, versão, commit, processos, checks", (*cli).status},
-		{"logs", "<app> [--env <amb>] [-n N] [--json]", "últimas linhas do log da app", (*cli).logs},
+		{"logs", "<app> [--env <amb>] [-n N] [--before <cursor>] [--json]", "últimas linhas do log persistido da app (de todas as versões, com horário, imagem e task); --before <cursor> pagina para trás", (*cli).logs},
+		{"logs policy", "show [app] [--json] · set [app] [--max-age <idade>] [--max-size <tamanho>] · reset [app]   [--env <amb>] [--data <dir>]", "retenção dos logs (padrão 14d e 200MB por ambiente, o que estourar primeiro); sem app, o padrão global. Roda NO SERVIDOR. De fora: GET/PUT/DELETE /api/logs/policy e /api/apps/<app>/logs/policy ou as tools logs_policy_show/set/reset do MCP", nil},
 		{"start", "<app> [--env <amb>]", "inicia a app e espera ficar healthy", actionCmd("start")},
 		{"stop", "<app> [--env <amb>]", "para a app", actionCmd("stop")},
 		{"restart", "<app> [--env <amb>]", "reinicia a app e espera ficar healthy", actionCmd("restart")},
@@ -481,8 +483,17 @@ func (c *cli) status(ctx context.Context, args []string) int {
 }
 
 func (c *cli) logs(ctx context.Context, args []string) int {
+	// `dokk logs policy show|set|reset`; `dokk logs policy` sozinho ainda é
+	// o log de uma app chamada policy.
+	if len(args) > 1 && args[0] == "policy" && !strings.HasPrefix(args[1], "-") {
+		if !knownSub("logs", "policy "+args[1]) {
+			return c.usage("logs policy", fmt.Errorf("subcomando desconhecido: %s", args[1]))
+		}
+		return c.logsPolicy(ctx, args[1:])
+	}
 	fs := c.flags("logs")
 	n := fs.Int("n", 200, "")
+	before := fs.String("before", "", "")
 	asJSON := fs.Bool("json", false, "")
 	pos, _, err := parse(fs, args, 1)
 	if err != nil || len(pos) != 1 {
@@ -492,22 +503,101 @@ func (c *cli) logs(ctx context.Context, args []string) int {
 	if !ok {
 		return 1
 	}
-	out, err := cl.Logs(ctx, pos[0], *n)
+	view, err := cl.Logs(ctx, pos[0], *n, *before)
 	if err != nil {
 		return c.fail("Não consegui ler os logs de "+pos[0], err)
 	}
 	if *asJSON {
-		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-		if out == "" {
-			lines = []string{}
-		}
-		return c.printJSON(map[string]any{"app": pos[0], "lines": lines})
+		return c.printJSON(struct {
+			App string `json:"app"`
+			swarm.LogView
+		}{pos[0], view})
 	}
-	fmt.Fprint(c.stdout, out)
-	if out != "" && !strings.HasSuffix(out, "\n") {
-		fmt.Fprintln(c.stdout)
+	fmt.Fprint(c.stdout, client.FormatLogs(view.Lines))
+	if view.Before != "" {
+		fmt.Fprintf(c.stderr, "%s\n", c.err.muted("mais antigas: dokk logs "+pos[0]+" --before "+view.Before))
 	}
 	return 0
+}
+
+// logsPolicy roda NO SERVIDOR, como o certs: lê e grava a política direto no
+// diretório de dados (com a mesma trava do painel, que a relê a cada
+// limpeza). De fora, a mesma política é alcançada pela API e pelo MCP.
+func (c *cli) logsPolicy(ctx context.Context, args []string) int {
+	const name = "logs policy"
+	fs := c.flags(name)
+	data := fs.String("data", defaultDataDir, "")
+	maxAge := fs.String("max-age", "", "")
+	maxSize := fs.String("max-size", "", "")
+	asJSON := fs.Bool("json", false, "")
+	pos, rest, err := parse(fs, args, 2)
+	if err != nil || len(pos) < 1 || len(rest) > 0 {
+		return c.usage(name, err)
+	}
+	run := c.swarmRunner
+	if run == nil {
+		run = swarm.LocalRunner{}
+	}
+	sc := swarm.NewClient(run, *data)
+	fail := func(title string, err error) int { return c.fail(title, errors.New(errMsg(langPT, err))) }
+	var ref swarm.Ref // zero = o padrão global
+	scope := "padrão global"
+	if len(pos) == 2 {
+		ref = swarm.Ref{App: pos[1], Env: cmp.Or(c.env, swarm.DefaultEnv)}
+		if !ref.Valid() {
+			return c.usage(name, errors.New("app ou ambiente inválido"))
+		}
+		scope = ref.App + "/" + ref.Env
+		envs, err := sc.Envs(ctx, ref.App)
+		if err == nil && !slices.Contains(envs, ref.Env) {
+			err = &swarm.EnvNotFoundError{App: ref.App, Env: ref.Env, Available: envs}
+		}
+		if err != nil {
+			return fail("Não consegui achar "+scope, err)
+		}
+	} else if c.env != "" {
+		return c.usage(name, errors.New("--env só vale com a app"))
+	}
+	var info swarm.LogPolicyInfo
+	switch pos[0] {
+	case "set":
+		var p swarm.LogPolicy
+		if *maxAge != "" {
+			p.MaxAgeSeconds, err = swarm.ParseLogAge(*maxAge)
+		}
+		if err == nil && *maxSize != "" {
+			p.MaxSizeBytes, err = swarm.ParseLogSize(*maxSize)
+		}
+		if err == nil {
+			info, err = sc.SetLogPolicy(ref, p)
+		}
+		if err != nil {
+			return fail("Política de logs recusada", err)
+		}
+		c.ui().Success("Retenção dos logs (%s): %s ou %s, o que estourar primeiro", c.err.bold(scope), info.MaxAge, info.MaxSize)
+	case "reset":
+		if info, err = sc.ResetLogPolicy(ref); err != nil {
+			return fail("Não consegui redefinir a política de logs", err)
+		}
+		c.ui().Success("Retenção dos logs (%s) de volta ao padrão: %s ou %s", c.err.bold(scope), info.MaxAge, info.MaxSize)
+	case "show":
+		if info, err = sc.LogPolicy(ref); err != nil {
+			return fail("Não consegui ler a política de logs", err)
+		}
+		if *asJSON {
+			return c.printJSON(info)
+		}
+		c.out.box(c.stdout, "logs · "+scope, logPolicyRows(info, ref == swarm.Ref{}))
+	default:
+		return c.usage(name, nil)
+	}
+	return 0
+}
+
+// logPolicyRows: a política como a CLI e o MCP mostram.
+func logPolicyRows(p swarm.LogPolicyInfo, global bool) [][2]string {
+	origin := map[[2]bool]string{{true, true}: "definida aqui", {true, false}: "padrão de fábrica", {false, true}: "própria do ambiente", {false, false}: "padrão global"}
+	return [][2]string{{"idade máxima", p.MaxAge}, {"tamanho máximo", p.MaxSize}, {"origem", origin[[2]bool{global, p.Override}]}}
 }
 
 var actionTitles = map[string]string{"start": "Iniciando", "stop": "Parando", "restart": "Reiniciando"}
@@ -820,7 +910,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 	}
 	// Mesma confirmação da API: o nome do serviço, <app>-<amb>.
 	if service := app + "-" + env; !*yes {
-		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis e histórico).\n Os volumes nomeados ficam no servidor, com os dados; para apagar: docker volume rm <nome>, no servidor.\n Digite %s para confirmar: ",
+		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis, histórico e logs guardados).\n Os volumes nomeados ficam no servidor, com os dados; para apagar: docker volume rm <nome>, no servidor.\n Digite %s para confirmar: ",
 			c.err.bad("!"), c.err.bold(env), c.err.bold(app), service)
 		line, _ := bufio.NewReader(c.stdin).ReadString('\n')
 		if strings.TrimSpace(line) != service {

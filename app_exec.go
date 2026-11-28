@@ -112,9 +112,11 @@ func execRoutes(mux *http.ServeMux, a *auth, lookup appLookup, run execFunc) {
 	})
 }
 
-// logsSnapshot: GET /api/apps/{name}/logs?lines=N sem streaming, em JSON.
-// Sem ?lines o handler continua em SSE (o que a UI usa).
-func logsSnapshot(w http.ResponseWriter, r *http.Request, logs func(context.Context, swarm.Ref, int) ([]string, error), app swarm.Ref) {
+// logsSnapshot: GET /api/apps/{name}/logs?lines=N&before=<cursor> sem
+// streaming, em JSON: as N linhas persistidas anteriores ao cursor (sem
+// cursor, as últimas) e o cursor das anteriores. Sem ?lines nem ?before o
+// handler continua em SSE (o que a UI usa).
+func logsSnapshot(w http.ResponseWriter, r *http.Request, logs func(swarm.Ref, string, int) (swarm.LogView, error), app swarm.Ref) {
 	n := defaultLogTop
 	if v := r.URL.Query().Get("lines"); v != "" {
 		x, err := strconv.Atoi(v)
@@ -124,13 +126,11 @@ func logsSnapshot(w http.ResponseWriter, r *http.Request, logs func(context.Cont
 		}
 		n = min(x, maxLogLines)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
-	defer cancel()
-	lines, err := logs(ctx, app, n)
+	view, err := logs(app, r.URL.Query().Get("before"), n)
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
+	writeJSON(w, http.StatusOK, view)
 }

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"dokk/swarm"
 )
 
 // ExecRequest é o corpo de POST /api/apps/{name}/exec. O comando roda
@@ -44,27 +47,65 @@ func (c *Client) Exec(ctx context.Context, name string, r ExecRequest) (ExecResu
 	return out, err
 }
 
-// Logs devolve as últimas linhas do log da app (modo não-streaming).
-// Aceita resposta em texto, lista JSON de strings ou {"lines":[...]}.
-func (c *Client) Logs(ctx context.Context, name string, lines int) (string, error) {
+// Logs devolve uma página do log persistido do ambiente (de todas as
+// versões da app): as últimas `lines` linhas anteriores ao cursor before
+// ("" = as mais novas), com a política de retenção e o espaço usado.
+func (c *Client) Logs(ctx context.Context, name string, lines int, before string) (swarm.LogView, error) {
 	if lines <= 0 {
 		lines = 200
 	}
-	data, err := c.Do(ctx, http.MethodGet, appPath(name, "logs")+"?lines="+strconv.Itoa(lines), nil)
+	q := "?lines=" + strconv.Itoa(lines)
+	if before != "" {
+		q += "&before=" + url.QueryEscape(before)
+	}
+	var v swarm.LogView
+	err := c.getJSON(ctx, appPath(name, "logs")+q, &v)
+	return v, err
+}
+
+// FormatLogs: uma linha de log por linha, "<horário> [<imagem> <slot>.<task>] <texto>".
+// A imagem e a task dizem qual versão da app escreveu a linha.
+func FormatLogs(lines []swarm.LogLine) string {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l.Time + " [" + l.Image + " " + l.Slot + "." + l.Task[:min(len(l.Task), 8)] + "] " + l.Text + "\n")
+	}
+	return b.String()
+}
+
+// logPolicyPath: a política do ambiente; app vazia é o padrão global.
+func logPolicyPath(app string) string {
+	if app == "" {
+		return "/api/logs/policy"
+	}
+	return appPath(app, "logs", "policy")
+}
+
+func (c *Client) logPolicy(ctx context.Context, method, app string, body any) (swarm.LogPolicyInfo, error) {
+	var p swarm.LogPolicyInfo
+	data, err := c.Do(ctx, method, logPolicyPath(app), body)
 	if err != nil {
-		return "", err
+		return p, err
 	}
-	var list []string
-	if json.Unmarshal(data, &list) == nil {
-		return strings.Join(list, "\n"), nil
-	}
-	var obj struct {
-		Lines []string `json:"lines"`
-	}
-	if json.Unmarshal(data, &obj) == nil && obj.Lines != nil {
-		return strings.Join(obj.Lines, "\n"), nil
-	}
-	return string(data), nil
+	return p, json.Unmarshal(data, &p)
+}
+
+// LogPolicy devolve a política de retenção dos logs em vigor no ambiente
+// (app vazia: o padrão global).
+func (c *Client) LogPolicy(ctx context.Context, app string) (swarm.LogPolicyInfo, error) {
+	return c.logPolicy(ctx, http.MethodGet, app, nil)
+}
+
+// SetLogPolicy grava a idade ("14d") e/ou o tamanho ("200MB") máximos; o
+// que vier vazio fica como estava.
+func (c *Client) SetLogPolicy(ctx context.Context, app, maxAge, maxSize string) (swarm.LogPolicyInfo, error) {
+	return c.logPolicy(ctx, http.MethodPut, app, map[string]string{"maxAge": maxAge, "maxSize": maxSize})
+}
+
+// ResetLogPolicy tira a política própria do ambiente (app vazia: volta o
+// padrão global ao de fábrica).
+func (c *Client) ResetLogPolicy(ctx context.Context, app string) (swarm.LogPolicyInfo, error) {
+	return c.logPolicy(ctx, http.MethodDelete, app, nil)
 }
 
 // AppAction dispara start, stop ou restart e acompanha até terminar

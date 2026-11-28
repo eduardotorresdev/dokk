@@ -179,11 +179,19 @@ func TestExecAndLogs(t *testing.T) {
 		if r.URL.Query().Get("lines") != "50" {
 			t.Errorf("lines = %q", r.URL.Query().Get("lines"))
 		}
-		io.WriteString(w, `["a","b"]`)
+		if r.URL.Query().Get("before") != "c:1" {
+			t.Errorf("before = %q", r.URL.Query().Get("before"))
+		}
+		io.WriteString(w, `{"lines":[{"time":"2026-11-28T10:00:00.000000000Z","task":"abcdefghijkl","slot":"1","image":"nginx:1","text":"a"}],"before":"c:0","policy":{"maxAge":"14d","maxSize":"200MB"},"size":42}`)
 	})
-	mux.HandleFunc("GET /api/apps/txt/logs", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "l1\nl2\n")
-	})
+	var policy []string
+	for _, p := range []string{"/api/logs/policy", "/api/apps/web/logs/policy"} {
+		mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			policy = append(policy, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+			io.WriteString(w, `{"maxAge":"7d","maxSize":"1GB","override":true}`)
+		})
+	}
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	c := &Client{URL: srv.URL, Token: "t"}
@@ -197,11 +205,21 @@ func TestExecAndLogs(t *testing.T) {
 	if _, err := c.Exec(context.Background(), "web", ExecRequest{Cmd: []string{"x"}, Mode: "host"}); err == nil {
 		t.Error("mode inválido aceito")
 	}
-	if l, err := c.Logs(context.Background(), "web", 50); err != nil || l != "a\nb" {
-		t.Errorf("logs = %q %v", l, err)
+	l, err := c.Logs(context.Background(), "web", 50, "c:1")
+	if err != nil || l.Before != "c:0" || l.Size != 42 || l.Policy.MaxAge != "14d" {
+		t.Errorf("logs = %+v %v", l, err)
 	}
-	if l, _ := c.Logs(context.Background(), "txt", 0); l != "l1\nl2\n" {
-		t.Errorf("logs txt = %q", l)
+	if got := FormatLogs(l.Lines); got != "2026-11-28T10:00:00.000000000Z [nginx:1 1.abcdefgh] a\n" {
+		t.Errorf("logs = %q", got)
+	}
+	ctx := context.Background()
+	if p, err := c.SetLogPolicy(ctx, "", "7d", ""); err != nil || p.MaxSize != "1GB" || !p.Override {
+		t.Errorf("policy = %+v %v", p, err)
+	}
+	c.WithEnv("qa").LogPolicy(ctx, "web")
+	c.WithEnv("qa").ResetLogPolicy(ctx, "web")
+	if got := strings.Join(policy, "\n"); got != `PUT /api/logs/policy {"maxAge":"7d","maxSize":""}`+"\nGET /api/apps/web/logs/policy?env=qa \nDELETE /api/apps/web/logs/policy?env=qa " {
+		t.Errorf("policy calls:\n%s", got)
 	}
 }
 

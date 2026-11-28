@@ -108,6 +108,13 @@ type Client struct {
 	details *DetailSource // última coleta da página interna
 	proxyMu sync.Mutex    // uma regeneração do Caddyfile por vez
 	histMu  sync.Mutex
+
+	// Logs persistidos (logstore.go, logcollect.go).
+	logMu    sync.Mutex
+	logRefs  map[Ref]*logRef
+	logPolMu sync.Mutex
+	// logFollow roda o `docker service logs -f` (testes trocam).
+	logFollow func(ctx context.Context, args []string, line func(string)) error
 }
 
 func NewClient(r Runner, dataDir string) *Client {

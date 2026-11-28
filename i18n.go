@@ -128,6 +128,8 @@ func errMsg(lang string, err error) string {
 		name   *swarm.InvalidNameError
 		cert   *swarm.CertError
 		verNF  *swarm.VersionNotFoundError
+		logPol *swarm.InvalidLogPolicyError
+		logCur *swarm.InvalidLogCursorError
 	)
 	switch {
 	case errors.As(err, &stored):
@@ -186,6 +188,14 @@ func errMsg(lang string, err error) string {
 		return msgLang(lang, key) + ": " + cert.Detail
 	case errors.As(err, &verNF):
 		return msgLang(lang, "err.versionNotFound", verNF.ID)
+	case errors.As(err, &logPol):
+		key, ok := map[string]string{"max-age": "err.logPolicyAge", "max-size": "err.logPolicySize"}[logPol.Field]
+		if !ok {
+			return msgLang(lang, "err.logPolicyEmpty")
+		}
+		return msgLang(lang, key, logPol.Value)
+	case errors.As(err, &logCur):
+		return msgLang(lang, "err.invalidLogCursor")
 	}
 	return err.Error()
 }
@@ -197,7 +207,7 @@ func errStatus(err error) int {
 		http.StatusNotFound:            {new(*swarm.EnvNotFoundError), new(*swarm.NetworkNotFoundError), new(*swarm.VersionNotFoundError)},
 		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError), new(*swarm.DomainInUseError)},
 		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
-		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError)},
+		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
 	} {
 		for _, t := range target {
 			if errors.As(err, t) {
@@ -336,6 +346,10 @@ var catalog = map[string]map[string]string{
 		"err.certParse":               "could not read the certificate or the key",
 		"err.certInQuery":             "send the certificate and the key in the request body, never in the URL",
 		"err.versionNotFound":         "version %s not found in this environment's history",
+		"err.logPolicyAge":            "invalid max age %q: use a number and a unit, like 14d, 36h or 90m (at least 1m)",
+		"err.logPolicySize":           "invalid max size %q: use a number and a unit, like 200MB or 1GB (at least 1MB)",
+		"err.logPolicyEmpty":          "give the max age, the max size, or both",
+		"err.invalidLogCursor":        "invalid log cursor: use the \"before\" value returned by the previous page",
 		"err.invalidMount":            "invalid volume: use a volume name or absolute path, and an absolute path inside the container",
 		"err.swarmInactive":           "Docker Swarm is not active; finish the installation first",
 		"host.unsupportedOS":          "dokk only installs Docker on Linux (%s).",
@@ -448,6 +462,10 @@ var catalog = map[string]map[string]string{
 		"err.certParse":               "no se pudo leer el certificado o la clave",
 		"err.certInQuery":             "envía el certificado y la clave en el cuerpo de la solicitud, nunca en la URL",
 		"err.versionNotFound":         "versión %s no encontrada en el historial de este entorno",
+		"err.logPolicyAge":            "edad máxima inválida %q: usa un número y una unidad, como 14d, 36h o 90m (mínimo 1m)",
+		"err.logPolicySize":           "tamaño máximo inválido %q: usa un número y una unidad, como 200MB o 1GB (mínimo 1MB)",
+		"err.logPolicyEmpty":          "indica la edad máxima, el tamaño máximo o ambos",
+		"err.invalidLogCursor":        "cursor de log inválido: usa el valor \"before\" devuelto por la página anterior",
 		"err.invalidMount":            "volumen inválido: usa un nombre de volumen o una ruta absoluta, y una ruta absoluta dentro del contenedor",
 		"err.swarmInactive":           "Docker Swarm no está activo; termina la instalación primero",
 		"host.unsupportedOS":          "dokk solo instala Docker en Linux (%s).",
@@ -560,6 +578,10 @@ var catalog = map[string]map[string]string{
 		"err.certParse":               "não foi possível ler o certificado ou a chave",
 		"err.certInQuery":             "envie o certificado e a chave no corpo da requisição, nunca na URL",
 		"err.versionNotFound":         "versão %s não encontrada no histórico deste ambiente",
+		"err.logPolicyAge":            "idade máxima inválida %q: use um número e uma unidade, como 14d, 36h ou 90m (mínimo 1m)",
+		"err.logPolicySize":           "tamanho máximo inválido %q: use um número e uma unidade, como 200MB ou 1GB (mínimo 1MB)",
+		"err.logPolicyEmpty":          "informe a idade máxima, o tamanho máximo ou os dois",
+		"err.invalidLogCursor":        "cursor de log inválido: use o valor \"before\" devolvido pela página anterior",
 		"err.invalidMount":            "volume inválido: use um nome de volume ou caminho absoluto, e um caminho absoluto dentro do container",
 		"err.swarmInactive":           "o Docker Swarm não está ativo; termine a instalação primeiro",
 		"host.unsupportedOS":          "O dokk só instala o Docker em Linux (%s).",

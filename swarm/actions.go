@@ -843,6 +843,7 @@ func (c *Client) removeEnv(ctx context.Context, r Ref) error {
 	c.removeNetwork(ctx, r.Network())
 	c.dropHistory(r)
 	c.removeCertFiles(r)
+	c.dropLogs(r)
 	return nil
 }
 
@@ -989,6 +990,8 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 				return err
 			}
 		}
+		// Só depois do rm: o serviço antigo já não escreve mais.
+		c.renameLogs(from, next)
 		if err := c.SyncProxy(ctx); err != nil {
 			return err
 		}

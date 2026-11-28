@@ -159,6 +159,7 @@ Conceitos:
 - Ambientes: cada app tem um ou mais ambientes (prod, qa, staging...). Toda tool de app aceita env; sem ele vale prod. Um ambiente tem imagem, variáveis, domínios e histórico próprios. list_envs / create_env / remove_env. Se o ambiente não existe, o erro lista os que a app tem.
 - Redes: apps só se alcançam quando estão numa mesma rede (list_networks, create_network, connect_network {network, app, env?}). Dentro da rede, o nome DNS de cada uma é <app>-<env>, ex. db-prod.
 - HTTPS: automático, pelo Caddy, para todo domínio da app (set_domains). Certificado próprio (wildcard, CA interna): set_cert {app, env?, cert_file, key_file} instala, show_cert mostra tipo, domínios, emissor e validade, remove_cert volta ao automático; é o mesmo que "dokk certs" rodado no servidor. O par é validado (chave do certificado, cobre os domínios do ambiente, não venceu) e a chave nunca é devolvida. Prefira cert_file/key_file (caminhos nesta máquina) a colar a chave na conversa.
+- Logs: o painel guarda em disco o log de cada ambiente, com horário, imagem e task de cada linha, então app_logs mostra também as versões anteriores (antes de um deploy, rollback, restart ou troca de variável); before pagina para trás. A retenção é por ambiente: 14d e 200MB por padrão, o que estourar primeiro (logs_policy_show / logs_policy_set {app?, env?, max_age?, max_size?} / logs_policy_reset; sem app é o padrão global; é o mesmo que "dokk logs policy" rodado no servidor). Renomear a app leva os logs; remover a app ou o ambiente apaga os dele.
 - Volumes: set_mounts {app, env?, mounts:["host:/caminho[:ro]"]} troca a lista inteira e recria o container.
 - Variáveis: o painel espera o rollout de toda mudança. App no ar que não sobe com o valor novo: erro, o valor NÃO fica e a versão anterior volta. App que já estava caída: o valor fica gravado mesmo que ela continue caída (dá para consertar uma variável por vez). App parada: o valor fica gravado sem ser testado e vale no próximo start.
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help).
@@ -171,7 +172,7 @@ Fluxo de release:
 4. install_release {app, tag, dir} ou rollback_release {app, version?|version_id?, dir} para trocar a versão instalada. Esperam até healthy. version é uma tag do registry; version_id é um deploy do histórico do ambiente (list_versions).
 
 Regras:
-- Não crie release, não instale, não mude domínios, porta, volumes, certificado, redes nem ambientes sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
+- Não crie release, não instale, não mude domínios, porta, volumes, certificado, redes, ambientes nem a retenção dos logs sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
 - remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>". Os volumes nomeados FICAM no servidor (os dados não são apagados); para apagar: docker volume rm <nome>, no servidor.
 - skip_hooks: NUNCA use sem o usuário pedir explicitamente, e só vale com confirm igual ao nome da app. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
 - exec roda DENTRO do container da app, não no host. mode "run" sobe um container descartável.
@@ -191,6 +192,15 @@ func appSchema(extra map[string]any, required ...string) map[string]any {
 		props[k] = v
 	}
 	return schema(props, append([]string{"app"}, required...)...)
+}
+
+// logPolicyProps: nas tools de política a app é opcional (sem ela, o global).
+func logPolicyProps(extra map[string]any) map[string]any {
+	props := map[string]any{"app": str("nome da app (vazio: o padrão global)"), "env": envProp}
+	for k, v := range extra {
+		props[k] = v
+	}
+	return props
 }
 
 var skipHooksProp = map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install). Exige confirm com o nome da app."}
@@ -228,7 +238,10 @@ var mcpTools = []map[string]any{
 	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": appSchema(map[string]any{"tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": hooksDirProp, "skip_hooks": skipHooksProp, "confirm": skipConfirmProp}, "tag")},
 	{"name": "rollback_release", "description": "Volta o ambiente para uma versão anterior: version (tag do registry), version_id (um deploy do histórico, de list_versions) ou, sem nenhum dos dois, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": appSchema(map[string]any{"version": str("versão/tag de destino (opcional)"), "version_id": str("id de um deploy do histórico do ambiente, de list_versions (opcional; não combine com version)"), "dir": hooksDirProp, "skip_hooks": skipHooksProp, "confirm": skipConfirmProp})},
 	{"name": "build_log", "description": "Log de um build/deploy da app.", "inputSchema": appSchema(map[string]any{"id": str("id do build")}, "id")},
-	{"name": "app_logs", "description": "Últimas linhas do log de runtime da app.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}})},
+	{"name": "app_logs", "description": "Últimas linhas do log de runtime do ambiente. O log é persistido pelo painel: inclui as versões anteriores da app (antes de um deploy, rollback, restart ou troca de variável). Cada linha traz horário, imagem e task ([imagem slot.task]) de quem a escreveu. Para ver mais para trás, repita com before = o cursor devolvido no fim.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}, "before": str("cursor devolvido pela chamada anterior: traz as linhas mais antigas que ele")})},
+	{"name": "logs_policy_show", "description": "Política de retenção dos logs persistidos: idade e tamanho máximos por ambiente (o que estourar primeiro; padrão 14d e 200MB). Sem app, o padrão global; com app (+env), a política em vigor naquele ambiente.", "inputSchema": schema(logPolicyProps(nil))},
+	{"name": "logs_policy_set", "description": "Muda a retenção dos logs: sem app, o padrão global; com app (+env), só daquele ambiente. Passe max_age, max_size ou os dois; o que não vier fica como está. Linhas além do limite são apagadas na limpeza seguinte. Só com pedido explícito do usuário.", "inputSchema": schema(logPolicyProps(map[string]any{"max_age": str("idade máxima, ex. 14d, 36h, 90m (mínimo 1m)"), "max_size": str("tamanho máximo por ambiente, ex. 200MB, 1GB (mínimo 1MB)")}))},
+	{"name": "logs_policy_reset", "description": "Tira a política própria do ambiente (volta a seguir o padrão global) ou, sem app, volta o padrão global para 14d e 200MB. Só com pedido explícito do usuário.", "inputSchema": schema(logPolicyProps(nil))},
 	{"name": "start_app", "description": "Inicia a app e espera ficar healthy.", "inputSchema": appSchema(nil)},
 	{"name": "stop_app", "description": "Para a app e espera a ação terminar.", "inputSchema": appSchema(nil)},
 	{"name": "restart_app", "description": "Reinicia a app e espera ficar healthy.", "inputSchema": appSchema(nil)},
@@ -250,7 +263,7 @@ var mcpTools = []map[string]any{
 	{"name": "show_cert", "description": "Certificado do ambiente: tipo (auto ou custom), domínios, emissor e validade. Nunca mostra a chave.", "inputSchema": appSchema(nil)},
 	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env; sem domínio: set_domains depois, se precisar).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
-	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis e histórico). Os volumes nomeados ficam no servidor, com os dados; para apagar, docker volume rm <nome> no servidor. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
+	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis, histórico e logs guardados). Os volumes nomeados ficam no servidor, com os dados; para apagar, docker volume rm <nome> no servidor. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
 	{"name": "list_networks", "description": "Lista as redes e os ambientes ligados a cada uma (como <app>-<env>, o nome DNS dentro da rede).", "inputSchema": schema(map[string]any{})},
 	{"name": "create_network", "description": "Cria uma rede para apps se alcançarem.", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
 	{"name": "remove_network", "description": "Remove uma rede sem apps ligadas (em uso, o erro diz quem está nela).", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
@@ -299,6 +312,9 @@ type toolArgs struct {
 
 	Name      string            `json:"name"`
 	Variables map[string]string `json:"variables"`
+	Before    string            `json:"before"`
+	MaxAge    string            `json:"max_age"`
+	MaxSize   string            `json:"max_size"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -590,14 +606,47 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if r := need("app"); r != nil {
 			return r
 		}
-		logs, err := c.Logs(ctx, a.App, a.Lines)
+		view, err := c.Logs(ctx, a.App, a.Lines, a.Before)
 		if err != nil {
 			return toolErr("não consegui ler os logs de "+a.App, err)
 		}
-		if strings.TrimSpace(logs) == "" {
+		if len(view.Lines) == 0 {
 			return toolText("Sem linhas de log.", false)
 		}
-		return toolText(logs, false)
+		text := client.FormatLogs(view.Lines)
+		if view.Before != "" {
+			text += "\nHá linhas mais antigas: repita com before=" + view.Before + "\n"
+		}
+		return toolText(text, false)
+	case "logs_policy_show", "logs_policy_set", "logs_policy_reset":
+		if a.App == "" && a.Env != "" {
+			return toolText("env só vale com app.", true)
+		}
+		var info swarm.LogPolicyInfo
+		var err error
+		switch p.Name {
+		case "logs_policy_set":
+			if a.MaxAge == "" && a.MaxSize == "" {
+				return toolText("Parâmetros obrigatórios: max_age, max_size ou os dois.", true)
+			}
+			info, err = c.SetLogPolicy(ctx, a.App, a.MaxAge, a.MaxSize)
+		case "logs_policy_reset":
+			info, err = c.ResetLogPolicy(ctx, a.App)
+		default:
+			info, err = c.LogPolicy(ctx, a.App)
+		}
+		scope := "padrão global"
+		if a.App != "" {
+			scope = a.App + "/" + cmp.Or(a.Env, "prod")
+		}
+		if err != nil {
+			return toolErr("política de logs ("+scope+")", err)
+		}
+		fmt.Fprintf(&b, "retenção dos logs · %s\n", scope)
+		for _, row := range logPolicyRows(info, a.App == "") {
+			fmt.Fprintf(&b, "%s: %s\n", row[0], row[1])
+		}
+		return toolText(b.String(), false)
 	case "start_app", "stop_app", "restart_app":
 		if r := need("app"); r != nil {
 			return r

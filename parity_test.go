@@ -38,6 +38,9 @@ var cliTools = map[string]struct {
 	"apps":               {"list_apps", nil},
 	"status":             {"app_status", nil},
 	"logs":               {"app_logs", nil},
+	"logs policy show":   {"logs_policy_show", nil},
+	"logs policy set":    {"logs_policy_set", nil},
+	"logs policy reset":  {"logs_policy_reset", nil},
 	"start":              {"start_app", nil},
 	"stop":               {"stop_app", nil},
 	"restart":            {"restart_app", nil},
@@ -92,8 +95,9 @@ var cliArgParam = map[string]string{
 	"--version": "version", "--bump": "bump", "--install": "install", "--yes": "confirm",
 	"--dir": "dir", "--notes": "notes", "--prerelease": "prerelease", "--image": "image", "--platform": "platform", "--builder": "builder",
 	"--cert": "cert_file", "--key": "key_file",
+	"[app]": "app", "--before": "before", "--max-age": "max_age", "--max-size": "max_size",
 	"--json": "", // formato de saída do terminal
-	"--data": "", // diretório de dados do servidor: só existe no modo local do dokk certs
+	"--data": "", // diretório de dados do servidor: só existe no modo local (dokk certs, dokk logs policy)
 }
 
 var (
@@ -227,8 +231,15 @@ func TestUnknownSubcommandRefused(t *testing.T) {
 			t.Errorf("dokk %s nope chegou a montar o cliente", cmd)
 			return nil, errors.New("x")
 		}}
-		if code := c.main(context.Background(), []string{cmd, "nope", "a", "b"}); code != 2 {
-			t.Errorf("dokk %s nope = %d", cmd, code)
+		// `logs policy show`: o subcomando fica sob um prefixo (dokk logs <app>
+		// continua sendo o log de uma app).
+		argv := []string{cmd}
+		if pre, _, ok := strings.Cut(subcommands[cmd][0], " "); ok {
+			argv = append(argv, pre)
+		}
+		argv = append(argv, "nope", "a", "b")
+		if code := c.main(context.Background(), argv); code != 2 {
+			t.Errorf("dokk %s = %d", strings.Join(argv, " "), code)
 		}
 	}
 }

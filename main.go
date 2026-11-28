@@ -93,6 +93,8 @@ func main() {
 	client := swarm.NewClient(swarm.LocalRunner{}, *dataDir)
 	monitor := swarm.NewMonitor(client, *interval)
 	go monitor.Run(ctx)
+	// Os logs das apps vão para o disco enquanto o dokk roda.
+	go client.CollectLogs(ctx, *interval)
 	host := &hostSampler{}
 	go host.run(ctx, 3*time.Second)
 	releases := newReleaseCache(client)
@@ -941,14 +943,18 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		io.WriteString(w, log)
 	})
 
+	// Log persistido (de todas as versões da app) + ao vivo. O lookup é a
+	// única porta de entrada de toda leitura de log: na fase multiusuário, a
+	// permissão conferida ali vale para o histórico e para o ao vivo.
 	mux.HandleFunc("GET /api/apps/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
 		if !ok {
 			return
 		}
-		// Cliente HTTP comum (sem EventSource) ou ?lines=N: JSON sem streaming.
-		if r.URL.Query().Has("lines") || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			logsSnapshot(w, r, client.Logs, app.Ref())
+		// Cliente HTTP comum (sem EventSource), ?lines=N ou ?before=<cursor>:
+		// uma página em JSON, sem streaming.
+		if q := r.URL.Query(); q.Has("lines") || q.Has("before") || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			logsSnapshot(w, r, client.LogView, app.Ref())
 			return
 		}
 		flusher, ok := w.(http.Flusher)
@@ -961,17 +967,71 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		w.Header().Set("X-Accel-Buffering", "no")
 		flusher.Flush()
 
-		err := client.StreamLogs(r.Context(), app.Ref(), 200, func(line string) {
-			data, _ := json.Marshal(line)
-			fmt.Fprintf(w, "data: %s\n\n", data)
-			flusher.Flush()
-		})
-		if err != nil && r.Context().Err() == nil {
-			data, _ := json.Marshal(err.Error())
-			fmt.Fprintf(w, "event: failure\ndata: %s\n\n", data)
+		// Primeiro o evento history (última página persistida, política e
+		// espaço usado), depois uma mensagem por linha nova.
+		send := func(event string, v any) {
+			data, _ := json.Marshal(v)
+			fmt.Fprintf(w, "%sdata: %s\n\n", event, data)
 			flusher.Flush()
 		}
+		err := client.FollowLogs(r.Context(), app.Ref(), defaultLogTop,
+			func(v swarm.LogView) { send("event: history\n", v) },
+			func(l swarm.LogLine) { send("", l) })
+		if err != nil && r.Context().Err() == nil {
+			send("event: failure\n", errMsg(requestLang(r), err))
+		}
 	})
+
+	// Política de retenção dos logs (idade e tamanho máximos): global em
+	// /api/logs/policy, própria do ambiente em /api/apps/{name}/logs/policy.
+	// CLI no servidor (dokk logs policy), API e MCP, sem tela na UI.
+	// admin-only: hoje toda rota já exige o superusuário (sessão ou token de
+	// API); na fase multiusuário estas seis continuam só para admin.
+	logPolicy := func(w http.ResponseWriter, r *http.Request, ref swarm.Ref) {
+		var info swarm.LogPolicyInfo
+		var err error
+		switch r.Method {
+		case http.MethodPut:
+			var body struct {
+				MaxAge  string `json:"maxAge"`
+				MaxSize string `json:"maxSize"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+				writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+				return
+			}
+			var p swarm.LogPolicy
+			if body.MaxAge != "" {
+				p.MaxAgeSeconds, err = swarm.ParseLogAge(body.MaxAge)
+			}
+			if err == nil && body.MaxSize != "" {
+				p.MaxSizeBytes, err = swarm.ParseLogSize(body.MaxSize)
+			}
+			if err == nil {
+				info, err = client.SetLogPolicy(ref, p)
+			}
+		case http.MethodDelete:
+			info, err = client.ResetLogPolicy(ref)
+		default:
+			info, err = client.LogPolicy(ref)
+		}
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		if r.Method != http.MethodGet {
+			go client.PruneLogs() // a política nova vale já
+		}
+		writeJSON(w, http.StatusOK, info)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		mux.HandleFunc(method+" /api/logs/policy", func(w http.ResponseWriter, r *http.Request) { logPolicy(w, r, swarm.Ref{}) })
+		mux.HandleFunc(method+" /api/apps/{name}/logs/policy", func(w http.ResponseWriter, r *http.Request) {
+			if app, ok := lookup(w, r); ok {
+				logPolicy(w, r, app.Ref())
+			}
+		})
+	}
 }
 
 // appLookup resolve {name} e ?env= (padrão prod) contra as apps conhecidas e
