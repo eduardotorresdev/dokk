@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -152,14 +153,21 @@ const mcpInstructions = `dokk: painel de apps em Docker Swarm (um nó) com Caddy
 
 Antes de tudo: sem credencial, as ferramentas pedem login. Chame login {url} (abre o navegador; o usuário autoriza) ou peça ao usuário para rodar "dokk login <url>".
 
+Conceitos:
+- Tudo é uma app: um site, uma API, um worker. Um banco de dados também é uma app, com volume e sem domínio.
+- Ambientes: cada app tem um ou mais ambientes (prod, qa, staging...). Toda tool de app aceita env; sem ele vale prod. Um ambiente tem imagem, variáveis, domínios e histórico próprios. list_envs / create_env / remove_env. Se o ambiente não existe, o erro lista os que a app tem.
+- Redes: apps só se alcançam quando estão numa mesma rede (list_networks, create_network, connect_network {network, app, env?}). Dentro da rede, o nome DNS de cada uma é <app>-<env>, ex. db-prod.
+- HTTPS: automático, pelo Caddy, para todo domínio da app (set_domains). Não há ferramenta de certificado: certificado próprio só com "dokk certs" rodado no servidor pelo usuário; nunca peça nem envie certificado ou chave por aqui.
+
 Fluxo de release:
 1. list_apps / app_status para achar a app e ver a imagem atual.
 2. list_releases para ver as versões (a instalada vem marcada).
 3. create_release {app, dir, bump?|version?, install?}: dir é o caminho absoluto do repositório. O commit precisa estar no remoto (faça push antes). Na branch padrão a versão é estável (bump, padrão patch); em outra branch é uma versão por hash, publicada como prerelease, e bump é recusado.
-4. install_release {app, tag, dir} ou rollback_release {app, version?, dir} para trocar a versão instalada. Esperam até healthy.
+4. install_release {app, tag, dir} ou rollback_release {app, version?|version_id?, dir} para trocar a versão instalada. Esperam até healthy. version é uma tag do registry; version_id é um deploy do histórico do ambiente (list_versions).
 
 Regras:
-- Não crie release nem instale sem o usuário pedir. Prefira confirmar app e versão antes de instalar em produção.
+- Não crie release, não instale, não mude domínios, porta, redes nem ambientes sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
+- remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>".
 - skip_hooks: NUNCA use sem o usuário pedir explicitamente. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
 - exec roda DENTRO do container da app, não no host. mode "run" sobe um container descartável.
 - Builder (docker buildx, podman ou auto) é desta máquina: config {action:get|set|unset, key:"builder"}. Login no registry é da máquina (docker login / podman login); o erro diz o comando.
@@ -167,34 +175,60 @@ Regras:
 
 Referência completa: https://eduardotorresdev.github.io/dokk/llms.txt`
 
+// envProp entra em toda tool de app.
+var envProp = str("ambiente da app (padrão prod)")
+
+// appSchema é o schema das tools de app: app + env + extras; app é sempre
+// obrigatório.
+func appSchema(extra map[string]any, required ...string) map[string]any {
+	props := map[string]any{"app": str("nome da app"), "env": envProp}
+	for k, v := range extra {
+		props[k] = v
+	}
+	return schema(props, append([]string{"app"}, required...)...)
+}
+
+var skipHooksProp = map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install)."}
+
+var hooksDirProp = str("diretório do repositório, para achar o dokk.yml com os hooks (absoluto; padrão: o cwd do servidor MCP)")
+
 var mcpTools = []map[string]any{
 	{"name": "list_apps", "description": "Lista as apps com status dos checks.", "inputSchema": schema(map[string]any{})},
-	{"name": "app_status", "description": "Detalhe de uma app: imagem atual, checks, processos e a ação em andamento.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
-	{"name": "list_releases", "description": "Releases do repositório vinculado à app, no GitHub ou no GitLab (maior versão primeiro).", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
-	{"name": "create_release", "description": "Calcula a versão (máximo entre as tags git e as do registry; fora da branch padrão, versão por hash e prerelease), confere que o commit está no remoto, faz build+push da imagem (linux/amd64, build do dokk.yml), cria a tag e a release no repositório vinculado (GitHub ou GitLab) e opcionalmente instala até ficar healthy, com os hooks do dokk.yml.", "inputSchema": schema(map[string]any{
-		"app":        str("nome da app"),
+	{"name": "app_status", "description": "Detalhe de um ambiente da app: imagem atual, checks, processos e a ação em andamento.", "inputSchema": appSchema(nil)},
+	{"name": "list_releases", "description": "Releases do repositório vinculado à app, no GitHub ou no GitLab (maior versão primeiro).", "inputSchema": appSchema(nil)},
+	{"name": "list_versions", "description": "Histórico de deploys do ambiente (o atual vem marcado). O id de cada linha é o version_id do rollback_release.", "inputSchema": appSchema(nil)},
+	{"name": "create_release", "description": "Calcula a versão (máximo entre as tags git e as do registry; fora da branch padrão, versão por hash e prerelease), confere que o commit está no remoto, faz build+push da imagem (linux/amd64, build do dokk.yml), cria a tag e a release no repositório vinculado (GitHub ou GitLab) e opcionalmente instala até ficar healthy, com os hooks do dokk.yml.", "inputSchema": appSchema(map[string]any{
 		"bump":       map[string]any{"type": "string", "enum": []string{"patch", "minor", "major"}, "description": "incremento semver (padrão patch)"},
 		"version":    str("versão explícita, ex. 1.4.0 (ganha de bump)"),
 		"dir":        str("diretório do repositório com o Dockerfile (absoluto)"),
 		"notes":      str("notas da release"),
-		"install":    map[string]any{"type": "boolean", "description": "instalar na app e esperar healthy"},
+		"install":    map[string]any{"type": "boolean", "description": "instalar no ambiente (env) e esperar healthy"},
 		"prerelease": map[string]any{"type": "boolean"},
 		"builder":    str("builder desta vez: docker, podman, auto ou caminho do binário (padrão: DOKK_BUILDER > config da máquina > auto)"),
-		"skip_hooks": map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install)."},
-	}, "app", "dir")},
-	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": str("diretório do repositório, para achar o dokk.yml com os hooks (absoluto; padrão: o cwd do servidor MCP)"), "skip_hooks": map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install)."}}, "app", "tag")},
-	{"name": "rollback_release", "description": "Volta a app para uma versão anterior: a pedida ou, sem versão, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "version": str("versão/tag de destino (opcional)"), "dir": str("diretório do repositório, para achar o dokk.yml com os hooks (absoluto; padrão: o cwd do servidor MCP)"), "skip_hooks": map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install)."}}, "app")},
-	{"name": "build_log", "description": "Log de um build/deploy da app.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "id": str("id do build")}, "app", "id")},
-	{"name": "app_logs", "description": "Últimas linhas do log de runtime da app.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}}, "app")},
-	{"name": "start_app", "description": "Inicia a app e espera ficar healthy.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
-	{"name": "stop_app", "description": "Para a app e espera a ação terminar.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
-	{"name": "restart_app", "description": "Reinicia a app e espera ficar healthy.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
-	{"name": "exec", "description": "Roda um comando DENTRO DO CONTAINER da app (não no servidor/host). mode \"enter\" (padrão) entra num container em execução; \"run\" sobe um container novo e descartável da imagem da app. Uma string é executada com sh -c; uma lista vira o argv direto.", "inputSchema": schema(map[string]any{
-		"app":     str("nome da app"),
+		"skip_hooks": skipHooksProp,
+	}, "dir")},
+	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": appSchema(map[string]any{"tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": hooksDirProp, "skip_hooks": skipHooksProp}, "tag")},
+	{"name": "rollback_release", "description": "Volta o ambiente para uma versão anterior: version (tag do registry), version_id (um deploy do histórico, de list_versions) ou, sem nenhum dos dois, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": appSchema(map[string]any{"version": str("versão/tag de destino (opcional)"), "version_id": str("id de um deploy do histórico do ambiente, de list_versions (opcional; não combine com version)"), "dir": hooksDirProp, "skip_hooks": skipHooksProp})},
+	{"name": "build_log", "description": "Log de um build/deploy da app.", "inputSchema": appSchema(map[string]any{"id": str("id do build")}, "id")},
+	{"name": "app_logs", "description": "Últimas linhas do log de runtime da app.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}})},
+	{"name": "start_app", "description": "Inicia a app e espera ficar healthy.", "inputSchema": appSchema(nil)},
+	{"name": "stop_app", "description": "Para a app e espera a ação terminar.", "inputSchema": appSchema(nil)},
+	{"name": "restart_app", "description": "Reinicia a app e espera ficar healthy.", "inputSchema": appSchema(nil)},
+	{"name": "exec", "description": "Roda um comando DENTRO DO CONTAINER da app (não no servidor/host). mode \"enter\" (padrão) entra num container em execução; \"run\" sobe um container novo e descartável da imagem da app. Uma string é executada com sh -c; uma lista vira o argv direto.", "inputSchema": appSchema(map[string]any{
 		"command": map[string]any{"description": "comando: string (via sh -c) ou lista de argumentos", "anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}},
 		"mode":    map[string]any{"type": "string", "enum": []string{"enter", "run"}, "description": "enter (padrão) ou run"},
 		"process": str("tipo de processo, ex. web (padrão: o do servidor)"),
-	}, "app", "command")},
+	}, "command")},
+	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
+	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
+	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
+	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
+	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis e histórico). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
+	{"name": "list_networks", "description": "Lista as redes e os ambientes ligados a cada uma (como <app>-<env>, o nome DNS dentro da rede).", "inputSchema": schema(map[string]any{})},
+	{"name": "create_network", "description": "Cria uma rede para apps se alcançarem.", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
+	{"name": "remove_network", "description": "Remove uma rede sem apps ligadas (em uso, o erro diz quem está nela).", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
+	{"name": "connect_network", "description": "Liga um ambiente da app a uma rede: ele passa a alcançar (e ser alcançado por) os outros da rede pelo nome <app>-<env>.", "inputSchema": schema(map[string]any{"network": str("nome da rede"), "app": str("nome da app"), "env": envProp}, "network", "app")},
+	{"name": "disconnect_network", "description": "Desliga um ambiente da app de uma rede.", "inputSchema": schema(map[string]any{"network": str("nome da rede"), "app": str("nome da app"), "env": envProp}, "network", "app")},
 	{"name": "config", "description": "Lê ou grava a config desta máquina (~/.config/dokk/config.json, a mesma do `dokk config`). Hoje só a chave builder: auto (docker com buildx, senão podman), docker, podman ou o caminho de um binário.", "inputSchema": schema(map[string]any{
 		"action": map[string]any{"type": "string", "enum": []string{"get", "set", "unset"}},
 		"key":    map[string]any{"type": "string", "enum": []string{"builder"}},
@@ -223,6 +257,12 @@ type toolArgs struct {
 	Action     string          `json:"action"`
 	Key        string          `json:"key"`
 	Value      string          `json:"value"`
+	Env        string          `json:"env"`
+	VersionID  string          `json:"version_id"`
+	Confirm    string          `json:"confirm"`
+	Network    string          `json:"network"`
+	Domains    *[]string       `json:"domains"` // nil = não veio (lista vazia é válida)
+	Port       int             `json:"port"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -276,6 +316,8 @@ func mcpHint(err error) string {
 		return "Essa app não faz deploy por imagem; não dá para criar release por aqui."
 	case client.AdviceUnreachable:
 		return "O painel não respondeu; confira a URL ou se ele está no ar."
+	case client.AdviceEnvNotFound:
+		return "Ambientes disponíveis: " + strings.Join(client.AvailableEnvs(err), ", ") + ". Passe um deles em env."
 	}
 	return ""
 }
@@ -350,7 +392,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		return toolErr("", cerr)
 	}
 	need := func(fields ...string) map[string]any {
-		vals := map[string]string{"app": a.App, "dir": a.Dir, "tag": a.Tag, "id": a.ID}
+		vals := map[string]string{"app": a.App, "dir": a.Dir, "tag": a.Tag, "id": a.ID, "env": a.Env, "network": a.Network}
 		for _, f := range fields {
 			if vals[f] == "" {
 				return toolText("Parâmetro obrigatório: "+f+".", true)
@@ -358,6 +400,8 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		}
 		return nil
 	}
+	// As tools de app falam com o ambiente pedido; c.WithEnv("") é a app.
+	c = c.WithEnv(a.Env)
 	var b strings.Builder
 	switch p.Name {
 	case "list_apps":
@@ -442,7 +486,15 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if err != nil {
 			return toolErr("dokk.yml inválido", err)
 		}
-		r, err := c.Rollback(ctx, a.Version, o)
+		if a.Version != "" && a.VersionID != "" {
+			return toolText("Passe version ou version_id, não os dois.", true)
+		}
+		var r client.InstallResult
+		if a.VersionID != "" {
+			r, err = c.RollbackVersion(ctx, a.VersionID, o)
+		} else {
+			r, err = c.Rollback(ctx, a.Version, o)
+		}
 		if err != nil {
 			return toolErr("rollback falhou", err)
 		}
@@ -494,6 +546,105 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			return toolErr("exec em "+a.App+" falhou", err)
 		}
 		return toolText(fmt.Sprintf("exit code %d\n%s", res.ExitCode, res.Output), false)
+	case "list_versions":
+		if r := need("app"); r != nil {
+			return r
+		}
+		l, err := c.Versions(ctx, a.App)
+		if err != nil {
+			return toolErr("não consegui listar as versões de "+a.App, err)
+		}
+		if len(l) == 0 {
+			return toolText("Nenhuma versão no histórico de "+a.App+".", false)
+		}
+		plainTerm.table(&b, []string{"", "id", "imagem", "data", "por"}, versionRows(plainTerm, l))
+		b.WriteString("\n● = atual\n")
+		return toolText(b.String(), false)
+	case "set_domains":
+		if r := need("app"); r != nil {
+			return r
+		}
+		if a.Domains == nil {
+			return toolText("Parâmetro obrigatório: domains.", true)
+		}
+		if err := c.SetDomains(ctx, a.App, *a.Domains); err != nil {
+			return toolErr("não consegui gravar os domínios de "+a.App, err)
+		}
+		return toolText(fmt.Sprintf("Domínios de %s: %s.", a.App, cmp.Or(strings.Join(*a.Domains, ", "), "nenhum")), false)
+	case "set_port":
+		if r := need("app"); r != nil {
+			return r
+		}
+		if a.Port < 1 || a.Port > 65535 {
+			return toolText("Parâmetro obrigatório: port (1 a 65535).", true)
+		}
+		if err := c.SetPort(ctx, a.App, a.Port); err != nil {
+			return toolErr("não consegui gravar a porta de "+a.App, err)
+		}
+		return toolText(fmt.Sprintf("Porta de %s: %d.", a.App, a.Port), false)
+	case "list_envs":
+		if r := need("app"); r != nil {
+			return r
+		}
+		envs, err := c.Envs(ctx, a.App)
+		if err != nil {
+			return toolErr("não consegui listar os ambientes de "+a.App, err)
+		}
+		return toolText("Ambientes de "+a.App+": "+strings.Join(envs, ", ")+".", false)
+	case "create_env":
+		if r := need("app", "env"); r != nil {
+			return r
+		}
+		if err := c.CreateEnv(ctx, a.App, a.Env); err != nil {
+			return toolErr("não consegui criar o ambiente "+a.Env, err)
+		}
+		return toolText(fmt.Sprintf("Ambiente %s criado em %s (sem deploy).", a.Env, a.App), false)
+	case "remove_env":
+		if r := need("app", "env"); r != nil {
+			return r
+		}
+		if a.Confirm != a.App+"-"+a.Env {
+			return toolText(fmt.Sprintf("confirm precisa ser %q. Só apague um ambiente com pedido explícito do usuário.", a.App+"-"+a.Env), true)
+		}
+		if err := c.RemoveEnv(ctx, a.App, a.Env); err != nil {
+			return toolErr("não consegui remover o ambiente "+a.Env, err)
+		}
+		return toolText(fmt.Sprintf("Remoção do ambiente %s de %s iniciada.", a.Env, a.App), false)
+	case "list_networks":
+		l, err := c.Networks(ctx)
+		if err != nil {
+			return toolErr("não consegui listar as redes", err)
+		}
+		if len(l) == 0 {
+			return toolText("Nenhuma rede.", false)
+		}
+		plainTerm.table(&b, []string{"rede", "apps"}, networkRows(plainTerm, l))
+		return toolText(b.String(), false)
+	case "create_network", "remove_network":
+		if r := need("network"); r != nil {
+			return r
+		}
+		do, done := c.CreateNetwork, "criada"
+		if p.Name == "remove_network" {
+			do, done = c.RemoveNetwork, "removida"
+		}
+		if err := do(ctx, a.Network); err != nil {
+			return toolErr("rede "+a.Network, err)
+		}
+		return toolText(fmt.Sprintf("Rede %s %s.", a.Network, done), false)
+	case "connect_network", "disconnect_network":
+		if r := need("network", "app"); r != nil {
+			return r
+		}
+		connect := p.Name == "connect_network"
+		if err := c.NetworkAttach(ctx, a.Network, a.App, connect); err != nil {
+			return toolErr(strings.TrimSuffix(p.Name, "_network")+" de "+a.App+" em "+a.Network+" falhou", err)
+		}
+		verb := "ligada à"
+		if !connect {
+			verb = "desligada da"
+		}
+		return toolText(fmt.Sprintf("%s-%s %s rede %s.", a.App, cmp.Or(a.Env, "prod"), verb, a.Network), false)
 	}
 	return toolText("Tool desconhecida: "+p.Name+". Veja tools/list.", true)
 }

@@ -33,6 +33,7 @@ const (
 	AdviceLinkRepo           // 400 na release: repo não vinculado ou provedor (GitHub/GitLab) sem acesso
 	AdviceImage              // app não é deploy por imagem
 	AdviceUnreachable        // rede
+	AdviceEnvNotFound        // 404 com a lista de ambientes da app (ver AvailableEnvs)
 )
 
 // Advise diz o que fazer diante de err.
@@ -56,10 +57,20 @@ func Advise(err error) Advice {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return AdviceBadToken
 		case http.StatusNotFound:
+			if len(ae.Envs) > 0 {
+				return AdviceEnvNotFound
+			}
+			if strings.HasPrefix(ae.Path, "/api/networks") {
+				return AdviceNone
+			}
 			return AdviceAppNotFound
 		case http.StatusConflict:
 			if isReleasesPath(ae.Path) {
 				return AdviceTagExists
+			}
+			// Rede em uso e ambiente que já existe: a mensagem do servidor basta.
+			if strings.HasPrefix(ae.Path, "/api/networks") || strings.HasSuffix(ae.Path, "/envs") {
+				return AdviceNone
 			}
 			return AdviceBusy
 		case http.StatusUnprocessableEntity:
@@ -73,6 +84,15 @@ func Advise(err error) Advice {
 		return AdviceUnreachable
 	}
 	return AdviceNone
+}
+
+// AvailableEnvs são os ambientes que o servidor listou num 404 de ambiente.
+func AvailableEnvs(err error) []string {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae.Envs
+	}
+	return nil
 }
 
 // isReleasesPath: POST/GET de releases do repo (rota neutra ou a antiga).

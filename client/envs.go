@@ -1,0 +1,126 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+
+	"dokk/swarm"
+)
+
+// Ambientes, redes, domínios, porta e volumes: as rotas do painel que não
+// são do fluxo de release.
+
+// WithEnv devolve uma cópia do cliente que fala com o ambiente env
+// ("" = prod).
+func (c *Client) WithEnv(env string) *Client {
+	cp := *c
+	cp.Env = env
+	return &cp
+}
+
+// Versions é o histórico de deploys do ambiente; o ID de cada um é o que o
+// RollbackVersion recebe.
+func (c *Client) Versions(ctx context.Context, app string) ([]swarm.Version, error) {
+	var l []swarm.Version
+	err := c.getJSON(ctx, appPath(app, "versions"), &l)
+	return l, err
+}
+
+// Envs lista os ambientes da app (mesmo quando ela não tem prod).
+func (c *Client) Envs(ctx context.Context, app string) ([]string, error) {
+	var s struct {
+		App struct {
+			Envs []struct {
+				Name string `json:"name"`
+			} `json:"envs"`
+		} `json:"app"`
+	}
+	err := c.WithEnv("").getJSON(ctx, appPath(app), &s)
+	if envs := AvailableEnvs(err); len(envs) > 0 {
+		return envs, nil
+	}
+	out := []string{}
+	for _, e := range s.App.Envs {
+		out = append(out, e.Name)
+	}
+	return out, err
+}
+
+// CreateEnv cria o ambiente env na app (sem deploy).
+func (c *Client) CreateEnv(ctx context.Context, app, env string) error {
+	_, err := c.WithEnv("").Do(ctx, http.MethodPost, appPath(app, "envs"), map[string]string{"name": env})
+	return err
+}
+
+// RemoveEnv dispara a remoção do ambiente (ação em segundo plano no
+// servidor). Quem chama já confirmou com o usuário.
+func (c *Client) RemoveEnv(ctx context.Context, app, env string) error {
+	_, err := c.WithEnv("").Do(ctx, http.MethodDelete, appPath(app, "envs", env), map[string]string{"confirm": app + "-" + env})
+	return err
+}
+
+// SetDomains troca a lista de domínios do ambiente (vazia = sem domínio).
+func (c *Client) SetDomains(ctx context.Context, app string, domains []string) error {
+	if domains == nil {
+		domains = []string{}
+	}
+	_, err := c.Do(ctx, http.MethodPut, appPath(app, "domains"), map[string]any{"domains": domains})
+	return err
+}
+
+// SetPort define a porta do container que o Caddy alcança.
+func (c *Client) SetPort(ctx context.Context, app string, port int) error {
+	_, err := c.Do(ctx, http.MethodPut, appPath(app, "port"), map[string]int{"port": port})
+	return err
+}
+
+// SetMounts troca os volumes do ambiente e espera a ação terminar (o
+// container é recriado).
+func (c *Client) SetMounts(ctx context.Context, app string, mounts []swarm.Mount) error {
+	if mounts == nil {
+		mounts = []swarm.Mount{}
+	}
+	if _, err := c.Do(ctx, http.MethodPut, appPath(app, "mounts"), map[string]any{"mounts": mounts}); err != nil {
+		return err
+	}
+	return c.WaitAction(ctx, app, 0, false, nil)
+}
+
+// Networks lista as redes do usuário e quem está em cada uma.
+func (c *Client) Networks(ctx context.Context) ([]swarm.Network, error) {
+	var l []swarm.Network
+	err := c.getJSON(ctx, "/api/networks", &l)
+	return l, err
+}
+
+// CreateNetwork cria uma rede.
+func (c *Client) CreateNetwork(ctx context.Context, name string) error {
+	_, err := c.Do(ctx, http.MethodPost, "/api/networks", map[string]string{"name": name})
+	return err
+}
+
+// RemoveNetwork remove uma rede sem apps (em uso: 409).
+func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
+	_, err := c.Do(ctx, http.MethodDelete, "/api/networks/"+url.PathEscape(name), nil)
+	return err
+}
+
+// NetworkAttach liga (ou, com connect false, desliga) o ambiente c.Env da
+// app à rede.
+func (c *Client) NetworkAttach(ctx context.Context, network, app string, connect bool) error {
+	if network == "" || app == "" {
+		return errors.New("rede e app obrigatórias")
+	}
+	action := "disconnect"
+	if connect {
+		action = "connect"
+	}
+	body := map[string]string{"app": app}
+	if c.Env != "" {
+		body["env"] = c.Env
+	}
+	_, err := c.Do(ctx, http.MethodPost, "/api/networks/"+url.PathEscape(network)+"/"+action, body)
+	return err
+}

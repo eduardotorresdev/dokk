@@ -20,6 +20,7 @@ import (
 type Client struct {
 	URL   string // base, ex. https://dokk.example.com
 	Token string // enviado como Authorization: Bearer
+	Env   string // ambiente das rotas /api/apps/{name}…; "" = o padrão do servidor (prod)
 	HTTP  *http.Client
 }
 
@@ -28,6 +29,7 @@ type APIError struct {
 	Status  int
 	Message string
 	Path    string
+	Envs    []string // 404 de ambiente inexistente: os que a app tem
 }
 
 func (e *APIError) Error() string {
@@ -46,6 +48,13 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) ([]byte,
 			return nil, err
 		}
 		rd = bytes.NewReader(b)
+	}
+	if c.Env != "" && c.Env != "prod" && strings.HasPrefix(path, "/api/apps/") {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		path += sep + "env=" + url.QueryEscape(c.Env)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, rd)
 	if err != nil {
@@ -71,13 +80,14 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) ([]byte,
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		var e struct {
-			Error string `json:"error"`
+			Error string   `json:"error"`
+			Envs  []string `json:"envs"`
 		}
 		json.Unmarshal(data, &e)
 		if e.Error == "" {
 			e.Error = strings.TrimSpace(string(data))
 		}
-		return nil, &APIError{Status: res.StatusCode, Message: e.Error, Path: path}
+		return nil, &APIError{Status: res.StatusCode, Message: e.Error, Path: path, Envs: e.Envs}
 	}
 	return data, nil
 }

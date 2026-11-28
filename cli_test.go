@@ -3,15 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +27,7 @@ import (
 	"time"
 
 	"dokk/client"
+	"dokk/swarm"
 )
 
 var update = flag.Bool("update", false, "regrava os golden files de testdata/cli")
@@ -475,5 +484,261 @@ func TestUILiveWindowAndFailureTail(t *testing.T) {
 	after := client.StripANSI(out[i:])
 	if !strings.Contains(after, "últimas 30 linhas") || !strings.Contains(after, "linha 11\n") || strings.Contains(after, "linha 10\n") || !strings.Contains(after, "linha 40") {
 		t.Errorf("tail errado:\n%s", after)
+	}
+}
+
+// recPanel grava "MÉTODO uri corpo" de cada requisição e responde como o
+// painel: app web com prod e qa; ?env=stg não existe.
+type recPanel struct {
+	mu   sync.Mutex
+	reqs []string
+}
+
+func (p *recPanel) saw(part string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, r := range p.reqs {
+		if strings.Contains(r, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *recPanel) server(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		p.mu.Lock()
+		p.reqs = append(p.reqs, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(body)))
+		p.mu.Unlock()
+		switch path := r.URL.Path; {
+		case r.URL.Query().Get("env") == "stg":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"error":"environment stg not found","envs":["prod","qa"]}`)
+		case path == "/api/networks" && r.Method == "GET":
+			io.WriteString(w, `[{"name":"shared","apps":[{"app":"web","env":"qa"}]},{"name":"free","apps":[]}]`)
+		case path == "/api/apps/web/versions":
+			io.WriteString(w, `[{"id":"v1","image":"nginx:0","date":"2026-10-30T12:00:00Z","author":"edu","current":true}]`)
+		case path == "/api/apps/web":
+			io.WriteString(w, `{"app":{"name":"web","deploy-source":"docker-image","git-sha":"nginx:1","checks":{"status":"healthy"},"envs":[{"name":"prod"},{"name":"qa"}]}}`)
+		case strings.HasSuffix(path, "/logs"):
+			io.WriteString(w, "linha\n")
+		default:
+			io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// --env vira ?env= (omitido em prod) e os comandos novos batem nas rotas certas.
+func TestCLIEnvAndRoutes(t *testing.T) {
+	t.Chdir(t.TempDir()) // sem dokk.yml por perto
+	cases := []struct {
+		args []string
+		code int
+		want string // requisição que precisa ter chegado ("" = nenhuma)
+	}{
+		{[]string{"logs", "web"}, 0, "GET /api/apps/web/logs?lines=200"},
+		{[]string{"logs", "web", "--env", "prod"}, 0, "GET /api/apps/web/logs?lines=200"},
+		{[]string{"logs", "--env", "qa", "web", "-n", "5"}, 0, "GET /api/apps/web/logs?lines=5&env=qa"},
+		{[]string{"status", "web", "--env", "qa"}, 0, "GET /api/apps/web?env=qa"},
+		{[]string{"restart", "web", "--env", "qa"}, 0, "POST /api/apps/web/restart?env=qa"},
+		{[]string{"exec", "web", "--env", "qa", "--", "ls"}, 0, `POST /api/apps/web/exec?env=qa {"cmd":["ls"],"mode":"enter"}`},
+		{[]string{"versions", "web", "--env", "qa"}, 0, "GET /api/apps/web/versions?env=qa"},
+		{[]string{"rollback", "web", "--version", "v1", "--env", "qa"}, 0, `POST /api/apps/web/rollback?env=qa {"version":"v1"}`},
+		{[]string{"rollback", "web", "--version", "nope"}, 1, ""},
+		{[]string{"rollback", "web", "v0", "--version", "v1"}, 2, ""},
+		{[]string{"env", "list", "web"}, 0, "GET /api/apps/web"},
+		{[]string{"env", "create", "web", "stg"}, 0, `POST /api/apps/web/envs {"name":"stg"}`},
+		{[]string{"env", "remove", "web", "qa", "--yes"}, 0, `DELETE /api/apps/web/envs/qa {"confirm":"web-qa"}`},
+		{[]string{"env", "remove", "web", "qa"}, 1, ""},
+		{[]string{"env", "create", "web"}, 2, ""},
+		{[]string{"env", "nope", "web"}, 2, ""},
+		{[]string{"network", "list"}, 0, "GET /api/networks"},
+		{[]string{"network", "create", "shared"}, 0, `POST /api/networks {"name":"shared"}`},
+		{[]string{"network", "remove", "shared"}, 0, "DELETE /api/networks/shared"},
+		{[]string{"network", "connect", "shared", "web", "--env", "qa"}, 0, `POST /api/networks/shared/connect {"app":"web","env":"qa"}`},
+		{[]string{"network", "disconnect", "shared", "web"}, 0, `POST /api/networks/shared/disconnect {"app":"web"}`},
+		{[]string{"network", "connect", "shared"}, 2, ""},
+		{[]string{"network", "nope"}, 2, ""},
+		{[]string{"domains", "set", "web", "a.example.com", "b.example.com", "--env", "qa"}, 0, `PUT /api/apps/web/domains?env=qa {"domains":["a.example.com","b.example.com"]}`},
+		{[]string{"domains", "set", "web"}, 0, `PUT /api/apps/web/domains {"domains":[]}`},
+		{[]string{"port", "set", "web", "8080"}, 0, `PUT /api/apps/web/port {"port":8080}`},
+		{[]string{"port", "set", "web", "x"}, 2, ""},
+		{[]string{"mounts", "set", "web", "data:/var/lib/data", "/srv/conf:/etc/conf:ro"}, 0, `PUT /api/apps/web/mounts {"mounts":[{"host":"data","container":"/var/lib/data","readonly":false},{"host":"/srv/conf","container":"/etc/conf","readonly":true}]}`},
+		{[]string{"mounts", "set", "web", "semcaminho"}, 2, ""},
+		{[]string{"domains", "get", "web"}, 2, ""},
+	}
+	for _, tc := range cases {
+		rec := &recPanel{}
+		r := runCmd(t, rec.server(t), false, tc.args...)
+		if r.code != tc.code {
+			t.Errorf("%v: exit %d, quer %d\n%s", tc.args, r.code, tc.code, r.stderr)
+		}
+		exact := false
+		for _, q := range rec.reqs {
+			exact = exact || q == tc.want
+		}
+		if tc.want != "" && !exact || tc.want == "" && tc.code == 2 && len(rec.reqs) > 0 || tc.want == "" && rec.saw("DELETE") {
+			t.Errorf("%v: requisições %q, quer %q", tc.args, rec.reqs, tc.want)
+		}
+	}
+	rec := &recPanel{}
+	srv := rec.server(t)
+	if r := runCmd(t, srv, false, "status", "web", "--env", "stg"); r.code != 1 || !strings.Contains(r.stderr, "ambientes disponíveis: prod, qa") {
+		t.Errorf("ambiente inexistente: %+v", r)
+	}
+	if r := runCmd(t, srv, false, "env", "list", "web"); r.stdout != "prod\nqa\n" {
+		t.Errorf("env list = %q", r.stdout)
+	}
+	if r := runCmd(t, srv, false, "versions", "web"); !strings.Contains(r.stdout, "v1") || !strings.Contains(r.stdout, "nginx:0") {
+		t.Errorf("versions = %q", r.stdout)
+	}
+	if r := runCmd(t, srv, false, "network", "list"); !strings.Contains(r.stdout, "web-qa") {
+		t.Errorf("network list = %q", r.stdout)
+	}
+	r := runCmd(t, srv, false, "help")
+	for _, c := range []string{"env", "network", "domains", "port", "mounts", "certs", "versions"} {
+		if !strings.Contains(r.stdout, " "+c+" ") {
+			t.Errorf("help sem %s", c)
+		}
+	}
+	if !strings.Contains(r.stdout, "--env") || !strings.Contains(r.stdout, "--version <id>") {
+		t.Errorf("help sem --env/--version: %s", r.stdout)
+	}
+}
+
+func selfSignedFiles(t *testing.T, dir, name, domain string) (crt, key string) {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{domain}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalECPrivateKey(k)
+	crt, key = filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
+	os.WriteFile(crt, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
+	return crt, key
+}
+
+// `dokk certs` é local: fala com o swarm da máquina e nunca monta o
+// cliente HTTP (não precisa de URL nem de token).
+func TestCertsIsLocal(t *testing.T) {
+	t.Setenv("DOKK_URL", "")
+	t.Setenv("DOKK_TOKEN", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	service := fmt.Sprintf(`[{"ID":"id","Spec":{"Name":"web-qa","Labels":{"dokk.app":"web","dokk.env":"qa",%q:"web.example.com"},"TaskTemplate":{"ContainerSpec":{}}}}]`, swarm.LabelDomains)
+	docker := &scriptRunner{rules: map[string]string{
+		"docker service ls":      "web-qa 1/1\n",
+		"docker service inspect": service,
+		"docker inspect":         "ERR:no such container",
+	}}
+	data, files := t.TempDir(), t.TempDir()
+	run := func(args ...string) cliRun {
+		var out, errb bytes.Buffer
+		c := &cli{
+			stdout: &out, stderr: &errb, stdin: strings.NewReader(""), out: term{now: fixedNow}, err: term{now: fixedNow},
+			swarmRunner: docker,
+			newClient: func() (*client.Client, error) {
+				t.Errorf("certs %v pediu o cliente HTTP", args)
+				return nil, client.ErrNotLoggedIn
+			},
+		}
+		code := c.main(context.Background(), append(append([]string{"certs"}, args...), "--env", "qa", "--data", data))
+		return cliRun{out.String(), errb.String(), code}
+	}
+	crt, key := selfSignedFiles(t, files, "ok", "web.example.com")
+	_, otherKey := selfSignedFiles(t, files, "other", "web.example.com")
+	wrongCrt, wrongKey := selfSignedFiles(t, files, "wrong", "outro.example.com")
+	installed := filepath.Join(data, "caddy", "certs", "web-qa.crt")
+
+	if r := run("set", "web", "--cert", crt, "--key", otherKey); r.code != 1 || !strings.Contains(r.stderr, "não combinam") {
+		t.Errorf("par trocado: %+v", r)
+	}
+	if r := run("set", "web", "--cert", wrongCrt, "--key", wrongKey); r.code != 1 || !strings.Contains(r.stderr, "não cobre") {
+		t.Errorf("domínio não coberto: %+v", r)
+	}
+	if r := run("set", "web", "--cert", crt); r.code != 2 {
+		t.Errorf("sem --key: %+v", r)
+	}
+	if _, err := os.Stat(installed); err == nil {
+		t.Fatal("certificado recusado foi instalado")
+	}
+	if r := run("set", "web", "--cert", crt, "--key", key); r.code != 0 {
+		t.Fatalf("set: %+v", r)
+	}
+	if st, err := os.Stat(installed); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("%s: %v %v", installed, st, err)
+	}
+	if r := run("show", "web", "--json"); r.code != 0 || !strings.Contains(r.stdout, `"kind": "custom"`) || strings.Contains(r.stdout, "PRIVATE") {
+		t.Errorf("show: %+v", r)
+	}
+	if r := run("remove", "web"); r.code != 0 {
+		t.Errorf("remove: %+v", r)
+	}
+	if _, err := os.Stat(installed); err == nil {
+		t.Error("remove deixou o arquivo")
+	}
+	if r := run("upload", "web"); r.code != 2 {
+		t.Errorf("subcomando desconhecido: %+v", r)
+	}
+	for _, c := range docker.calls {
+		if strings.Contains(c, "PRIVATE KEY") {
+			t.Errorf("chave num comando: %s", c)
+		}
+	}
+}
+
+// Certificado e chave nunca passam pela API HTTP nem pelo MCP: nenhuma rota
+// registrada e nenhuma tool (nome ou parâmetro) fala de certificado.
+func TestNoCertOverHTTPOrMCP(t *testing.T) {
+	secret := regexp.MustCompile(`(?i)cert|pem|tls|ssl|private|chave`)
+	for _, tl := range mcpTools {
+		name := tl["name"].(string)
+		if secret.MatchString(name) {
+			t.Errorf("tool de certificado no MCP: %s", name)
+		}
+		for prop := range tl["inputSchema"].(map[string]any)["properties"].(map[string]any) {
+			// "key" só existe na config local (a chave "builder").
+			if secret.MatchString(prop) || prop == "key" && name != "config" {
+				t.Errorf("parâmetro %s.%s parece certificado/chave", name, prop)
+			}
+		}
+	}
+	route := regexp.MustCompile(`HandleFunc\("([^"]+)"`)
+	files, _ := filepath.Glob("*.go")
+	routes := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range route.FindAllStringSubmatch(string(src), -1) {
+			routes++
+			if secret.MatchString(m[1]) {
+				t.Errorf("rota de certificado em %s: %s", f, m[1])
+			}
+		}
+	}
+	if routes < 20 {
+		t.Fatalf("só %d rotas encontradas: a varredura quebrou", routes)
+	}
+	// A rota genérica de ação também não aceita.
+	mux, _, _, _ := apiFixture(t)
+	for _, p := range []string{"certs", "cert", "ssl", "tls"} {
+		for _, method := range []string{"POST", "PUT"} {
+			if w := call(mux, method, "/api/apps/web/"+p, `{"cert":"x","key":"y"}`); w.Code < 400 {
+				t.Errorf("%s /api/apps/web/%s = %d", method, p, w.Code)
+			}
+		}
 	}
 }

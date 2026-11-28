@@ -30,6 +30,9 @@ var version = "dev"
 //go:embed ui/index.html ui/assets ui/src ui/node_modules/shablon
 var uiFiles embed.FS
 
+// defaultDataDir é o -data do servidor e o --data do `dokk certs`.
+const defaultDataDir = "/var/lib/dokk"
+
 func main() {
 	// Subcomandos clientes (falam com um dokk remoto): ver cli.go.
 	// Qualquer argumento posicional é subcomando: um nome desconhecido
@@ -39,7 +42,7 @@ func main() {
 	}
 
 	addr := flag.String("addr", "127.0.0.1:7070", "endereço HTTP")
-	dataDir := flag.String("data", "/var/lib/dokk", "diretório de dados do dokk (superusuário)")
+	dataDir := flag.String("data", defaultDataDir, "diretório de dados do dokk (superusuário)")
 	interval := flag.Duration("interval", 5*time.Second, "intervalo entre checks")
 	base := flag.String("base-path", os.Getenv("DOKK_BASE_PATH"), "sub-caminho em que o painel é servido atrás de um proxy (ex.: /panel; vazio = raiz)")
 	gitlabInsecure := flag.Bool("gitlab-insecure-tls", envBool("DOKK_GITLAB_INSECURE_TLS"), "não verifica o certificado TLS do GitLab configurado (e subdomínios, ex.: registry); só para GitLab self-managed com certificado inválido")

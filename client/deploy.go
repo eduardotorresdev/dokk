@@ -157,6 +157,7 @@ type InstallOptions struct {
 	Tag       string // tag git da release (ex. back@2.9.1), para {tag}; padrão a da imagem
 	SHA       string // commit da release, para {sha}; padrão o da release da tag no repo vinculado
 	Action    string // install | rollback (padrão install)
+	VersionID string // rollback pelo histórico do ambiente: id de GET …/versions (Image é a dele)
 	Config    *Config
 	SkipHooks bool
 
@@ -270,7 +271,11 @@ func (c *Client) Deploy(ctx context.Context, o InstallOptions) (InstallResult, e
 		title = "Rollback para "
 	}
 	rep.Step(title + o.Image + " em " + o.App)
-	err = c.Install(ctx, o.App, o.Image)
+	if o.VersionID != "" {
+		_, err = c.Do(ctx, http.MethodPost, appPath(o.App, "rollback"), map[string]string{"version": o.VersionID})
+	} else {
+		err = c.Install(ctx, o.App, o.Image)
+	}
 	if err == nil {
 		wctx, cancel := context.WithTimeout(ctx, o.Wait)
 		err = c.WaitHealthy(wctx, o.App, o.PollInterval, rep.Note)
@@ -399,6 +404,22 @@ func (c *Client) Rollback(ctx context.Context, version string, o InstallOptions)
 		version = prev
 	}
 	return c.InstallTag(ctx, version, o)
+}
+
+// RollbackVersion volta para um deploy do histórico do ambiente (o id de
+// Versions), com os mesmos hooks do Rollback.
+func (c *Client) RollbackVersion(ctx context.Context, id string, o InstallOptions) (InstallResult, error) {
+	list, err := c.Versions(ctx, o.App)
+	if err != nil {
+		return InstallResult{App: o.App, Action: "rollback"}, err
+	}
+	for _, v := range list {
+		if v.ID == id && id != "" {
+			o.Action, o.VersionID, o.Image = "rollback", id, v.Image
+			return c.Deploy(ctx, o)
+		}
+	}
+	return InstallResult{App: o.App, Action: "rollback"}, fmt.Errorf("versão %q não está no histórico de %s", id, o.App)
 }
 
 // CurrentVersion é a versão instalada para exibição: a tag da imagem, a tag

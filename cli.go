@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,11 +18,13 @@ import (
 	"os/signal"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"dokk/client"
+	"dokk/swarm"
 )
 
 // cli guarda os destinos e dependências injetáveis (para testes).
@@ -34,6 +37,8 @@ type cli struct {
 	poll           time.Duration
 	newClient      func() (*client.Client, error)
 	hooks          client.HookRunner // nil = sh -c de verdade
+	env            string            // --env: ambiente da app ("" = prod)
+	swarmRunner    swarm.Runner      // dokk certs; nil = docker de verdade
 }
 
 type command struct {
@@ -49,18 +54,25 @@ func init() {
 		{"logout", "[url]", "remove a credencial gravada", (*cli).logout},
 		{"whoami", "[--json]", "mostra o painel e o usuário em uso", (*cli).whoami},
 		{"apps", "[--json]", "lista as apps com status, imagem e URL", (*cli).apps},
-		{"status", "<app> [--json]", "detalhe da app: imagem, versão, commit, processos, checks", (*cli).status},
-		{"logs", "<app> [-n N] [--json]", "últimas linhas do log da app", (*cli).logs},
-		{"start", "<app>", "inicia a app e espera ficar healthy", actionCmd("start")},
-		{"stop", "<app>", "para a app", actionCmd("stop")},
-		{"restart", "<app>", "reinicia a app e espera ficar healthy", actionCmd("restart")},
-		{"exec", "<app> [--run] [--process web] -- <cmd…>", "roda um comando dentro do container da app", (*cli).exec},
-		{"releases", "<app> [--json]", "releases do repositório da app (GitHub ou GitLab)", (*cli).releases},
-		{"install", "<app> <tag> [--no-hooks] [--json]", "instala uma tag da imagem (com os hooks do dokk.yml) e espera ficar healthy", (*cli).install},
-		{"rollback", "<app> [versão] [--no-hooks] [--json]", "volta para a versão pedida ou para a maior anterior à atual", (*cli).rollback},
-		{"release", "--app <app> [--bump …|--version …] [--install]", "build + push + tag e release no repositório (+ install); fora da main, versão por hash", (*cli).release},
+		{"status", "<app> [--env <amb>] [--json]", "detalhe da app: imagem, versão, commit, processos, checks", (*cli).status},
+		{"logs", "<app> [--env <amb>] [-n N] [--json]", "últimas linhas do log da app", (*cli).logs},
+		{"start", "<app> [--env <amb>]", "inicia a app e espera ficar healthy", actionCmd("start")},
+		{"stop", "<app> [--env <amb>]", "para a app", actionCmd("stop")},
+		{"restart", "<app> [--env <amb>]", "reinicia a app e espera ficar healthy", actionCmd("restart")},
+		{"exec", "<app> [--env <amb>] [--run] [--process web] -- <cmd…>", "roda um comando dentro do container da app", (*cli).exec},
+		{"releases", "<app> [--env <amb>] [--json]", "releases do repositório da app (GitHub ou GitLab)", (*cli).releases},
+		{"versions", "<app> [--env <amb>] [--json]", "histórico de deploys do ambiente, com o id que o rollback --version recebe", (*cli).versions},
+		{"install", "<app> <tag> [--env <amb>] [--no-hooks] [--json]", "instala uma tag da imagem (com os hooks do dokk.yml) e espera ficar healthy", (*cli).install},
+		{"rollback", "<app> [versão] [--version <id>] [--env <amb>] [--no-hooks] [--json]", "volta para a versão pedida, para o deploy <id> do histórico (dokk versions) ou para a maior anterior à atual", (*cli).rollback},
+		{"release", "--app <app> [--env <amb>] [--bump …|--version …] [--install]", "build + push + tag e release no repositório (+ install); fora da main, versão por hash", (*cli).release},
+		{"env", "list <app> [--json] · create <app> <amb> · remove <app> <amb> [--yes]", "ambientes da app (prod é o padrão); remove apaga o ambiente e pede confirmação", (*cli).envCmd},
+		{"network", "list [--json] · create|remove <rede> · connect|disconnect <rede> <app> [--env <amb>]", "redes entre apps: só se alcançam (pelo nome <app>-<amb>) as que estão na mesma rede", (*cli).network},
+		{"domains", "set <app> [domínio…] [--env <amb>]", "troca os domínios do ambiente (HTTPS automático pelo Caddy); sem domínio, tira todos", setCmd("domains")},
+		{"port", "set <app> <porta> [--env <amb>]", "porta do container que recebe o tráfego", setCmd("port")},
+		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos", setCmd("mounts")},
+		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; só NO SERVIDOR (lê os arquivos e fala com o Docker local, nunca pela API)", (*cli).certs},
 		{"config", "get|set|unset builder [valor] · list", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
-		{"build-log", "<app> <id> [--json]", "log de um build", (*cli).buildLog},
+		{"build-log", "<app> <id> [--env <amb>] [--json]", "log de um build", (*cli).buildLog},
 		{"mcp", "", "servidor MCP por stdio (para agentes)", nil},
 		{"version", "", "versão deste binário", (*cli).version},
 		{"help", "", "esta ajuda", (*cli).help},
@@ -124,15 +136,19 @@ func (c *cli) help(_ context.Context, _ []string) int {
 		rows = append(rows, []cell{{text: cmd.name, style: t.accent}, {text: cmd.args, style: t.muted}, plain(cmd.help)})
 	}
 	t.table(c.stdout, []string{"comando", "args", ""}, rows)
+	fmt.Fprintf(c.stdout, "\n %s\n", t.muted("AMBIENTES"))
+	fmt.Fprintf(c.stdout, "   --env <amb> escolhe o ambiente da app; sem a flag, prod.\n")
 	fmt.Fprintf(c.stdout, "\n %s\n", t.muted("AUTENTICAÇÃO"))
 	fmt.Fprintf(c.stdout, "   dokk login <url> grava a credencial; em CI use DOKK_URL e DOKK_TOKEN.\n\n")
 	return 0
 }
 
-// flags cria um FlagSet que escreve erros no stderr.
+// flags cria um FlagSet que escreve erros no stderr. Todo comando aceita
+// --env (os que não têm app ignoram).
 func (c *cli) flags(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet("dokk "+name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.StringVar(&c.env, "env", "", "")
 	return fs
 }
 
@@ -190,7 +206,15 @@ func (c *cli) connect() (*client.Client, bool) {
 		c.ui().Error("Sem login", err)
 		return nil, false
 	}
-	return cl, true
+	return cl.WithEnv(c.env), true
+}
+
+// target é a app como aparece nos títulos: com o ambiente quando não é prod.
+func (c *cli) target(app string) string {
+	if c.env == "" || c.env == swarm.DefaultEnv {
+		return app
+	}
+	return app + "/" + c.env
 }
 
 func (c *cli) fail(title string, err error) int {
@@ -482,7 +506,7 @@ func actionCmd(name string) func(*cli, context.Context, []string) int {
 		}
 		app := pos[0]
 		u := c.ui()
-		u.Header(name, app+" · "+cl.URL)
+		u.Header(name, c.target(app)+" · "+cl.URL)
 		u.Step(actionTitles[name] + " " + app)
 		err = cl.AppAction(ctx, app, name, c.poll, u.Note)
 		final := "healthy"
@@ -649,7 +673,7 @@ func (c *cli) install(ctx context.Context, args []string) int {
 		return 1
 	}
 	u := c.ui()
-	u.Header("install", app+" · "+cl.URL)
+	u.Header("install", c.target(app)+" · "+cl.URL)
 	o.Reporter = u
 	r, err := cl.InstallTag(ctx, tag, o)
 	if err != nil {
@@ -665,9 +689,10 @@ func (c *cli) install(ctx context.Context, args []string) int {
 func (c *cli) rollback(ctx context.Context, args []string) int {
 	fs := c.flags("rollback")
 	asJSON := fs.Bool("json", false, "")
+	id := fs.String("version", "", "")
 	hf := addHookFlags(fs)
 	pos, _, err := parse(fs, args, 2)
-	if err != nil || len(pos) < 1 || len(pos) > 2 {
+	if err != nil || len(pos) < 1 || len(pos) > 2 || len(pos) == 2 && *id != "" {
 		return c.usage("rollback", err)
 	}
 	app, version := pos[0], ""
@@ -683,9 +708,14 @@ func (c *cli) rollback(ctx context.Context, args []string) int {
 		return 1
 	}
 	u := c.ui()
-	u.Header("rollback", app+" · "+cl.URL)
+	u.Header("rollback", c.target(app)+" · "+cl.URL)
 	o.Reporter = u
-	r, err := cl.Rollback(ctx, version, o)
+	var r client.InstallResult
+	if *id != "" {
+		r, err = cl.RollbackVersion(ctx, *id, o)
+	} else {
+		r, err = cl.Rollback(ctx, version, o)
+	}
 	if err != nil {
 		return c.fail("Rollback de "+app+" falhou", err)
 	}
@@ -693,6 +723,296 @@ func (c *cli) rollback(ctx context.Context, args []string) int {
 		return c.printJSON(r)
 	}
 	c.installSummary(r)
+	return 0
+}
+
+func (c *cli) versions(ctx context.Context, args []string) int {
+	fs := c.flags("versions")
+	asJSON := fs.Bool("json", false, "")
+	pos, _, err := parse(fs, args, 1)
+	if err != nil || len(pos) != 1 {
+		return c.usage("versions", err)
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	l, err := cl.Versions(ctx, pos[0])
+	if err != nil {
+		return c.fail("Não consegui listar as versões de "+c.target(pos[0]), err)
+	}
+	if *asJSON {
+		return c.printJSON(l)
+	}
+	if len(l) == 0 {
+		fmt.Fprintln(c.stdout, c.out.muted(" nenhuma versão no histórico"))
+		return 0
+	}
+	c.out.table(c.stdout, []string{"", "id", "imagem", "data", "por"}, versionRows(c.out, l))
+	return 0
+}
+
+// versionRows é a tabela do histórico (CLI e MCP).
+func versionRows(t term, l []swarm.Version) [][]cell {
+	rows := make([][]cell, 0, len(l))
+	for _, v := range l {
+		mark := cell{text: " "}
+		if v.Current {
+			mark = cell{pre: t.statusMark("running"), text: ""}
+		}
+		rows = append(rows, []cell{mark, {text: v.ID, style: t.bold}, plain(v.Image), {text: v.Date.Local().Format("02/01/2006 15:04"), style: t.muted}, plain(v.Author)})
+	}
+	return rows
+}
+
+func (c *cli) envCmd(ctx context.Context, args []string) int {
+	fs := c.flags("env")
+	asJSON := fs.Bool("json", false, "")
+	yes := fs.Bool("yes", false, "")
+	pos, _, err := parse(fs, args, 3)
+	if err != nil || len(pos) < 2 {
+		return c.usage("env", err)
+	}
+	action, app := pos[0], pos[1]
+	if (action == "list") != (len(pos) == 2) || action != "list" && action != "create" && action != "remove" {
+		return c.usage("env", nil)
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	if action == "list" {
+		envs, err := cl.Envs(ctx, app)
+		if err != nil {
+			return c.fail("Não consegui listar os ambientes de "+app, err)
+		}
+		if *asJSON {
+			return c.printJSON(envs)
+		}
+		fmt.Fprintln(c.stdout, strings.Join(envs, "\n"))
+		return 0
+	}
+	env := pos[2]
+	if action == "create" {
+		if err := cl.CreateEnv(ctx, app, env); err != nil {
+			return c.fail("Não consegui criar o ambiente "+env+" em "+app, err)
+		}
+		c.ui().Success("Ambiente %s criado em %s %s", c.err.accent(env), c.err.bold(app), c.err.muted("(sem deploy; use --env "+env+")"))
+		return 0
+	}
+	// Mesma confirmação da API: o nome do serviço, <app>-<amb>.
+	if service := app + "-" + env; !*yes {
+		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis e histórico).\n Digite %s para confirmar: ",
+			c.err.bad("!"), c.err.bold(env), c.err.bold(app), service)
+		line, _ := bufio.NewReader(c.stdin).ReadString('\n')
+		if strings.TrimSpace(line) != service {
+			fmt.Fprintln(c.stderr)
+			return c.fail("Remoção cancelada", errors.New("não confirmado (sem terminal, passe --yes)"))
+		}
+	}
+	if err := cl.RemoveEnv(ctx, app, env); err != nil {
+		return c.fail("Não consegui remover o ambiente "+env+" de "+app, err)
+	}
+	c.ui().Success("Remoção do ambiente %s de %s iniciada", c.err.accent(env), c.err.bold(app))
+	return 0
+}
+
+func (c *cli) network(ctx context.Context, args []string) int {
+	fs := c.flags("network")
+	asJSON := fs.Bool("json", false, "")
+	pos, _, err := parse(fs, args, 3)
+	if err != nil || len(pos) == 0 {
+		return c.usage("network", err)
+	}
+	want, known := map[string]int{"list": 1, "create": 2, "remove": 2, "connect": 3, "disconnect": 3}[pos[0]]
+	if !known || len(pos) != want {
+		return c.usage("network", nil)
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	u := c.ui()
+	switch pos[0] {
+	case "list":
+		l, err := cl.Networks(ctx)
+		if err != nil {
+			return c.fail("Não consegui listar as redes", err)
+		}
+		if *asJSON {
+			return c.printJSON(l)
+		}
+		if len(l) == 0 {
+			fmt.Fprintln(c.stdout, c.out.muted(" nenhuma rede"))
+			return 0
+		}
+		c.out.table(c.stdout, []string{"rede", "apps"}, networkRows(c.out, l))
+		return 0
+	case "create":
+		if err := cl.CreateNetwork(ctx, pos[1]); err != nil {
+			return c.fail("Não consegui criar a rede "+pos[1], err)
+		}
+		u.Success("Rede %s criada", c.err.accent(pos[1]))
+	case "remove":
+		if err := cl.RemoveNetwork(ctx, pos[1]); err != nil {
+			return c.fail("Não consegui remover a rede "+pos[1], err)
+		}
+		u.Success("Rede %s removida", c.err.accent(pos[1]))
+	default:
+		connect := pos[0] == "connect"
+		if err := cl.NetworkAttach(ctx, pos[1], pos[2], connect); err != nil {
+			return c.fail(pos[0]+" de "+c.target(pos[2])+" em "+pos[1]+" falhou", err)
+		}
+		verb := "ligada à"
+		if !connect {
+			verb = "desligada da"
+		}
+		u.Success("%s %s rede %s", c.err.bold(c.target(pos[2])), verb, c.err.accent(pos[1]))
+	}
+	return 0
+}
+
+// networkRows é a tabela de redes (CLI e MCP); cada app aparece como
+// <app>-<amb>, o nome que as outras usam para alcançá-la.
+func networkRows(t term, l []swarm.Network) [][]cell {
+	rows := make([][]cell, 0, len(l))
+	for _, n := range l {
+		apps := make([]string, len(n.Apps))
+		for i, a := range n.Apps {
+			apps[i] = a.App + "-" + a.Env
+		}
+		who := strings.Join(apps, ", ")
+		if who == "" {
+			who = "—"
+		}
+		rows = append(rows, []cell{{text: n.Name, style: t.bold}, plain(who)})
+	}
+	return rows
+}
+
+// parseMount lê host:container[:ro].
+func parseMount(s string) (swarm.Mount, error) {
+	p := strings.Split(s, ":")
+	if len(p) < 2 || len(p) > 3 || p[0] == "" || !strings.HasPrefix(p[1], "/") || len(p) == 3 && p[2] != "ro" {
+		return swarm.Mount{}, fmt.Errorf("volume inválido %q (host:/caminho/no/container[:ro])", s)
+	}
+	return swarm.Mount{Host: p[0], Container: p[1], Readonly: len(p) == 3}, nil
+}
+
+// setCmd são os `dokk domains|port|mounts set <app> …`.
+func setCmd(name string) func(*cli, context.Context, []string) int {
+	return func(c *cli, ctx context.Context, args []string) int {
+		pos, _, err := parse(c.flags(name), args, -1)
+		if err != nil || len(pos) < 2 || pos[0] != "set" {
+			return c.usage(name, err)
+		}
+		app, vals := pos[1], pos[2:]
+		port := 0
+		var mounts []swarm.Mount
+		switch name {
+		case "port":
+			if len(vals) == 1 {
+				port, err = strconv.Atoi(vals[0])
+			}
+			if err != nil || port < 1 || port > 65535 {
+				return c.usage(name, errors.New("porta inválida (1 a 65535)"))
+			}
+		case "mounts":
+			for _, v := range vals {
+				m, err := parseMount(v)
+				if err != nil {
+					return c.usage(name, err)
+				}
+				mounts = append(mounts, m)
+			}
+		}
+		cl, ok := c.connect()
+		if !ok {
+			return 1
+		}
+		switch name {
+		case "domains":
+			err = cl.SetDomains(ctx, app, vals)
+		case "port":
+			err = cl.SetPort(ctx, app, port)
+		case "mounts":
+			err = cl.SetMounts(ctx, app, mounts)
+		}
+		if err != nil {
+			return c.fail("Não consegui gravar "+name+" de "+c.target(app), err)
+		}
+		what := strings.Join(vals, " ")
+		if what == "" {
+			what = "(nenhum)"
+		}
+		c.ui().Success("%s de %s: %s", name, c.err.bold(c.target(app)), c.err.accent(what))
+		return 0
+	}
+}
+
+// certs roda NO SERVIDOR: lê os arquivos e fala direto com o swarm local.
+// Certificado e chave nunca passam pela API HTTP nem pelo MCP, por isso
+// este comando não usa connect().
+func (c *cli) certs(ctx context.Context, args []string) int {
+	fs := c.flags("certs")
+	data := fs.String("data", defaultDataDir, "")
+	certFile := fs.String("cert", "", "")
+	keyFile := fs.String("key", "", "")
+	asJSON := fs.Bool("json", false, "")
+	pos, _, err := parse(fs, args, 2)
+	if err != nil || len(pos) != 2 {
+		return c.usage("certs", err)
+	}
+	ref := swarm.Ref{App: pos[1], Env: cmp.Or(c.env, swarm.DefaultEnv)}
+	if !ref.Valid() {
+		return c.usage("certs", errors.New("app ou ambiente inválido"))
+	}
+	run := c.swarmRunner
+	if run == nil {
+		run = swarm.LocalRunner{}
+	}
+	sc := swarm.NewClient(run, *data)
+	// Os erros tipados do swarm (par trocado, domínio não coberto, vencido,
+	// ambiente inexistente) saem com a mensagem do catálogo.
+	fail := func(title string, err error) int { return c.fail(title, errors.New(errMsg(langPT, err))) }
+	switch pos[0] {
+	case "set":
+		if *certFile == "" || *keyFile == "" {
+			return c.usage("certs", errors.New("informe --cert e --key"))
+		}
+		crt, err := os.ReadFile(*certFile)
+		if err != nil {
+			return c.fail("Não consegui ler o certificado", err)
+		}
+		key, err := os.ReadFile(*keyFile)
+		if err != nil {
+			return c.fail("Não consegui ler a chave", err)
+		}
+		if err := sc.SetCert(ctx, ref, crt, key); err != nil {
+			return fail("Certificado de "+ref.Service()+" recusado", err)
+		}
+		c.ui().Success("Certificado próprio instalado em %s", c.err.bold(ref.Service()))
+	case "remove":
+		if err := sc.RemoveCert(ctx, ref); err != nil {
+			return fail("Não consegui remover o certificado de "+ref.Service(), err)
+		}
+		c.ui().Success("%s voltou ao certificado automático", c.err.bold(ref.Service()))
+	case "show":
+		ssl, err := sc.ShowCert(ctx, ref)
+		if err != nil {
+			return fail("Não consegui ler o certificado de "+ref.Service(), err)
+		}
+		if *asJSON {
+			return c.printJSON(ssl)
+		}
+		dash := func(v string) string { return cmp.Or(v, "—") }
+		c.out.box(c.stdout, ref.Service(), [][2]string{
+			{"tipo", ssl.Kind}, {"domínios", dash(strings.Join(ssl.Hostnames, " "))},
+			{"emissor", dash(ssl.Issuer)}, {"vence", dash(ssl.ExpiresAt)},
+		})
+	default:
+		return c.usage("certs", nil)
+	}
 	return 0
 }
 
@@ -817,7 +1137,7 @@ func (c *cli) release(ctx context.Context, args []string) int {
 		return 1
 	}
 	u := c.ui()
-	u.Header("release", o.App+" · "+cl.URL)
+	u.Header("release", c.target(o.App)+" · "+cl.URL)
 	o.Reporter, o.Runner, o.PollInterval = u, c.runner, c.poll
 	res, err := cl.Release(ctx, o)
 	if res.Tag != "" {

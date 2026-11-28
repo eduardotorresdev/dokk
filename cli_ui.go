@@ -620,6 +620,8 @@ func cliHint(err error) string {
 		return "informe o repositório da imagem com --image"
 	case client.AdviceUnreachable:
 		return "confira se o painel está no ar e a URL (`dokk whoami`)"
+	case client.AdviceEnvNotFound:
+		return "ambientes disponíveis: " + strings.Join(client.AvailableEnvs(err), ", ") + " (escolha com --env)"
 	}
 	return ""
 }

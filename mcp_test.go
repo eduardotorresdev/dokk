@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -62,12 +63,20 @@ func TestMCPHandshakeAndList(t *testing.T) {
 	if ins, _ := init["instructions"].(string); !strings.Contains(ins, "create_release") || !strings.Contains(ins, "skip_hooks") {
 		t.Errorf("instructions = %q", ins)
 	}
+	for _, want := range []string{"prod", "<app>-<env>", "Caddy", "dokk certs", "Tudo é uma app"} {
+		if !strings.Contains(init["instructions"].(string), want) {
+			t.Errorf("instructions sem %q", want)
+		}
+	}
+	if strings.Contains(strings.ToLower(init["instructions"].(string)), "dokku") {
+		t.Error("instructions fala de Dokku")
+	}
 	tools := byID(msgs, 2)["result"].(map[string]any)["tools"].([]any)
 	names := []string{}
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_apps,app_status,list_releases,create_release,install_release,rollback_release,build_log,app_logs,start_app,stop_app,restart_app,exec,config,login" {
+	if strings.Join(names, ",") != "list_apps,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,start_app,stop_app,restart_app,exec,set_domains,set_port,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
 		t.Errorf("tools = %v", names)
 	}
 	if byID(msgs, 3)["error"] == nil {
@@ -168,5 +177,70 @@ func TestReleaseCmdExitCodes(t *testing.T) {
 	defer srv.Close()
 	if r := runCmd(t, srv, false, "release", "--app", "web"); r.code != 1 || !strings.Contains(r.stderr, "app não encontrada") || !strings.Contains(r.stderr, "dokk apps") {
 		t.Errorf("code %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+// Toda tool de app aceita env (opcional), e ele chega ao servidor.
+func TestMCPEnvAndNetworkTools(t *testing.T) {
+	for _, tl := range mcpTools {
+		sch := tl["inputSchema"].(map[string]any)
+		props := sch["properties"].(map[string]any)
+		if _, isApp := props["app"]; isApp && tl["name"] != "list_envs" {
+			if _, ok := props["env"]; !ok {
+				t.Errorf("%s sem env", tl["name"])
+			}
+		}
+		req, _ := sch["required"].([]string)
+		if n := tl["name"].(string); n != "create_env" && n != "remove_env" && strings.Contains(strings.Join(req, ","), "env") {
+			t.Errorf("%s: env obrigatório", n)
+		}
+	}
+	rec := &recPanel{}
+	srv := rec.server(t)
+	s := &mcpServer{client: &client.Client{URL: srv.URL, Token: "t"}}
+	call := func(id int, name, args string) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, args)
+	}
+	msgs := mcpRun(t, s,
+		call(1, "app_logs", `{"app":"web","env":"qa"}`),
+		call(2, "app_logs", `{"app":"web","env":"stg"}`),
+		call(3, "connect_network", `{"network":"shared","app":"web","env":"qa"}`),
+		call(4, "remove_env", `{"app":"web","env":"qa"}`),
+		call(5, "create_env", `{"app":"web","env":"stg"}`),
+		call(6, "set_domains", `{"app":"web","domains":["a.example.com"]}`),
+		call(7, "rollback_release", `{"app":"web","env":"qa","version_id":"v1","dir":"`+t.TempDir()+`"}`),
+		call(8, "list_networks", `{}`),
+		call(9, "set_cert", `{"app":"web"}`),
+	)
+	text := func(id float64) (string, bool) {
+		r := byID(msgs, id)["result"].(map[string]any)
+		return r["content"].([]any)[0].(map[string]any)["text"].(string), r["isError"] == true
+	}
+	for id, want := range map[float64]string{2: "prod, qa", 4: `"web-qa"`, 9: "Tool desconhecida"} {
+		if txt, isErr := text(id); !isErr || !strings.Contains(txt, want) {
+			t.Errorf("id %v = %q (erro %v), quer erro com %q", id, txt, isErr, want)
+		}
+	}
+	for _, id := range []float64{1, 3, 5, 6, 7, 8} {
+		if txt, isErr := text(id); isErr {
+			t.Errorf("id %v falhou: %s", id, txt)
+		}
+	}
+	if txt, _ := text(8); !strings.Contains(txt, "web-qa") {
+		t.Errorf("list_networks = %q", txt)
+	}
+	for _, want := range []string{
+		"GET /api/apps/web/logs?lines=200&env=qa",
+		`POST /api/networks/shared/connect {"app":"web","env":"qa"}`,
+		`POST /api/apps/web/envs {"name":"stg"}`,
+		`PUT /api/apps/web/domains {"domains":["a.example.com"]}`,
+		`POST /api/apps/web/rollback?env=qa {"version":"v1"}`,
+	} {
+		if !rec.saw(want) {
+			t.Errorf("faltou %q em\n%s", want, strings.Join(rec.reqs, "\n"))
+		}
+	}
+	if rec.saw("DELETE") {
+		t.Errorf("remove_env sem confirm chegou ao servidor: %v", rec.reqs)
 	}
 }
