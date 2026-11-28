@@ -144,7 +144,7 @@ Apps with a volume update **stop-first**: the old container stops before the new
 
 ## Domains, port and volumes
 
-Each environment has its own domains, container port and volumes. Domains and port are in the app's Settings tab; on the CLI (all take `--env <env>`):
+Each environment has its own domains, container port and volumes. Domains and port are in the app's Settings tab. The panel shows an app's volumes but has no editor for them: give an app a volume with `dokk mounts set <app> host:container[:ro]` or `PUT /api/apps/{name}/mounts` (`{"mounts":[{"host":"/srv/data","container":"/data","readonly":false}]}`). On the CLI (all take `--env <env>`):
 
 ```sh
 dokk domains set web app.example.com www.example.com   # replaces the list; no domain removes them all
@@ -154,7 +154,7 @@ dokk mounts set web /srv/data:/data /srv/conf:/conf:ro # host:container[:ro]; re
 
 ## HTTPS and certificates
 
-Caddy issues and renews Let's Encrypt certificates for each domain automatically; there is nothing to schedule. The panel shows the certificate type (Let's Encrypt or custom) and its expiry, read-only.
+Caddy issues and renews Let's Encrypt certificates for each domain automatically; there is nothing to schedule. The panel shows the certificate type (Let's Encrypt or custom) and its expiry, read-only. A domain whose public DNS does not point to the server yet (and with no custom certificate) is redirected from port 80 to HTTPS and fails the TLS handshake until a certificate exists; other apps are not affected.
 
 A custom certificate is set **only on the server**, from the CLI; the panel, the API and the MCP never receive a private key:
 
@@ -223,6 +223,10 @@ curl -fsSL https://eduardotorresdev.github.io/dokk/install.sh | sudo sh
 ```
 
 Pin a version with `DOKK_VERSION=vX.Y.Z` if you need to roll back.
+
+### Migrating from the Dokku-based dokk
+
+Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt).
 
 ## Uninstall
 

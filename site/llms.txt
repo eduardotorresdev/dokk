@@ -103,6 +103,127 @@ Precedence: `builder` argument / `--builder` > `DOKK_BUILDER` > `~/.config/dokk/
 - Panel on a sub-path behind a proxy (`https://host/panel`): server flag `-base-path /panel` / `DOKK_BASE_PATH`; the proxy keeps the prefix. Clients use the full URL: `dokk login https://host/panel`.
 - Each app is linked to one repository in its Settings tab, with a tag format such as `v{version}` or `back@{version}` (monorepos).
 
+## Migrating from the Dokku-based dokk
+
+Earlier versions of dokk were a panel over Dokku. This version runs apps as Docker Swarm services behind Caddy and never calls the `dokku` binary. There is no importer: nothing is read from the old installation. An agent migrates by reading the old server and recreating each app with the commands below. Work one app at a time, databases first, and do not touch the old app until the new one is verified. Ask the user before every step that stops something or changes DNS.
+
+The `dokku …` commands below run on the OLD server and are only a reference to read it; their names vary between Dokku versions and plugins, so confirm each with `dokku help` (or `dokku <plugin>:help`) before relying on it. Everything else is the new dokk.
+
+### 1. Inventory (old server, read-only)
+
+For each app from `dokku apps:list`, write down:
+
+- Image: `dokku git:report <app>` (source image, when the app was deployed from an image) or `docker inspect` on the running container (`docker ps --filter label=com.dokku.app-name=<app>`; confirm the label on your version). If the image exists only on the old server (`dokku/<app>:latest`, built by git push or a buildpack), it must be pushed to a registry first: `docker tag` + `docker push`, or build it from a Dockerfile. The new dokk only pulls images.
+- Variables: `dokku config:export <app>` (or `dokku config:show <app>`). The output contains secrets: keep it out of logs and chat.
+- Domains: `dokku domains:report <app>`.
+- Container port: `dokku ports:report <app>` (older versions: `dokku proxy:ports <app>`). You need the container side of the mapping, e.g. `5000` in `http:80:5000`.
+- Volumes: `dokku storage:report <app>` (host path, container path, options).
+- Certificate: `dokku certs:report <app>`. Note whether it is a custom one (you need its `.crt` and `.key` files) or Let's Encrypt (nothing to carry).
+- Databases and other services: per plugin, `dokku <db>:list`, `dokku <db>:info <service>` (version, DSN), `dokku <db>:links <service>` (which apps use it). `<db>` is `postgres`, `mysql`, `redis`…
+- Processes: the new dokk routes traffic to one container port per environment. An app with several process types (web + worker) becomes one app per process, when the image can start each one by itself.
+
+### 2. Map to the new model
+
+| Old | New |
+| --- | --- |
+| App | App + environment `prod`. App name: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`. Environment name: `^[a-z0-9]{1,16}$` |
+| A second app used as staging (`web-qa`) | Optionally environment `qa` of the app `web` |
+| Database service (plugin) | An ordinary app from the official image (`postgres:17`…), with a volume and no domain |
+| Link (`DATABASE_URL` injected by the plugin) | A variable you set yourself + a shared network. Inside it the database answers at `<app>-<env>`, e.g. `postgres://user:pass@pg-prod:5432/db` |
+| App network | Each app environment is alone in its own network; apps only reach each other through a shared network |
+| nginx + letsencrypt plugin | Caddy. HTTPS is automatic once the domain's DNS points to the server |
+| Storage mount | `host:container[:ro]` on the environment |
+
+In the exported variables: drop the ones the old system injected (`DOKKU_*`, `GIT_REV`), and rewrite every URL that points to an old service host (`dokku-postgres-<service>`) to the new `<app>-<env>` name. Keys must match `^[A-Za-z_][A-Za-z0-9_]*$`.
+
+### 3. Recreate on the new dokk
+
+One-time, done by a person in the panel: install the server (see the README), finish the onboarding, sign in to private registries, and create an API token (Settings; shown once, starts with `dokk_`). Then `dokk login <url>` or `DOKK_URL` + `DOKK_TOKEN`.
+
+There is no CLI command or MCP tool to create an app or set its variables. Use the panel or the HTTP API with `Authorization: Bearer dokk_…`. Per-environment routes take `?env=<env>` (default `prod`).
+
+Database first (example: Postgres), then the app:
+
+```sh
+# 1. create the app without an image: nothing runs yet, variables included
+curl -fsS -X POST "$DOKK_URL/api/apps" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"pg","port":5432,"env":{"POSTGRES_PASSWORD":"…"}}'
+
+# 2. volume and no domain, before the first start
+dokk mounts set pg /var/lib/dokk/storage/pg/data:/var/lib/postgresql/data
+dokk domains set pg
+
+# 3. first deploy
+curl -fsS -X POST "$DOKK_URL/api/apps/pg/deploy" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
+  -d '{"image":"postgres:17"}'
+dokk status pg            # wait until healthy
+
+# 4. the app, same order; then the shared network
+curl -fsS -X POST "$DOKK_URL/api/apps" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"web","port":5000,"env":{"DATABASE_URL":"postgres://user:pass@pg-prod:5432/db"}}'
+dokk mounts set web /var/lib/dokk/storage/web/uploads:/app/uploads
+dokk network create webnet
+dokk network connect webnet pg
+dokk network connect webnet web
+```
+
+- `POST /api/apps` body: `name`, `image?`, `port?`, `env?` (the variables). With `image` it deploys right away; without it, deploy later with `POST /api/apps/{name}/deploy` `{"image":"repo:tag"}`. Creating without an image lets you set volumes and restore data before the first start.
+- One variable later: `PUT /api/apps/{name}/config/{key}` with `{"value":"…"}`; remove with `DELETE /api/apps/{name}/config/{key}`; read with `GET /api/apps/{name}/config`.
+- Volumes over the API: `PUT /api/apps/{name}/mounts` with `{"mounts":[{"host":"/abs/path","container":"/abs/path","readonly":false}]}` (replaces the list). `host` is an absolute path on the server or a Docker volume name.
+- Use the same major version of the database image as the old service (`dokku <db>:info`).
+- Later versions of the image: `dokk install <app> <tag>`; history and going back: `dokk versions <app>`, `dokk rollback <app> --version <id>`.
+- A new app gets the default domain `<app>.<global domain>` (`<app>-<env>.<global domain>` outside `prod`) when the panel has a global domain; that is why the database gets `dokk domains set pg` with no domain before its first start. Leave the public domains for the cutover (step 6) and test on the default one until then. `dokk domains set` replaces the whole list: repeat the default domain in it if you want to keep it.
+- Other environments: `dokk env create <app> <env>`, then the same commands with `--env <env>` (API: `?env=<env>`).
+
+### 4. Data (manual, per app)
+
+Nothing is copied for you. Decide with the user when writes stop on the old app: everything written there after the dump or the copy is lost at cutover. For a consistent copy, stop the old app (`dokku ps:stop <app>`) or put it in maintenance first; that is downtime, so ask.
+
+- Database: dump on the old server with the plugin (`dokku postgres:export <service> > pg.dump`; confirm the format in `dokku postgres:help`, for Postgres it is `pg_dump` custom format) or with the database's own tool. Copy the file into a host path that is mounted in the new database app (for example a second mount `/var/lib/dokk/storage/pg/import:/import`), then restore from inside the container: `dokk exec pg -- pg_restore -U postgres -d db --no-owner /import/pg.dump`. `dokk exec` does not forward stdin, so a dump cannot be piped into it: restore from a file. Roles, extensions and database names are not created by the restore unless the dump has them: create them first with `dokk exec pg -- psql …`.
+- Files: copy the old storage directory (the host path from `dokku storage:report`, usually under `/var/lib/dokku/data/storage/`) to the host path given to `dokk mounts set`, with `rsync -a` to keep owners and modes, while the new app is stopped (`dokk stop <app>`) or before its first deploy. On the same server you may point the mount at the existing directory instead of copying; then the old and the new app must never run at the same time.
+- Check after restoring: row counts or a known record, file counts and sizes, and that the app starts (`dokk logs <app>`).
+- Not carried at all: container filesystems outside volumes, the old app's logs, in-memory data (a Redis without persistence).
+
+### 5. Certificates
+
+- Let's Encrypt: nothing to carry. Caddy issues a new certificate by itself when the domain is set on the app and its DNS points to the new server.
+- Custom certificate: only on the NEW SERVER's shell, never through the API or MCP: `dokk certs set <app> --cert <file> --key <file> [--env <env>]`; check with `dokk certs show <app>`. Copy the `.crt` and `.key` from the old server over SSH, and delete the copies afterwards. Setting it before the DNS switch makes the first request after the switch already valid.
+- A domain set on an app while its public DNS does not point to this server (and with no custom certificate): Caddy redirects port 80 to HTTPS and the TLS handshake fails until a certificate exists. Only that domain is affected; other apps keep working. It resolves by itself after the DNS points here.
+
+### 6. Cutover
+
+Ports 80 and 443 can belong to one proxy only: the old one (nginx, or the Dokku container when it was installed in Docker) or the new one (the `dokk-caddy` container). Lower the DNS TTL of the domains a day before.
+
+New server (recommended; both run side by side):
+
+1. Everything from steps 3 to 5 is done and verified on the new server on the default domains (with a custom certificate already set, also `curl --resolve app.example.com:443:<new-ip> https://app.example.com/` after `dokk domains set`).
+2. Stop writes on the old app, take the final dump/copy, restore (step 4).
+3. `dokk domains set <app> app.example.com …`, then point the DNS records to the new server.
+4. Verify: `dokk status <app>` healthy, `curl -I https://app.example.com/` answers with a valid certificate, `dokk logs <app>` clean.
+5. Go back: point the DNS to the old server again and start the old app. Data written on the new server after the switch is not on the old one.
+
+Same server (one cutover for ALL apps, with downtime):
+
+1. Before the window: the inventory, every image pushed to a registry, a rehearsal of the dump and restore, and a copy of the old binary (`/usr/local/bin/dokk`) and of `/var/lib/dokk`. The server install replaces the binary and the `dokk` systemd service of the old panel; the old apps keep running, they do not depend on the panel.
+2. The onboarding step "Server" starts Caddy on 80/443 and fails while the old proxy holds them. So the window starts here: stop writes, take the final dumps, stop the old apps and the old proxy (`dokku ps:stop --all`, then `systemctl stop nginx && systemctl disable nginx` on a host install; for a Docker install, stop the Dokku container), then run the onboarding.
+3. Recreate each app (steps 3 to 5), databases first, and `dokk domains set` for each. The DNS does not change, so certificates are issued right away. Every app is down from step 2 until it is recreated.
+4. Verify as above.
+5. Go back: `docker stop dokk-caddy`, stop the new apps that share a data directory with an old one (`dokk stop <app>`), start the old proxy and the old apps (`systemctl enable --now nginx`, `dokku ps:start --all`), put the old binary back if the old panel is needed. Data written meanwhile stays in the new apps.
+
+Keep the old apps stopped, not destroyed, until the user confirms. Removing them (`dokku apps:destroy`, `dokku <db>:destroy`) deletes their data and is the user's decision.
+
+### 7. What does not migrate, and limits
+
+- Deploy history and versions: the new history starts at the first deploy; `dokk rollback` cannot reach a version from before the migration (install its tag with `dokk install` if the image is still in the registry).
+- Git-push, Dockerfile and buildpack deploys: the new dokk deploys Docker images only. Build elsewhere (`dokk release` on the client, or CI) and push to a registry.
+- Plugins and their features: database services, scheduled backups, cron, per-app nginx configuration, process scaling, resource limits, checks files. Recreate what you need by hand; anything without an equivalent above has none today.
+- Single node only: one server, no multi-node scheduling.
+- Apps with a volume update stop-first: a few seconds of downtime on each deploy.
+- Registry logins, the repository link of each app (GitHub/GitLab) and `dokk.yml` hooks that call `dokku` or assume the old service names: sign in again, link again in the app's Settings tab, review the hooks.
+- Users, API tokens and 2FA of the old installation: not covered by this guide yet. Assume the superuser and the API tokens (CI `DOKK_TOKEN`, saved `dokk login` credentials) must be created again on a new server.
+
+<!-- TODO(revisar após a Fase 3): usuários, tokens e 2FA na migração -->
+
 ## More
 
 - [README](https://github.com/eduardotorresdev/dokk/blob/main/README.md): server install, flags, systemd, security, every CLI command
