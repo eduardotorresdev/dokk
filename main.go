@@ -158,6 +158,7 @@ func main() {
 	a.prefs = p
 	appRoutes(ctx, mux, client, monitor, actions, releases, digestTags, a)
 	userRoutes(mux, a)
+	twoFactorRoutes(mux, a)
 	prefsRoutes(mux, p)
 	newOnboarding(*dataDir, client, monitor).routes(mux)
 	registryRoutes(mux, client, monitor)

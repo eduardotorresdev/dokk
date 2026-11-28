@@ -54,6 +54,7 @@ func newPanel(t *testing.T) *panel {
 	a.prefs = loadPrefs(filepath.Join(client.DataDir, "prefs.json"))
 	a.tokens, _ = loadTokens(filepath.Join(client.DataDir, "tokens.json"))
 	userRoutes(mux, a)
+	twoFactorRoutes(mux, a)
 	tokenRoutes(mux, a, a.tokens)
 	// As rotas de app que o apiFixture não registra (exec e repositório).
 	monitor := swarm.NewMonitor(client, time.Hour)
@@ -192,6 +193,7 @@ func TestRoutePolicyTable(t *testing.T) {
 	order := []string{"", "nobody", "viewer", "operator", "admin"}
 	want := map[access][5]int{
 		accPublic:     {204, 204, 204, 204, 204},
+		accEnroll:     {401, 204, 204, 204, 204},
 		accAuth:       {401, 204, 204, 204, 204},
 		accAppView:    {401, 404, 204, 204, 204},
 		accAppOperate: {401, 404, 403, 204, 204},
@@ -352,7 +354,7 @@ func TestViewAndOperateLimits(t *testing.T) {
 	// Toda rota que muda estado: 403 para quem só vê (de app ou de admin).
 	for pattern, need := range routePolicy {
 		method, path, _ := strings.Cut(pattern, " ")
-		if method == "GET" || need == accPublic || need == accAuth {
+		if method == "GET" || need == accPublic || need == accAuth || need == accEnroll {
 			continue
 		}
 		path = strings.NewReplacer("{name}", "web", "{key}", "K", "{id}", "x", "{env}", "qa", "{action}", "restart").Replace(path)

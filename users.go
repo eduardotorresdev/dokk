@@ -46,6 +46,15 @@ type user struct {
 	SessionKey []byte            `json:"session-key"`
 	Grants     map[string]string `json:"grants,omitempty"` // app → view|operate (só membro)
 	CreatedAt  time.Time         `json:"created-at"`
+
+	// 2FA (twofactor.go). Ter 2FA é ter o TOTP ligado; as chaves de segurança
+	// e os códigos de recuperação só existem junto com ele. Estes campos são
+	// sempre trocados por inteiro, nunca alterados no lugar (snapshot).
+	TOTPSecret  []byte        `json:"totp-secret,omitempty"`
+	TOTPStep    int64         `json:"totp-step,omitempty"`    // último passo aceito: código repetido é recusado
+	TOTPPending []byte        `json:"totp-pending,omitempty"` // segredo esperando o primeiro código
+	Recovery    []string      `json:"recovery,omitempty"`     // sha256 dos códigos de recuperação não usados
+	Keys        []securityKey `json:"security-keys,omitempty"`
 }
 
 // invite: do link só o sha256 fica no disco; vale uma vez, por inviteTTL.
@@ -61,6 +70,8 @@ type invite struct {
 type usersFile struct {
 	Users   []user   `json:"users"`
 	Invites []invite `json:"invites,omitempty"`
+	// Require2FA: o admin exige 2FA de todos; quem não tem só consegue se inscrever.
+	Require2FA bool `json:"require-2fa,omitempty"`
 }
 
 var (
@@ -378,6 +389,7 @@ type userOut struct {
 	Role      string            `json:"role"`
 	Grants    map[string]string `json:"grants"`
 	CreatedAt time.Time         `json:"createdAt"`
+	TwoFactor bool              `json:"twoFactor"`
 }
 
 type inviteOut struct {
@@ -412,8 +424,8 @@ func findInvite(db usersFile, raw string, now time.Time) int {
 
 // userRoutes: gestão de usuários e convites (admin, pela sessão do
 // navegador), aceite do convite (público, quem tem o link) e troca da
-// própria senha. Redefinir a senha de outro usuário não existe na API: só
-// `dokk user reset-password`, no servidor.
+// própria senha. Redefinir a senha ou o 2FA de outro usuário não existe na
+// API: só `dokk user reset-password` e `dokk user reset-2fa`, no servidor.
 func userRoutes(mux *http.ServeMux, a *auth) {
 	fail := func(w http.ResponseWriter, r *http.Request, err error) {
 		switch {
@@ -438,7 +450,7 @@ func userRoutes(mux *http.ServeMux, a *auth) {
 		db := a.snapshot()
 		users, invites := []userOut{}, []inviteOut{}
 		for _, u := range db.Users {
-			users = append(users, userOut{u.ID, u.Name, u.Email, u.Role, grantsOut(u.Grants), u.CreatedAt})
+			users = append(users, userOut{u.ID, u.Name, u.Email, u.Role, grantsOut(u.Grants), u.CreatedAt, u.has2FA()})
 		}
 		for _, i := range db.Invites {
 			if a.now().Before(i.ExpiresAt) {
@@ -446,7 +458,7 @@ func userRoutes(mux *http.ServeMux, a *auth) {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]any{"users": users, "invites": invites})
+		writeJSON(w, http.StatusOK, map[string]any{"users": users, "invites": invites, "require2fa": db.Require2FA})
 	})
 
 	mux.HandleFunc("PUT /api/users/{id}", func(w http.ResponseWriter, r *http.Request) {

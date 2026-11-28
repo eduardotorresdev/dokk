@@ -39,8 +39,10 @@ type auth struct {
 	db      usersFile
 	stamp   fileStamp // users.json como foi lido: outro processo (dokk user) pode regravar
 	limiter *loginLimiter
-	prefs   *prefs      // idioma salvo; main.go liga depois do newAuth
-	tokens  *tokenStore // tokens de API (Bearer); main.go liga depois do newAuth
+	waMu    sync.Mutex
+	wa      map[string]ceremony // cerimônias WebAuthn em andamento (twofactor.go)
+	prefs   *prefs              // idioma salvo; main.go liga depois do newAuth
+	tokens  *tokenStore         // tokens de API (Bearer); main.go liga depois do newAuth
 	now     func() time.Time
 }
 
@@ -135,7 +137,8 @@ func (a *auth) identify(r *http.Request) *user {
 		if !ok {
 			return nil
 		}
-		if u := a.byID(t.Owner); u != nil && t.Key == keyPrint(u) {
+		// Com 2FA exigido, o token de quem ainda não se inscreveu não vale.
+		if u := a.byID(t.Owner); u != nil && t.Key == keyPrint(u) && !a.mustEnroll(u) {
 			return u
 		}
 		return nil
@@ -241,6 +244,9 @@ func (a *auth) setup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, userJSON(u))
 }
 
+// failDelay atrasa a resposta de uma senha ou código errado.
+var failDelay = 400 * time.Millisecond
+
 // dummySalt iguala o tempo do login de um e-mail que não existe.
 var dummySalt = randomBytes(16)
 
@@ -266,19 +272,28 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if subtle.ConstantTimeCompare(hashPassword(body.Password, salt), hash) != 1 || u == nil {
 		a.limiter.fail(ip)
-		time.Sleep(400 * time.Millisecond)
+		time.Sleep(failDelay)
 		writeError(w, r, http.StatusUnauthorized, "err.badCredentials")
 		return
 	}
-	a.limiter.reset(ip)
 	a.finishLogin(w, r, u)
 }
 
-// finishLogin roda com a senha já conferida. É o ponto do segundo passo
-// (2FA): em vez de abrir a sessão aqui, responder com um desafio pendente e
-// só chamar startSession quando ele for cumprido. As falhas do segundo passo
-// devem contar no mesmo a.limiter (por IP) do login.
+// finishLogin roda com a senha já conferida. Quem tem 2FA NÃO ganha sessão
+// aqui: recebe um desafio curto e só o segundo passo (twofactor.go) chama
+// startSession. A senha certa também não zera o limitador nesse caso: as
+// falhas do segundo passo seguem contando, por IP e por usuário.
 func (a *auth) finishLogin(w http.ResponseWriter, r *http.Request, u *user) {
+	w.Header().Set("Cache-Control", "no-store")
+	if u.has2FA() {
+		methods := []string{"totp", "recovery"}
+		if _, rpid, ok := relyingParty(r); ok && len((waUser{u, rpid}).WebAuthnCredentials()) > 0 {
+			methods = append(methods, "webauthn")
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"twoFactor": true, "challenge": a.signChallenge(u), "methods": methods})
+		return
+	}
+	a.limiter.reset(clientIP(r))
 	a.startSession(w, r, u)
 	writeJSON(w, http.StatusOK, userJSON(u))
 }
@@ -304,6 +319,16 @@ func (a *auth) session(w http.ResponseWriter, r *http.Request) {
 	}
 	body := userJSON(u)
 	body["lang"] = lang
+	// 2FA: se tem, com quais fatores, e se a inscrição é obrigatória (a
+	// sessão então só serve para se inscrever).
+	factors := []string{}
+	if u.has2FA() {
+		factors = append(factors, "totp")
+	}
+	if len(u.Keys) > 0 {
+		factors = append(factors, "webauthn")
+	}
+	body["twoFactor"], body["factors"], body["mustEnroll"] = u.has2FA(), factors, a.mustEnroll(u)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, body)
 }

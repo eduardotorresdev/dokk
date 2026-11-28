@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"dokk/swarm"
 )
@@ -19,7 +21,8 @@ type access int
 
 const (
 	accPublic     access = iota + 1 // sem login
-	accAuth                         // qualquer usuário logado
+	accEnroll                       // logado, mesmo com a inscrição obrigatória no 2FA pendente
+	accAuth                         // qualquer usuário logado (com 2FA, se for exigido)
 	accAppView                      // membro com a app {name} liberada (ver ou operar)
 	accAppOperate                   // membro com operar na app {name}
 	accAdmin                        // só admin
@@ -36,6 +39,23 @@ var routePolicy = map[string]access{
 	"GET /api/session":        accPublic,
 	"POST /api/invite/check":  accPublic, // quem tem o link do convite
 	"POST /api/invite/accept": accPublic,
+	// Segundo passo do login: quem tem o desafio que a senha certa devolveu.
+	// Público, mas com o limitador por IP e por usuário.
+	"POST /api/login/2fa":             accPublic,
+	"POST /api/login/webauthn/begin":  accPublic,
+	"POST /api/login/webauthn/finish": accPublic,
+
+	// 2FA do próprio usuário. Ligar o TOTP é o que a sessão restrita (2FA
+	// exigido e ainda sem) pode fazer; o resto pede a sessão completa.
+	"GET /api/2fa":                  accEnroll,
+	"POST /api/2fa/totp":            accEnroll,
+	"GET /api/2fa/totp/qr":          accEnroll,
+	"POST /api/2fa/totp/confirm":    accEnroll,
+	"DELETE /api/2fa":               accAuth,
+	"POST /api/2fa/recovery":        accAuth,
+	"POST /api/2fa/webauthn/begin":  accAuth,
+	"POST /api/2fa/webauthn/finish": accAuth,
+	"DELETE /api/2fa/webauthn/{id}": accAuth,
 
 	"GET /.well-known/oauth-authorization-server": accPublic,
 	"GET /oauth/authorize":                        accPublic, // a SPA mostra o consentimento
@@ -125,6 +145,7 @@ var routePolicy = map[string]access{
 	"DELETE /api/users/{id}":               accAdmin,
 	"POST /api/invites":                    accAdmin,
 	"DELETE /api/invites/{id}":             accAdmin,
+	"PUT /api/2fa/required":                accAdmin, // exigir 2FA de todos
 }
 
 type userKey struct{}
@@ -154,51 +175,91 @@ func routeApp(pattern string, r *http.Request) string {
 	return ""
 }
 
+// decide é a decisão de acesso de uma rota para quem fez a requisição
+// (status 0 = pode). Vale para o middleware e para quem reconfere uma
+// requisição longa (watchAccess).
+func (a *auth) decide(pattern string, r *http.Request) (u *user, status int, key string) {
+	need, ok := routePolicy[pattern]
+	switch {
+	case ok:
+	case pattern == "" && !strings.HasPrefix(r.URL.Path, "/api/"):
+		need = accPublic // nenhuma rota casa: o 404/405 é do mux
+	default:
+		need = accAdmin
+	}
+	u = a.identify(r)
+	switch {
+	case need == accPublic:
+	case u == nil:
+		return nil, http.StatusUnauthorized, "err.unauthenticated"
+	case need == accEnroll:
+	case a.mustEnroll(u):
+		// 2FA exigido e o usuário ainda sem: a sessão só serve para se inscrever.
+		return u, http.StatusForbidden, "err.enrollRequired"
+	case need == accAuth, u.admin():
+	case need == accAdmin:
+		return u, http.StatusForbidden, "err.forbidden"
+	default:
+		level := u.level(routeApp(pattern, r))
+		if level == "" {
+			return u, http.StatusNotFound, "err.appNotFound"
+		}
+		if need == accAppOperate && level != levelOperate {
+			return u, http.StatusForbidden, "err.forbidden"
+		}
+	}
+	return u, 0, ""
+}
+
 // middleware identifica o usuário e aplica routePolicy antes de qualquer
 // handler.
 func (a *auth) middleware(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
-		need, ok := routePolicy[pattern]
-		api := strings.HasPrefix(r.URL.Path, "/api/")
-		switch {
-		case ok:
-		case pattern == "" && !api:
-			need = accPublic // nenhuma rota casa: o 404/405 é do mux
-		default:
-			need = accAdmin
-		}
-		u := a.identify(r)
+		u, status, key := a.decide(pattern, r)
 		if u != nil {
 			r = withUser(r, u)
 		}
-		switch {
-		case need == accPublic:
-		case u == nil:
-			// Volta do GitHub/GitLab com a sessão vencida: login, não JSON.
-			if !api && r.Method == http.MethodGet {
-				http.Redirect(w, r, panelPath("/login"), http.StatusFound)
-				return
-			}
-			writeError(w, r, http.StatusUnauthorized, "err.unauthenticated")
+		// Volta do GitHub/GitLab com a sessão vencida: login, não JSON.
+		if status == http.StatusUnauthorized && !strings.HasPrefix(r.URL.Path, "/api/") && r.Method == http.MethodGet {
+			http.Redirect(w, r, panelPath("/login"), http.StatusFound)
 			return
-		case need == accAuth, u.admin():
-		case need == accAdmin:
-			writeError(w, r, http.StatusForbidden, "err.forbidden")
+		}
+		if status != 0 {
+			writeError(w, r, status, key)
 			return
-		default:
-			level := u.level(routeApp(pattern, r))
-			if level == "" {
-				writeError(w, r, http.StatusNotFound, "err.appNotFound")
-				return
-			}
-			if need == accAppOperate && level != levelOperate {
-				writeError(w, r, http.StatusForbidden, "err.forbidden")
-				return
-			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// accessRecheck é de quanto em quanto tempo uma requisição longa (logs ao
+// vivo, exec) reconfere o acesso de quem a abriu.
+var accessRecheck = 5 * time.Second
+
+var errAccessRevoked = errors.New("acesso revogado")
+
+// watchAccess devolve um contexto que acaba quando quem abriu a requisição
+// perde o acesso à rota (usuário removido, senha trocada, app tirada dele):
+// a permissão não vale só no instante em que o stream começa.
+func (a *auth) watchAccess(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(r.Context())
+	go func() {
+		t := time.NewTicker(accessRecheck)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if _, status, _ := a.decide(r.Pattern, r); status != 0 {
+					cancel(errAccessRevoked)
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil) }
 }
 
 // visibleApps recorta a lista de apps para o usuário.

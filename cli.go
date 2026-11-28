@@ -62,7 +62,7 @@ var subcommands = map[string][]string{
 	"port":    {"set", "timeout"},
 	"mounts":  {"set"},
 	"certs":   {"set", "remove", "show"},
-	"user":    {"reset-password"},
+	"user":    {"reset-password", "reset-2fa"},
 	"config":  {"get", "set", "unset", "list"},
 	"logs":    {"policy show", "policy set", "policy reset"},
 }
@@ -93,7 +93,7 @@ func init() {
 		{"port", "set <app> <porta> · timeout <app> <duração>   [--env <amb>]", "porta do container que recebe o tráfego (sem ela, com domínio, é a 80, e o deploy exige que ela abra); timeout é o prazo para ela abrir num deploy (padrão 30s, de 5s a 300s, ex. 90s para uma JVM)", setCmd("port")},
 		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos. App com volume atualiza parando antes: alguns segundos fora do ar a cada deploy", setCmd("mounts")},
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
-		{"user", "reset-password <email> [--data <dir>]", "redefine a senha de um usuário e mostra uma senha temporária; roda NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existe pela API nem pelo MCP)", (*cli).user},
+		{"user", "reset-password|reset-2fa <email> [--data <dir>]", "reset-password redefine a senha de um usuário e mostra uma senha temporária; reset-2fa apaga o 2FA dele (TOTP, chaves de segurança e códigos de recuperação). Os dois encerram as sessões e os tokens do usuário e rodam NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existem pela API nem pelo MCP)", (*cli).user},
 		{"config", "get|set|unset builder [valor] · list [--json]", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
 		{"build-log", "<app> <id> [--env <amb>] [--json]", "log de um build", (*cli).buildLog},
 		{"mcp", "", "servidor MCP por stdio (para agentes)", nil},
@@ -1143,10 +1143,10 @@ func (c *cli) certs(ctx context.Context, args []string) int {
 	return 0
 }
 
-// user roda NO SERVIDOR, direto no users.json: redefinir a senha de alguém é
-// fronteira de segurança e não existe pela API. O painel em execução relê o
-// arquivo, e as sessões e os tokens do usuário caem na hora.
-// `dokk user reset-2fa` entra aqui quando o 2FA existir.
+// user roda NO SERVIDOR, direto no users.json: redefinir a senha ou o 2FA de
+// alguém é fronteira de segurança e não existe pela API. O painel em
+// execução relê o arquivo (os dois lados gravam sob a mesma trava), e as
+// sessões e os tokens do usuário caem na hora.
 func (c *cli) user(_ context.Context, args []string) int {
 	fs := c.flags("user")
 	data := fs.String("data", defaultDataDir, "")
@@ -1162,13 +1162,20 @@ func (c *cli) user(_ context.Context, args []string) int {
 	if u == nil {
 		return c.fail("Usuário não encontrado", fmt.Errorf("ninguém com o e-mail %s em %s", pos[1], *data))
 	}
+	// Os tokens antigos deixam de valer (a chave do usuário muda) e saem do arquivo.
+	if a.tokens, err = loadTokens(filepath.Join(*data, "tokens.json")); err != nil {
+		return c.fail("Não consegui ler os tokens de "+*data, err)
+	}
+	if pos[0] == "reset-2fa" {
+		if err := a.reset2FA(u.ID); err != nil {
+			return c.fail("Não consegui gravar o usuário", err)
+		}
+		c.ui().Success("2FA de %s removido (TOTP, chaves de segurança e códigos de recuperação); sessões e tokens dele foram encerrados", c.err.bold(u.Email))
+		return 0
+	}
 	temp := base64.RawURLEncoding.EncodeToString(randomBytes(12))
 	if _, err := a.setPassword(u.ID, temp); err != nil {
 		return c.fail("Não consegui gravar a senha nova", err)
-	}
-	// Os tokens antigos já não valem (a chave do usuário mudou); aqui só saem do arquivo.
-	if tokens, err := loadTokens(filepath.Join(*data, "tokens.json")); err == nil {
-		tokens.removeOwner(u.ID)
 	}
 	c.ui().Success("Senha de %s redefinida; sessões e tokens dele foram encerrados", c.err.bold(u.Email))
 	fmt.Fprintln(c.stderr, "   senha temporária (troque em Configurações depois de entrar):")
