@@ -285,11 +285,64 @@ func TestCreateEnvRollsBackOnProxyFailure(t *testing.T) {
 	s.rules["docker exec dokk-caddy caddy validate"] = "ERR:Error: ambiguous site definition"
 	c := NewClient(s, t.TempDir())
 	var ce *CaddyConfigError
-	if err := c.CreateEnv(context.Background(), Ref{"web", "qa"}); !errors.As(err, &ce) {
+	if err := c.CreateEnv(context.Background(), Ref{"web", "qa"}, false); !errors.As(err, &ce) {
 		t.Fatalf("erro: %v", err)
 	}
 	if !s.called("docker service create") || !contains(s.calls, "docker service rm web-qa") {
 		t.Fatalf("calls: %v", s.calls)
+	}
+}
+
+// created faz o serviço criado aparecer no ls/inspect com os labels do
+// `service create`, para o SyncProxy seguinte ver o que foi criado de fato.
+type created struct {
+	*script
+	t *testing.T
+}
+
+func (f *created) Run(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := f.script.Run(ctx, name, args...)
+	if len(args) > 1 && args[0] == "service" && args[1] == "create" {
+		labels := map[string]string{}
+		for i, a := range args[:len(args)-1] {
+			if k, v, ok := strings.Cut(args[i+1], "="); a == "--label" && ok {
+				labels[k] = v
+			}
+		}
+		r := Ref{labels[LabelApp], labels[LabelEnv]}
+		f.mu.Lock()
+		f.rules["docker service ls"] = r.Service() + " 0/0\n"
+		f.rules["docker service inspect"] = svcJSON(f.t, r, labels, "")
+		f.mu.Unlock()
+	}
+	return out, err
+}
+
+// Criar com noDomain: sem label de domínio, sem site no Caddyfile e o Caddy
+// fora da rede da app. Sem a opção, o domínio padrão de sempre.
+func TestCreateEnvNoDomain(t *testing.T) {
+	for _, noDomain := range []bool{false, true} {
+		s := &script{rules: map[string]string{
+			"docker service inspect":               "ERR:no such service",
+			"docker inspect -f {{.State.Running}}": "true\n",
+			"docker inspect -f {{json":             "{}",
+		}}
+		dir := t.TempDir()
+		c := NewClient(&created{s, t}, dir)
+		ctx := context.Background()
+		must(t, c.SaveSettings(ctx, Settings{Domain: "example.com"}))
+		must(t, c.CreateEnv(ctx, Ref{"pg", "prod"}, noDomain))
+		cf, err := os.ReadFile(filepath.Join(dir, "caddy", "etc", "Caddyfile"))
+		must(t, err)
+		label := false
+		for _, call := range s.calls {
+			label = label || strings.HasPrefix(call, "docker service create") && strings.Contains(call, LabelDomains+"=pg.example.com")
+		}
+		site := strings.Contains(string(cf), "pg.example.com") && strings.Contains(string(cf), "pg-prod")
+		connected := s.called("docker network connect dokk-pg-prod " + CaddyContainer)
+		if want := !noDomain; label != want || site != want || connected != want || (noDomain && (strings.Contains(strings.Join(s.calls, "\n"), LabelDomains) || s.called("docker network connect"))) {
+			t.Errorf("noDomain=%v: label=%v site=%v connected=%v\nCaddyfile:\n%s\ncalls: %v", noDomain, label, site, connected, cf, s.calls)
+		}
 	}
 }
 
@@ -897,7 +950,7 @@ func TestCreateEnvRetriesWhenOldNetworkIsVanishing(t *testing.T) {
 	createRetry = time.Millisecond
 	s := &script{rules: map[string]string{"docker service inspect": "ERR:no such service", "docker inspect": "ERR:no such container"}}
 	c := NewClient(&flaky{script: s, prefix: "docker service create", err: "Error response from daemon: network zn7vpac not found", n: 1}, t.TempDir())
-	must(t, c.CreateEnv(context.Background(), Ref{"b", "prod"}))
+	must(t, c.CreateEnv(context.Background(), Ref{"b", "prod"}, false))
 	creates, nets := 0, 0
 	for _, call := range s.calls {
 		if strings.HasPrefix(call, "docker service create") {

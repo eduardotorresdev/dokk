@@ -629,7 +629,7 @@ export function onboarding() {
         const s = data.status
         const domain = s["global-domains"]?.[0] || ""
         const envRows = store({ list: [{ key: "", value: "" }] })
-        const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", nameError: null })
+        const ui = store({ image: data.image, name: data.app || nameFromImage(data.image), nameEdited: !!data.app, port: "", nameError: null, noDomain: false })
 
         const submit = async (e) => {
             e.preventDefault()
@@ -655,7 +655,7 @@ export function onboarding() {
                     startDeploy(name, image, "")
                     return
                 }
-                const res = await call("POST", "/api/apps", { name, image, port: Number(ui.port) || 0, env })
+                const res = await call("POST", "/api/apps", { name, image, port: Number(ui.port) || 0, env, "no-domain": ui.noDomain })
                 if (res.ok) {
                     data.created = true
                     startDeploy(name, image, "")
@@ -698,9 +698,14 @@ export function onboarding() {
                 }),
                 t.small({
                     className: () => ui.nameError ? "form-error" : "muted",
-                    hidden: () => !ui.nameError && !(domain && ui.name),
+                    hidden: () => !ui.nameError && !(domain && ui.name && !ui.noDomain),
                     textContent: () => ui.nameError ? errText(ui.nameError) : tr("onboarding.app.address", { host: `${ui.name}.${domain}` }),
                 }),
+            ),
+            // Sem domínio global não há domínio padrão: nada a escolher.
+            data.created || !domain ? null : t.label({ className: "field-check" },
+                t.input({ type: "checkbox", checked: () => ui.noDomain, onchange: (e) => ui.noDomain = e.target.checked }),
+                t.span({ textContent: () => tr("onboarding.app.noDomain.label") }),
             ),
             data.created ? null : t.label({ className: "field" },
                 t.span({ textContent: () => tr("onboarding.app.port.label") }),

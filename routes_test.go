@@ -334,6 +334,29 @@ func TestCreateAppEnv(t *testing.T) {
 	}
 }
 
+// "no-domain" no corpo cria app e ambiente sem o domínio padrão; sem o campo,
+// o domínio padrão de sempre.
+func TestCreateNoDomain(t *testing.T) {
+	mux, run, _, client := apiFixture(t)
+	if err := client.SaveSettings(context.Background(), swarm.Settings{Domain: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ path, body, service, domain string }{
+		{"/api/apps", `{"name":"pg","no-domain":true}`, "pg-prod", ""},
+		{"/api/apps", `{"name":"site"}`, "site-prod", "site.example.com"},
+		{"/api/apps/web/envs", `{"name":"stg","no-domain":true}`, "web-stg", ""},
+		{"/api/apps/web/envs", `{"name":"dev"}`, "web-dev", "web-dev.example.com"},
+	} {
+		if w := call(mux, "POST", c.path, c.body); w.Code != 201 {
+			t.Fatalf("POST %s %s = %d %s", c.path, c.body, w.Code, w.Body)
+		}
+		cmds := run.called("docker service create", "--name "+c.service)
+		if len(cmds) != 1 || strings.Contains(cmds[0], swarm.LabelDomains) != (c.domain != "") || !strings.Contains(cmds[0], c.domain) {
+			t.Errorf("%s: service create = %v, quer domínio %q", c.service, cmds, c.domain)
+		}
+	}
+}
+
 // Depois do rename a ação responde pelo nome novo (a UI acompanha por ele) e
 // some do antigo.
 func TestRenameActionFollowsNewName(t *testing.T) {

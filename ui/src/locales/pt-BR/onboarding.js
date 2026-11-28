@@ -106,6 +106,7 @@ export default {
     "onboarding.app.name.placeholder": "minha-app",
     "onboarding.app.name.error.invalid": "Use letras minúsculas, números e hífen.",
     "onboarding.app.address": "Endereço: {host}",
+    "onboarding.app.noDomain.label": "Sem domínio (banco de dados, worker: não fica acessível de fora)",
     "onboarding.app.port.label": "Porta do container",
     "onboarding.app.env.label": "Variáveis de ambiente",
     "onboarding.app.env.error.invalid": "Nome de variável inválido: {name}",

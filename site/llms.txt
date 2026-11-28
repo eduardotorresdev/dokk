@@ -39,8 +39,9 @@ CLI equivalent: `dokk release --app <app> --bump minor --install`, `dokk install
 - Each app environment is isolated. Shared networks: `dokk network list`, `dokk network create|remove <net>`, `dokk network connect|disconnect <net> <app> [--env <env>]` (`remove` is refused while in use). MCP: `list_networks`, `create_network`, `remove_network`, `connect_network`, `disconnect_network`.
 - Inside a shared network an app answers at `<app>-<env>`, e.g. `pg-prod:5432`.
 - Domains, port, volumes: `dokk domains set <app> [domain…]`, `dokk port set <app> <port>`, `dokk mounts set <app> [host:container[:ro]…]`, each with `[--env <env>]` (MCP: `set_domains`, `set_port`, `set_mounts`).
-- There is no CLI command or MCP tool to create an app or to set an app's environment variables: that is done in the panel (or its HTTP API). `dokk config` is this machine's builder config, not the app's variables.
-- A database is an ordinary app with a volume and no domain, connected to a network shared with the app that uses it. Apps with a volume update stop-first (brief downtime).
+- Creating an app: the panel, `POST /api/apps`, or the MCP tool `create_app {name, image?, port?, env?, variables?, no_domain?}`. There is no CLI command for it, and none (CLI or MCP) to change an app's environment variables afterwards: that is the panel or its HTTP API. `dokk config` is this machine's builder config, not the app's variables.
+- A new app gets the default domain `<app>.<global domain>` and is exposed by Caddy. To create it with no domain, say so explicitly: `no_domain: true` in `create_app` (also in `create_env`), `"no-domain": true` in the API body, or the "No domain" box in the panel. Nothing is guessed from the port or the volumes.
+- A database is an ordinary app with a volume and no domain (created with the no-domain option), connected to a network shared with the app that uses it. Apps with a volume update stop-first (brief downtime).
 
 ## Certificates
 
@@ -66,6 +67,7 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 | --- | --- | --- |
 | `login` | `url` | Browser login to a panel; saves the credential |
 | `list_apps` | | Apps with status, image and URL |
+| `create_app` | `name`, `image?`, `port?`, `env?` (environment, default `prod`), `variables?` (map), `no_domain?` | Creates an app; with `image` the first deploy starts in the background. `no_domain: true` creates it with no domain (database, worker) instead of `<app>.<global domain>` |
 | `app_status` | `app`, `env?` | Image, version, commit, URL, processes, checks, running action |
 | `list_releases` | `app`, `env?` | Releases of the linked repo (GitHub or GitLab) |
 | `list_versions` | `app`, `env?` | Deploy history of the environment, with the ids `rollback_release` takes as `version_id` |
@@ -76,7 +78,7 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 | `app_logs` | `app`, `env?`, `lines?` | Last lines of the runtime log (default 200) |
 | `start_app` / `stop_app` / `restart_app` | `app`, `env?` | Run the action and wait (start/restart: until healthy) |
 | `exec` | `app`, `command` (string → `sh -c`, or argv list), `env?`, `mode?`, `process?` | Command inside the app's container |
-| `list_envs` / `create_env` / `remove_env` | `app` (+ the environment for create/remove) | Environments of an app |
+| `list_envs` / `create_env` / `remove_env` | `app` (+ the environment for create/remove; `no_domain?` for create) | Environments of an app |
 | `list_networks` / `create_network` / `remove_network` | (the network for create/remove) | Shared networks |
 | `connect_network` / `disconnect_network` | the network, `app`, `env?` | Put an app environment on a shared network, or take it off |
 | `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |
@@ -148,18 +150,19 @@ In the exported variables: drop the ones the old system injected (`DOKKU_*`, `GI
 
 One-time, done by a person in the panel: install the server (see the README), finish the onboarding, sign in to private registries, and create an API token (Settings; shown once, starts with `dokk_`). Then `dokk login <url>` or `DOKK_URL` + `DOKK_TOKEN`.
 
-There is no CLI command or MCP tool to create an app or set its variables. Use the panel or the HTTP API with `Authorization: Bearer dokk_…`. Per-environment routes take `?env=<env>` (default `prod`).
+There is no CLI command to create an app or set its variables. Use the HTTP API with `Authorization: Bearer dokk_…` (shown below), the MCP tool `create_app`, or the panel. Per-environment routes take `?env=<env>` (default `prod`).
 
 Database first (example: Postgres), then the app:
 
 ```sh
-# 1. create the app without an image: nothing runs yet, variables included
+# 1. create the app without an image and with no domain: nothing runs yet,
+#    nothing is exposed, variables included
+#    (MCP: create_app {name:"pg", port:5432, no_domain:true, variables:{…}})
 curl -fsS -X POST "$DOKK_URL/api/apps" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
-  -d '{"name":"pg","port":5432,"env":{"POSTGRES_PASSWORD":"…"}}'
+  -d '{"name":"pg","port":5432,"no-domain":true,"env":{"POSTGRES_PASSWORD":"…"}}'
 
-# 2. volume and no domain, before the first start
+# 2. volume, before the first start
 dokk mounts set pg /var/lib/dokk/storage/pg/data:/var/lib/postgresql/data
-dokk domains set pg
 
 # 3. first deploy
 curl -fsS -X POST "$DOKK_URL/api/apps/pg/deploy" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
@@ -175,12 +178,12 @@ dokk network connect webnet pg
 dokk network connect webnet web
 ```
 
-- `POST /api/apps` body: `name`, `image?`, `port?`, `env?` (the variables). With `image` it deploys right away; without it, deploy later with `POST /api/apps/{name}/deploy` `{"image":"repo:tag"}`. Creating without an image lets you set volumes and restore data before the first start.
+- `POST /api/apps` body: `name`, `image?`, `port?`, `env?` (the variables), `no-domain?` (`true` = create with no domain). With `image` it deploys right away; without it, deploy later with `POST /api/apps/{name}/deploy` `{"image":"repo:tag"}`. Creating without an image lets you set volumes and restore data before the first start.
 - One variable later: `PUT /api/apps/{name}/config/{key}` with `{"value":"…"}`; remove with `DELETE /api/apps/{name}/config/{key}`; read with `GET /api/apps/{name}/config`. Both writes answer `202` with an action: Swarm recreates the containers on every variable change, so poll `GET /api/apps/{name}` until `action.running` is false. If the new containers fail, Swarm rolls back, `action.error` says so, the old value stays and the failed attempt shows in the deploy history (kind `config`, variable name only). There is no "save without restart".
 - Volumes over the API: `PUT /api/apps/{name}/mounts` with `{"mounts":[{"host":"/abs/path","container":"/abs/path","readonly":false}]}` (replaces the list). `host` is an absolute path on the server or a Docker volume name.
 - Use the same major version of the database image as the old service (`dokku <db>:info`).
 - Later versions of the image: `dokk install <app> <tag>`; history and going back: `dokk versions <app>`, `dokk rollback <app> --version <id>`.
-- A new app gets the default domain `<app>.<global domain>` (`<app>-<env>.<global domain>` outside `prod`) when the panel has a global domain; that is why the database gets `dokk domains set pg` with no domain before its first start. Leave the public domains for the cutover (step 6) and test on the default one until then. `dokk domains set` replaces the whole list: repeat the default domain in it if you want to keep it.
+- A new app gets the default domain `<app>.<global domain>` (`<app>-<env>.<global domain>` outside `prod`) when the panel has a global domain; that is why the database is created with `"no-domain": true` (`POST /api/apps/{name}/envs` takes the same field next to `name`). An app that already exists loses its domains with `dokk domains set <app>`. Leave the public domains for the cutover (step 6) and test on the default one until then. `dokk domains set` replaces the whole list: repeat the default domain in it if you want to keep it.
 - Other environments: `dokk env create <app> <env>`, then the same commands with `--env <env>` (API: `?env=<env>`).
 
 ### 4. Data (manual, per app)

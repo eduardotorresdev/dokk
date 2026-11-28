@@ -94,7 +94,7 @@ dokk is a static binary and runs on any Linux. Docker is installed with the offi
 4. **Setup 2/6, Configuration.** Global domain (apps live at `app.your-domain`; `ip.sslip.io` works with no DNS) and an email for Let's Encrypt.
 5. **Setup 3/6, Deploy method.** Docker image today.
 6. **Setup 4/6, Docker image.** Image and tag (e.g. `ghcr.io/user/app:1.0.0`). For private images pick the provider and sign in; credentials stay on the server and never return to the browser.
-7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field). HTTPS is automatic whenever the app has a domain.
+7. **Setup 5/6, App.** Name, container port, environment variables (paste a whole `.env` into any field). HTTPS is automatic whenever the app has a domain; tick **No domain** for a database or a worker, and the app is created with nothing exposed.
 8. **Setup 6/6, Deploy.** The image is pulled and started, then health checks, then live. If it fails, the deploy log is shown. Then a button to open the app.
 
 ## Environments
@@ -130,10 +130,12 @@ The same is in the app's Settings tab (Networks card).
 There is no "service" type. A database is an app with a volume and no domain, on a network shared with the app that uses it:
 
 ```sh
-# app "pg" created in the panel from the image postgres:17, with the variable
-# POSTGRES_PASSWORD set in its Variables tab (apps and their variables are
-# created in the panel or through the API; there is no CLI command for them)
-dokk domains set pg                                    # no domain
+# app "pg" created with the "No domain" option, so it is never exposed (a new
+# app otherwise gets <app>.<global domain>): tick it in the panel's create-app
+# form, or send "no-domain": true to the API, or no_domain to the MCP tool
+# create_app. There is no CLI command to create an app.
+curl -fsS -X POST "$DOKK_URL/api/apps" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"pg","port":5432,"no-domain":true,"env":{"POSTGRES_PASSWORD":"…"}}'
 dokk mounts set pg /var/lib/dokk/storage/pg/data:/var/lib/postgresql/data
 dokk network create pgnet
 dokk network connect pgnet pg
@@ -292,6 +294,7 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | --- | --- | --- |
 | `dokk login [url]` / `logout` / `whoami` | `login {url}` | Browser login and the saved credential |
 | `dokk apps` | `list_apps` | Apps with status, image and URL |
+| (panel or API only) | `create_app {name, image?, port?, env?, variables?, no_domain?}` | Creates an app; `no_domain: true` creates it with no domain (database, worker) instead of `<app>.<global domain>` |
 | `dokk status <app> [--env e]` | `app_status {app, env?}` | Image, version, commit, URL, processes, checks |
 | `dokk logs <app> [--env e] [-n N]` | `app_logs {app, env?, lines?}` | Last lines of the app log |
 | `dokk start\|stop\|restart <app> [--env e]` | `start_app` / `stop_app` / `restart_app` | Runs the action and waits for it (start/restart: until healthy) |

@@ -106,6 +106,7 @@ export default {
     "onboarding.app.name.placeholder": "my-app",
     "onboarding.app.name.error.invalid": "Use lowercase letters, numbers and hyphens.",
     "onboarding.app.address": "Address: {host}",
+    "onboarding.app.noDomain.label": "No domain (database, worker: not reachable from outside)",
     "onboarding.app.port.label": "Container port",
     "onboarding.app.env.label": "Environment variables",
     "onboarding.app.env.error.invalid": "Invalid variable name: {name}",

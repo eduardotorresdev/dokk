@@ -259,13 +259,16 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 
 	// Cria a app (ambiente ?env=, padrão prod, + porta + variáveis) e, com
 	// imagem, já dispara o primeiro deploy em segundo plano. O HTTPS é do
-	// Caddy, automático. No corpo, "env" são as variáveis.
+	// Caddy, automático. No corpo, "env" são as variáveis e "no-domain" cria
+	// sem o domínio padrão (banco, worker: nada exposto).
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Name  string            `json:"name"`
 			Image string            `json:"image"`
 			Port  int               `json:"port"`
 			Env   map[string]string `json:"env"`
+
+			NoDomain bool `json:"no-domain"`
 		}
 		bad := func(key string, args ...any) { writeError(w, r, http.StatusBadRequest, key, args...) }
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
@@ -306,7 +309,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		}
 		c, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		if err := client.CreateEnv(c, ref); err != nil {
+		if err := client.CreateEnv(c, ref, body.NoDomain); err != nil {
 			writeErr(w, r, err)
 			return
 		}
@@ -549,7 +552,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	mux.HandleFunc("POST /api/apps/{name}/envs", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		var body struct {
-			Name string `json:"name"`
+			Name     string `json:"name"`
+			NoDomain bool   `json:"no-domain"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 		if !swarm.ValidEnvName(body.Name) {
@@ -567,7 +571,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		ref := swarm.Ref{App: name, Env: body.Name}
 		c, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		if err := client.CreateEnv(c, ref); err != nil {
+		if err := client.CreateEnv(c, ref, body.NoDomain); err != nil {
 			writeErr(w, r, err)
 			return
 		}

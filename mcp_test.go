@@ -76,7 +76,7 @@ func TestMCPHandshakeAndList(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_apps,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,start_app,stop_app,restart_app,exec,set_domains,set_port,set_mounts,set_cert,remove_cert,show_cert,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
+	if strings.Join(names, ",") != "list_apps,create_app,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,start_app,stop_app,restart_app,exec,set_domains,set_port,set_mounts,set_cert,remove_cert,show_cert,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
 		t.Errorf("tools = %v", names)
 	}
 	if byID(msgs, 3)["error"] == nil {
@@ -242,5 +242,43 @@ func TestMCPEnvAndNetworkTools(t *testing.T) {
 	}
 	if rec.saw("DELETE") {
 		t.Errorf("remove_env sem confirm chegou ao servidor: %v", rec.reqs)
+	}
+}
+
+// create_app e create_env levam no_domain ao painel como "no-domain"; sem o
+// parâmetro o corpo não fala em domínio (vale o padrão).
+func TestMCPCreateNoDomain(t *testing.T) {
+	for _, tl := range mcpTools {
+		if n := tl["name"]; n == "create_app" || n == "create_env" {
+			p, _ := tl["inputSchema"].(map[string]any)["properties"].(map[string]any)["no_domain"].(map[string]any)
+			if p["type"] != "boolean" {
+				t.Errorf("%s sem no_domain boolean: %v", n, p)
+			}
+		}
+	}
+	rec := &recPanel{}
+	s := &mcpServer{client: &client.Client{URL: rec.server(t).URL, Token: "t"}}
+	call := func(id int, name, args string) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, args)
+	}
+	msgs := mcpRun(t, s,
+		call(1, "create_app", `{"name":"pg","image":"postgres:17","port":5432,"env":"qa","variables":{"POSTGRES_PASSWORD":"x"},"no_domain":true}`),
+		call(2, "create_app", `{"name":"site"}`),
+		call(3, "create_env", `{"app":"web","env":"dev","no_domain":true}`),
+		call(4, "create_app", `{}`),
+	)
+	for id, wantErr := range map[float64]bool{1: false, 2: false, 3: false, 4: true} {
+		if r := byID(msgs, id)["result"].(map[string]any); (r["isError"] == true) != wantErr {
+			t.Errorf("id %v = %v", id, r)
+		}
+	}
+	for _, want := range []string{
+		`POST /api/apps?env=qa {"name":"pg","image":"postgres:17","port":5432,"env":{"POSTGRES_PASSWORD":"x"},"no-domain":true}`,
+		`POST /api/apps {"name":"site"}`,
+		`POST /api/apps/web/envs {"name":"dev","no-domain":true}`,
+	} {
+		if !rec.saw(want) {
+			t.Errorf("faltou %q em\n%s", want, strings.Join(rec.reqs, "\n"))
+		}
 	}
 }

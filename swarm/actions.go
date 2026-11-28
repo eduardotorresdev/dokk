@@ -622,8 +622,9 @@ func (c *Client) createService(ctx context.Context, sp Spec) error {
 var createRetry = 2 * time.Second
 
 // CreateEnv cria o serviço do ambiente (sem imagem: zero réplicas) com o
-// domínio padrão e a rede privada.
-func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
+// domínio padrão e a rede privada. Com noDomain nasce sem domínio: fica fora
+// do Caddyfile e o Caddy não entra na rede dele (um banco, um worker).
+func (c *Client) CreateEnv(ctx context.Context, r Ref, noDomain bool) error {
 	if !r.Valid() {
 		return fmt.Errorf("nome inválido: %q", r.Service())
 	}
@@ -637,7 +638,7 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 		return err
 	}
 	labels := map[string]string{}
-	if d := c.DefaultDomain(r); d != "" {
+	if d := c.DefaultDomain(r); d != "" && !noDomain {
 		labels[LabelDomains] = d
 	}
 	if err := c.createService(ctx, Spec{Ref: r, Labels: labels}); err != nil {
@@ -653,7 +654,7 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 
 // CreateApp cria a app com o ambiente prod.
 func (c *Client) CreateApp(ctx context.Context, name string) error {
-	return c.CreateEnv(ctx, Ref{name, DefaultEnv})
+	return c.CreateEnv(ctx, Ref{name, DefaultEnv}, false)
 }
 
 // DefaultDomain: <app>.<global> em prod, <app>-<env>.<global> nos outros.

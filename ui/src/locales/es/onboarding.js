@@ -106,6 +106,7 @@ export default {
     "onboarding.app.name.placeholder": "mi-app",
     "onboarding.app.name.error.invalid": "Usa letras minúsculas, números y guiones.",
     "onboarding.app.address": "Dirección: {host}",
+    "onboarding.app.noDomain.label": "Sin dominio (base de datos, worker: no accesible desde fuera)",
     "onboarding.app.port.label": "Puerto del contenedor",
     "onboarding.app.env.label": "Variables de entorno",
     "onboarding.app.env.error.invalid": "Nombre de variable inválido: {name}",
