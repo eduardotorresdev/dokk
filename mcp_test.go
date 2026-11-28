@@ -76,7 +76,7 @@ func TestMCPHandshakeAndList(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_apps,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,start_app,stop_app,restart_app,exec,set_domains,set_port,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
+	if strings.Join(names, ",") != "list_apps,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,start_app,stop_app,restart_app,exec,set_domains,set_port,set_mounts,set_cert,remove_cert,show_cert,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
 		t.Errorf("tools = %v", names)
 	}
 	if byID(msgs, 3)["error"] == nil {
@@ -210,7 +210,7 @@ func TestMCPEnvAndNetworkTools(t *testing.T) {
 		call(6, "set_domains", `{"app":"web","domains":["a.example.com"]}`),
 		call(7, "rollback_release", `{"app":"web","env":"qa","version_id":"v1","dir":"`+t.TempDir()+`"}`),
 		call(8, "list_networks", `{}`),
-		call(9, "set_cert", `{"app":"web"}`),
+		call(9, "nope", `{"app":"web"}`),
 	)
 	text := func(id float64) (string, bool) {
 		r := byID(msgs, id)["result"].(map[string]any)

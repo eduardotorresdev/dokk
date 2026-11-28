@@ -31,7 +31,7 @@ dokk is one Go binary with the UI embedded. Run it on a server and you get:
 - **App detail.** Streaming logs, build logs, deploy history with rollback to any past version, published tags, env vars, domains and port, networks, volumes. Start, stop, restart, rename, remove with progress.
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
 - **Environments.** `prod` by default, plus `qa`, `staging`… each with its own vars, domains, version, history, certificate and network.
-- **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the server CLI only.
+- **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the CLI, the API or the MCP; the panel has no screen for them.
 - **Login.** A superuser created on first run.
 - **Three languages.** English, Español, Português (BR).
 
@@ -144,7 +144,7 @@ Apps with a volume update **stop-first**: the old container stops before the new
 
 ## Domains, port and volumes
 
-Each environment has its own domains, container port and volumes. Domains and port are in the app's Settings tab. The panel shows an app's volumes but has no editor for them: give an app a volume with `dokk mounts set <app> host:container[:ro]` or `PUT /api/apps/{name}/mounts` (`{"mounts":[{"host":"/srv/data","container":"/data","readonly":false}]}`). On the CLI (all take `--env <env>`):
+Each environment has its own domains, container port and volumes. Domains and port are in the app's Settings tab. The panel shows an app's volumes but has no editor for them: give an app a volume with `dokk mounts set <app> host:container[:ro]`, the MCP tool `set_mounts` or `PUT /api/apps/{name}/mounts` (`{"mounts":[{"host":"/srv/data","container":"/data","readonly":false}]}`). On the CLI (all take `--env <env>`):
 
 ```sh
 dokk domains set web app.example.com www.example.com   # replaces the list; no domain removes them all
@@ -156,15 +156,24 @@ dokk mounts set web /srv/data:/data /srv/conf:/conf:ro # host:container[:ro]; re
 
 Caddy issues and renews Let's Encrypt certificates for each domain automatically; there is nothing to schedule. The panel shows the certificate type (Let's Encrypt or custom) and its expiry, read-only. A domain whose public DNS does not point to the server yet (and with no custom certificate) is redirected from port 80 to HTTPS and fails the TLS handshake until a certificate exists; other apps are not affected.
 
-A custom certificate is set **only on the server**, from the CLI; the panel, the API and the MCP never receive a private key:
+A custom certificate (a wildcard, an internal CA) has no screen in the panel. Set it from the CLI on the server, through the API or through the MCP; the three run the same validation and refuse a key that is not the certificate's, a certificate that does not cover the environment's domains, or an expired one:
 
 ```sh
+# on the server (reads the files, talks to the local Docker)
 dokk certs set web --cert cert.pem --key key.pem [--env qa] [--data /var/lib/dokk]
 dokk certs show web [--env qa]
 dokk certs remove web [--env qa]   # back to Let's Encrypt
+
+# from anywhere, over the API (admin session or API token)
+jq -n --rawfile cert cert.pem --rawfile key key.pem '{cert:$cert,key:$key}' |
+  curl -fsS -X PUT "$DOKK_URL/api/apps/web/cert?env=qa" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" -d @-
+curl -fsS "$DOKK_URL/api/apps/web/cert?env=qa" -H "Authorization: Bearer $DOKK_TOKEN"            # type, domains, issuer, expiry
+curl -fsS -X DELETE "$DOKK_URL/api/apps/web/cert?env=qa" -H "Authorization: Bearer $DOKK_TOKEN"  # back to Let's Encrypt
 ```
 
-These three commands read the files and talk to the local Docker, so they only work on the server itself, never through `dokk login`.
+An agent uses the MCP tools `set_cert {app, env?, cert_file, key_file}` (paths on the agent's machine), `show_cert` and `remove_cert`. The private key is accepted only in the request body (64 KiB at most, never in the URL), is stored on the server as a `0600` file and is never returned: every answer carries only the type, the domains, the issuer and the expiry.
+
+The `dokk certs` commands read the files and talk to the local Docker, so they work on the server itself, not through `dokk login`; from another machine use the API or the MCP tools.
 
 ## Configuration
 
@@ -245,7 +254,7 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 - If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a dokk app) and restrict with a firewall. Session cookies are marked `Secure` when the request arrives over HTTPS (directly or via `X-Forwarded-Proto: https`).
 - The superuser can only be created once. Choose a strong password; failed logins are limited to 8 attempts per IP every 15 minutes.
 - Registry credentials stay on the server and are never sent back to the browser.
-- Certificate private keys are only set from the server CLI (`dokk certs set`); no HTTP endpoint accepts them.
+- Certificate private keys go in only (`dokk certs set` on the server, `PUT /api/apps/{name}/cert`, the MCP tool `set_cert`): accepted in the request body, stored as a `0600` file, never logged and never returned by any endpoint or tool.
 
 ## Building from source
 
@@ -291,18 +300,18 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | `dokk versions <app> [--env e]` | `list_versions` | Deploy history of the environment, with the id that `rollback --version` takes |
 | `dokk install <app> <tag> [--env e] [--no-hooks]` | `install_release {app, tag, env?, dir?, skip_hooks?}` | Installs a tag of the app's image, with the `dokk.yml` hooks, and waits until healthy |
 | `dokk rollback <app> [tag] [--version <history-id>] [--env e] [--no-hooks]` | `rollback_release {app, version?, version_id?, env?, dir?, skip_hooks?}` | Installs the given registry tag, or the deploy `<history-id>` from `dokk versions`, or, with neither, the highest stable registry version below the current one |
-| `dokk release --app <app> [--env e] …` | `create_release {app, bump\|version, dir, …}` | Next version → commit pushed? → `docker buildx build --platform linux/amd64 --push` → tag + release on GitHub or GitLab → optional install |
+| `dokk release --app <app> [--env e] …` | `create_release {app, bump\|version, dir, image?, platform?, …}` | Next version → commit pushed? → `docker buildx build --platform linux/amd64 --push` → tag + release on GitHub or GitLab → optional install |
 | `dokk build-log <app> <id> [--env e]` | `build_log` | Log of a build |
 | `dokk env list <app>` / `env create <app> <env>` / `env remove <app> <env> [--yes]` | `list_envs` / `create_env` / `remove_env` | Environments of an app (see [Environments](#environments)) |
 | `dokk network list` / `network create\|remove <net>` / `network connect\|disconnect <net> <app> [--env e]` | `list_networks` / `create_network` / `remove_network` / `connect_network` / `disconnect_network` | Shared networks (see [Networks](#networks)) |
 | `dokk domains set <app> [domain…] [--env e]` | `set_domains` | Replaces the environment's domains (HTTPS automatic) |
 | `dokk port set <app> <port> [--env e]` | `set_port` | Container port that receives the traffic |
-| `dokk mounts set <app> [host:container[:ro]…] [--env e]` | | Replaces the environment's volumes (recreates the container) |
-| `dokk certs set <app> --cert <file> --key <file>` / `certs remove <app>` / `certs show <app>`, each with `[--env e] [--data <dir>]` | | Custom certificate, **on the server only** (see [HTTPS](#https-and-certificates)); no MCP tool |
+| `dokk mounts set <app> [host:container[:ro]…] [--env e]` | `set_mounts {app, mounts, env?}` | Replaces the environment's volumes (recreates the container) |
+| `dokk certs set <app> --cert <file> --key <file>` / `certs remove <app>` / `certs show <app>`, each with `[--env e] [--data <dir>]` | `set_cert {app, cert_file, key_file, env?}` / `remove_cert` / `show_cert` | Custom certificate (see [HTTPS](#https-and-certificates)). The CLI command runs on the server; the tools go through the API |
 | `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)); not the app's variables |
 | `dokk help` | `tools/list` | List of commands |
 
-Creating an app and editing its environment variables is done in the panel (or the HTTP API); the CLI has no command for either. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
+Everything the CLI does has an MCP tool; the only commands without one are those about this machine (`logout`, `whoami`, `config list`, `version`, `help` and `mcp` itself). Creating an app and editing its environment variables is done in the panel (or the HTTP API); neither the CLI nor the MCP has a command for them. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
 
 `dokk release` flags: `--app`, `--bump patch|minor|major`, `--version`, `--dir`, `--notes`, `--install`, `--prerelease`, `--image` (override the image repository), `--platform`, `--builder`, `--no-hooks`, `--json`. It needs `git` and a builder (docker buildx or podman, see [Builder](#builder)) logged in to the app's registry, an app that deploys from an image and is linked to a GitHub or GitLab repository (see [Git providers](#git-providers-github-and-gitlab)). A non-zero exit code means failure.
 

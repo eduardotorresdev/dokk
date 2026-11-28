@@ -11,9 +11,10 @@ import (
 	"time"
 )
 
-// Certificados próprios: só pela CLI no servidor (nunca HTTP nem MCP). Os
-// arquivos ficam em <data>/caddy/certs (montada só-leitura no Caddy) com
-// 0600; nada vai para labels.
+// Certificados próprios: pela CLI no servidor, pela API ou pelo MCP, sempre
+// por SetCert/RemoveCert/ShowCert. Os arquivos ficam em <data>/caddy/certs
+// (montada só-leitura no Caddy) com 0600; nada vai para labels e a chave
+// nunca sai daqui.
 
 func (c *Client) certPaths(r Ref) (crt, key string) {
 	base := filepath.Join(c.caddyDir(), "certs", r.Service())

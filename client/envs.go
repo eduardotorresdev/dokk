@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -86,6 +87,31 @@ func (c *Client) SetMounts(ctx context.Context, app string, mounts []swarm.Mount
 		return err
 	}
 	return c.WaitAction(ctx, app, 0, false, nil)
+}
+
+// SetCert instala o certificado próprio do ambiente. O par PEM vai só no
+// corpo; a resposta (como a de ShowCert e RemoveCert) é o resumo, sem chave.
+func (c *Client) SetCert(ctx context.Context, app string, cert, key []byte) (swarm.SSL, error) {
+	return c.cert(ctx, http.MethodPut, app, map[string]string{"cert": string(cert), "key": string(key)})
+}
+
+// RemoveCert volta o ambiente para o certificado automático.
+func (c *Client) RemoveCert(ctx context.Context, app string) (swarm.SSL, error) {
+	return c.cert(ctx, http.MethodDelete, app, nil)
+}
+
+// ShowCert devolve tipo, domínios, emissor e validade do certificado.
+func (c *Client) ShowCert(ctx context.Context, app string) (swarm.SSL, error) {
+	return c.cert(ctx, http.MethodGet, app, nil)
+}
+
+func (c *Client) cert(ctx context.Context, method, app string, body any) (swarm.SSL, error) {
+	var ssl swarm.SSL
+	data, err := c.Do(ctx, method, appPath(app, "cert"), body)
+	if err != nil {
+		return ssl, err
+	}
+	return ssl, json.Unmarshal(data, &ssl)
 }
 
 // Networks lista as redes do usuário e quem está em cada uma.

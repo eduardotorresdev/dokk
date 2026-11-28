@@ -614,20 +614,26 @@ func TestCLIEnvAndRoutes(t *testing.T) {
 
 func selfSignedFiles(t *testing.T, dir, name, domain string) (crt, key string) {
 	t.Helper()
+	cb, kb := selfSigned(t, domain, time.Now().Add(time.Hour))
+	crt, key = filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
+	os.WriteFile(crt, cb, 0o600)
+	os.WriteFile(key, kb, 0o600)
+	return crt, key
+}
+
+func selfSigned(t *testing.T, domain string, notAfter time.Time) (crt, key []byte) {
+	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{domain}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{domain}, NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: notAfter}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
 	if err != nil {
 		t.Fatal(err)
 	}
 	kb, _ := x509.MarshalECPrivateKey(k)
-	crt, key = filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
-	os.WriteFile(crt, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
-	os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
-	return crt, key
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
 }
 
 // `dokk certs` é local: fala com o swarm da máquina e nunca monta o
@@ -698,50 +704,153 @@ func TestCertsIsLocal(t *testing.T) {
 	}
 }
 
-// Certificado e chave nunca passam pela API HTTP nem pelo MCP: nenhuma rota
-// registrada e nenhuma tool (nome ou parâmetro) fala de certificado.
-func TestNoCertOverHTTPOrMCP(t *testing.T) {
-	secret := regexp.MustCompile(`(?i)cert|pem|tls|ssl|private|chave`)
+// Certificado pela API e pelo MCP: a mesma validação da CLI, e a chave só
+// entra pelo corpo (limitado), nunca na URL, e não aparece em nenhuma
+// resposta, erro ou comando. A UI não tem tela: nenhum fonte chama a rota.
+func TestCertOverHTTPAndMCPSafeguards(t *testing.T) {
+	mux, run, _, sc := apiFixture(t)
+	run.mu.Lock()
+	run.rules["docker service inspect web-qa"] = strings.Replace("["+svc("qa", "n1")+"]", `"dokk.app"`, `"dokk.domains":"web.example.com","dokk.app"`, 1)
+	run.rules["docker inspect"] = "ERR:no such container"
+	run.mu.Unlock()
+	crt, key := selfSigned(t, "web.example.com", time.Now().Add(time.Hour))
+	_, otherKey := selfSigned(t, "web.example.com", time.Now().Add(time.Hour))
+	wrongCrt, wrongKey := selfSigned(t, "outro.example.com", time.Now().Add(time.Hour))
+	oldCrt, oldKey := selfSigned(t, "web.example.com", time.Now().Add(-time.Hour))
+	const junk = "S3NT1NELc2VjcmV0"
+	badKey := []byte("-----BEGIN EC PRIVATE KEY-----\n" + junk + "\n-----END EC PRIVATE KEY-----\n")
+	installed := filepath.Join(sc.DataDir, "caddy", "certs", "web-qa.crt")
+
+	// Tudo que sai (HTTP e MCP) passa por aqui: nada pode lembrar uma chave.
+	var seen []string
+	leak := func(where, out string) {
+		t.Helper()
+		seen = append(seen, out)
+		for _, k := range [][]byte{key, otherKey, wrongKey, oldKey, badKey} {
+			for _, line := range strings.Split(strings.TrimSpace(string(k)), "\n")[1:] {
+				if !strings.HasPrefix(line, "-----") && strings.Contains(out, line) {
+					t.Errorf("%s devolveu um trecho da chave: %s", where, out)
+				}
+			}
+		}
+		if strings.Contains(out, "PRIVATE KEY") || strings.Contains(out, junk) {
+			t.Errorf("%s devolveu a chave: %s", where, out)
+		}
+	}
+	body := func(c, k []byte) string {
+		b, _ := json.Marshal(map[string]string{"cert": string(c), "key": string(k)})
+		return string(b)
+	}
+	put := func(name, path, body string, code int, want string) {
+		t.Helper()
+		w := call(mux, "PUT", path, body)
+		leak("PUT "+name, w.Body.String())
+		if w.Code != code || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("PUT %s = %d %s, quer %d %q", name, w.Code, w.Body, code, want)
+		}
+	}
+	const qa = "/api/apps/web/cert?env=qa"
+	put("par trocado", qa, body(crt, otherKey), 400, "do not match")
+	put("domínio não coberto", qa, body(wrongCrt, wrongKey), 400, "does not cover")
+	put("vencido", qa, body(oldCrt, oldKey), 400, "expired")
+	put("chave malformada", qa, body(crt, badKey), 400, "could not read")
+	put("sem chave", qa, body(crt, nil), 400, "invalid request body")
+	put("corpo que não é JSON", qa, string(key), 400, "invalid request body")
+	put("corpo grande demais", qa, body(crt, append(bytes.Repeat([]byte("#\n"), 40<<10), key...)), 413, "invalid request body")
+	put("chave na URL", qa+"&key="+url.QueryEscape(string(key)), body(crt, key), 400, "never in the URL")
+	put("cert na URL", qa+"&cert=x", body(crt, key), 400, "never in the URL")
+	put("app inexistente", "/api/apps/ghost/cert", body(crt, key), 404, "app not found")
+	if _, err := os.Stat(installed); err == nil {
+		t.Fatal("certificado recusado foi instalado")
+	}
+	put("válido", qa, body(crt, key), 200, `"kind":"custom"`)
+	if st, err := os.Stat(strings.TrimSuffix(installed, ".crt") + ".key"); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("chave instalada: %v %v", st, err)
+	}
+	for _, path := range []string{qa, "/api/apps/web?env=qa"} {
+		w := call(mux, "GET", path, "")
+		leak("GET "+path, w.Body.String())
+		if w.Code != 200 || path == qa && !strings.Contains(w.Body.String(), `"hostnames":["web.example.com"]`) {
+			t.Errorf("GET %s = %d %s", path, w.Code, w.Body)
+		}
+	}
+
+	// As mesmas regras pelo MCP, que fala com a mesma API.
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	dir := t.TempDir()
+	crtFile, keyFile := selfSignedFiles(t, dir, "new", "web.example.com")
+	_, strayKey := selfSignedFiles(t, dir, "stray", "web.example.com")
+	tool := func(id int, name string, args map[string]any) string {
+		args["app"], args["env"] = "web", "qa"
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+		return string(b)
+	}
+	msgs := mcpRun(t, &mcpServer{client: &client.Client{URL: srv.URL, Token: "t"}},
+		tool(1, "set_cert", map[string]any{"cert_file": crtFile, "key_file": strayKey}),
+		tool(2, "set_cert", map[string]any{"cert": string(crt), "key": string(badKey)}),
+		tool(3, "set_cert", map[string]any{"cert": string(wrongCrt), "key": string(wrongKey)}),
+		tool(4, "set_cert", map[string]any{"cert": string(oldCrt), "key": string(oldKey)}),
+		tool(5, "set_cert", map[string]any{"cert_file": crtFile, "key_file": filepath.Join(dir, "nope.key")}),
+		tool(6, "set_cert", map[string]any{"cert_file": crtFile}),
+	)
+	for id, want := range map[float64]string{1: "do not match", 2: "could not read", 3: "does not cover", 4: "expired", 5: "nope.key", 6: "key_file"} {
+		r := byID(msgs, id)["result"].(map[string]any)
+		txt := r["content"].([]any)[0].(map[string]any)["text"].(string)
+		leak(fmt.Sprintf("MCP set_cert %v", id), txt)
+		if r["isError"] != true || !strings.Contains(txt, want) {
+			t.Errorf("MCP set_cert %v = %q, quer erro com %q", id, txt, want)
+		}
+	}
+	// Cada passo numa conversa: as chamadas de uma mesma leva rodam em paralelo.
+	for i, c := range []struct{ name, want string }{{"set_cert", "tipo: custom"}, {"show_cert", "domínios: web.example.com"}, {"remove_cert", "tipo: auto"}} {
+		args := map[string]any{}
+		if c.name == "set_cert" {
+			args = map[string]any{"cert_file": crtFile, "key_file": keyFile}
+		}
+		r := byID(mcpRun(t, &mcpServer{client: &client.Client{URL: srv.URL, Token: "t"}}, tool(i, c.name, args)), float64(i))["result"].(map[string]any)
+		txt := r["content"].([]any)[0].(map[string]any)["text"].(string)
+		leak("MCP "+c.name, txt)
+		if r["isError"] == true || !strings.Contains(txt, c.want) {
+			t.Errorf("MCP %s = %q, quer %q", c.name, txt, c.want)
+		}
+	}
+	if _, err := os.Stat(installed); err == nil {
+		t.Error("remove_cert deixou o arquivo")
+	}
+	if w := call(mux, "DELETE", qa, ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"auto"`) {
+		t.Errorf("DELETE = %d %s", w.Code, w.Body)
+	}
+	if len(seen) < 19 {
+		t.Fatalf("só %d respostas conferidas", len(seen))
+	}
+	for _, c := range run.called("") {
+		if strings.Contains(c, "PRIVATE KEY") {
+			t.Errorf("chave num comando: %s", c)
+		}
+	}
+	// Nenhuma tool devolve a chave por desenho: o schema só a recebe.
 	for _, tl := range mcpTools {
-		name := tl["name"].(string)
-		if secret.MatchString(name) {
-			t.Errorf("tool de certificado no MCP: %s", name)
-		}
-		for prop := range tl["inputSchema"].(map[string]any)["properties"].(map[string]any) {
-			// "key" só existe na config local (a chave "builder").
-			if secret.MatchString(prop) || prop == "key" && name != "config" {
-				t.Errorf("parâmetro %s.%s parece certificado/chave", name, prop)
-			}
+		if n := tl["name"].(string); strings.HasSuffix(n, "_cert") != (n == "set_cert" || n == "remove_cert" || n == "show_cert") {
+			t.Errorf("tool de certificado inesperada: %s", n)
 		}
 	}
-	route := regexp.MustCompile(`HandleFunc\("([^"]+)"`)
-	files, _ := filepath.Glob("*.go")
-	routes := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
+
+	// A UI não tem tela de certificado: nenhum fonte fala com a rota.
+	route := regexp.MustCompile(`/cert\b`)
+	files := 0
+	filepath.WalkDir(filepath.Join("ui", "src"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
+		files++
+		src, _ := os.ReadFile(path)
+		if route.Match(src) {
+			t.Errorf("%s chama a rota de certificado", path)
 		}
-		for _, m := range route.FindAllStringSubmatch(string(src), -1) {
-			routes++
-			if secret.MatchString(m[1]) {
-				t.Errorf("rota de certificado em %s: %s", f, m[1])
-			}
-		}
-	}
-	if routes < 20 {
-		t.Fatalf("só %d rotas encontradas: a varredura quebrou", routes)
-	}
-	// A rota genérica de ação também não aceita.
-	mux, _, _, _ := apiFixture(t)
-	for _, p := range []string{"certs", "cert", "ssl", "tls"} {
-		for _, method := range []string{"POST", "PUT"} {
-			if w := call(mux, method, "/api/apps/web/"+p, `{"cert":"x","key":"y"}`); w.Code < 400 {
-				t.Errorf("%s /api/apps/web/%s = %d", method, p, w.Code)
-			}
-		}
+		return nil
+	})
+	if files < 10 {
+		t.Fatalf("só %d fontes da UI: a varredura quebrou", files)
 	}
 }

@@ -70,7 +70,7 @@ func init() {
 		{"domains", "set <app> [domínio…] [--env <amb>]", "troca os domínios do ambiente (HTTPS automático pelo Caddy); sem domínio, tira todos", setCmd("domains")},
 		{"port", "set <app> <porta> [--env <amb>]", "porta do container que recebe o tráfego", setCmd("port")},
 		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos", setCmd("mounts")},
-		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; só NO SERVIDOR (lê os arquivos e fala com o Docker local, nunca pela API)", (*cli).certs},
+		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
 		{"config", "get|set|unset builder [valor] · list", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
 		{"build-log", "<app> <id> [--env <amb>] [--json]", "log de um build", (*cli).buildLog},
 		{"mcp", "", "servidor MCP por stdio (para agentes)", nil},
@@ -950,9 +950,9 @@ func setCmd(name string) func(*cli, context.Context, []string) int {
 	}
 }
 
-// certs roda NO SERVIDOR: lê os arquivos e fala direto com o swarm local.
-// Certificado e chave nunca passam pela API HTTP nem pelo MCP, por isso
-// este comando não usa connect().
+// certs roda NO SERVIDOR: lê os arquivos e fala direto com o swarm local,
+// sem connect(). De fora, o mesmo SetCert/RemoveCert/ShowCert é alcançado
+// pela API (/api/apps/{name}/cert) e pelas tools do MCP.
 func (c *cli) certs(ctx context.Context, args []string) int {
 	fs := c.flags("certs")
 	data := fs.String("data", defaultDataDir, "")

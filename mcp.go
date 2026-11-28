@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"dokk/client"
+	"dokk/swarm"
 )
 
 // `dokk mcp`: servidor MCP por stdio (JSON-RPC 2.0, uma mensagem por linha)
@@ -157,7 +158,9 @@ Conceitos:
 - Tudo é uma app: um site, uma API, um worker. Um banco de dados também é uma app, com volume e sem domínio.
 - Ambientes: cada app tem um ou mais ambientes (prod, qa, staging...). Toda tool de app aceita env; sem ele vale prod. Um ambiente tem imagem, variáveis, domínios e histórico próprios. list_envs / create_env / remove_env. Se o ambiente não existe, o erro lista os que a app tem.
 - Redes: apps só se alcançam quando estão numa mesma rede (list_networks, create_network, connect_network {network, app, env?}). Dentro da rede, o nome DNS de cada uma é <app>-<env>, ex. db-prod.
-- HTTPS: automático, pelo Caddy, para todo domínio da app (set_domains). Não há ferramenta de certificado: certificado próprio só com "dokk certs" rodado no servidor pelo usuário; nunca peça nem envie certificado ou chave por aqui.
+- HTTPS: automático, pelo Caddy, para todo domínio da app (set_domains). Certificado próprio (wildcard, CA interna): set_cert {app, env?, cert_file, key_file} instala, show_cert mostra tipo, domínios, emissor e validade, remove_cert volta ao automático; é o mesmo que "dokk certs" rodado no servidor. O par é validado (chave do certificado, cobre os domínios do ambiente, não venceu) e a chave nunca é devolvida. Prefira cert_file/key_file (caminhos nesta máquina) a colar a chave na conversa.
+- Volumes: set_mounts {app, env?, mounts:["host:/caminho[:ro]"]} troca a lista inteira e recria o container.
+- Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: login/logout/whoami, version, help).
 
 Fluxo de release:
 1. list_apps / app_status para achar a app e ver a imagem atual.
@@ -166,7 +169,7 @@ Fluxo de release:
 4. install_release {app, tag, dir} ou rollback_release {app, version?|version_id?, dir} para trocar a versão instalada. Esperam até healthy. version é uma tag do registry; version_id é um deploy do histórico do ambiente (list_versions).
 
 Regras:
-- Não crie release, não instale, não mude domínios, porta, redes nem ambientes sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
+- Não crie release, não instale, não mude domínios, porta, volumes, certificado, redes nem ambientes sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
 - remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>".
 - skip_hooks: NUNCA use sem o usuário pedir explicitamente. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
 - exec roda DENTRO do container da app, não no host. mode "run" sobe um container descartável.
@@ -206,6 +209,8 @@ var mcpTools = []map[string]any{
 		"prerelease": map[string]any{"type": "boolean"},
 		"builder":    str("builder desta vez: docker, podman, auto ou caminho do binário (padrão: DOKK_BUILDER > config da máquina > auto)"),
 		"skip_hooks": skipHooksProp,
+		"image":      str("repositório da imagem, sem tag (padrão: o da imagem atual da app)"),
+		"platform":   str("plataforma do build (padrão linux/amd64)"),
 	}, "dir")},
 	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": appSchema(map[string]any{"tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": hooksDirProp, "skip_hooks": skipHooksProp}, "tag")},
 	{"name": "rollback_release", "description": "Volta o ambiente para uma versão anterior: version (tag do registry), version_id (um deploy do histórico, de list_versions) ou, sem nenhum dos dois, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": appSchema(map[string]any{"version": str("versão/tag de destino (opcional)"), "version_id": str("id de um deploy do histórico do ambiente, de list_versions (opcional; não combine com version)"), "dir": hooksDirProp, "skip_hooks": skipHooksProp})},
@@ -221,6 +226,15 @@ var mcpTools = []map[string]any{
 	}, "command")},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
 	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
+	{"name": "set_mounts", "description": "Troca a lista de volumes do ambiente (lista vazia tira todos) e espera o container ser recriado. Cada item é host:/caminho/no/container[:ro]; host é um caminho absoluto no servidor ou o nome de um volume Docker.", "inputSchema": appSchema(map[string]any{"mounts": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os volumes do ambiente, ex. [\"pgdata:/var/lib/postgresql/data\", \"/srv/conf:/etc/app:ro\"]"}}, "mounts")},
+	{"name": "set_cert", "description": "Instala um certificado próprio no ambiente (no lugar do automático do Caddy). O painel recusa par trocado, certificado que não cobre os domínios do ambiente ou vencido. Passe os arquivos PEM desta máquina (cert_file, key_file) ou o conteúdo (cert, key); a chave vai só no corpo da requisição e nunca é devolvida.", "inputSchema": appSchema(map[string]any{
+		"cert_file": str("caminho absoluto do certificado PEM (cadeia completa) nesta máquina"),
+		"key_file":  str("caminho absoluto da chave privada PEM nesta máquina"),
+		"cert":      str("conteúdo PEM do certificado (em vez de cert_file)"),
+		"key":       str("conteúdo PEM da chave privada (em vez de key_file)"),
+	})},
+	{"name": "remove_cert", "description": "Remove o certificado próprio: o ambiente volta ao certificado automático do Caddy (o DNS dos domínios precisa apontar para o servidor).", "inputSchema": appSchema(nil)},
+	{"name": "show_cert", "description": "Certificado do ambiente: tipo (auto ou custom), domínios, emissor e validade. Nunca mostra a chave.", "inputSchema": appSchema(nil)},
 	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
 	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis e histórico). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
@@ -263,6 +277,12 @@ type toolArgs struct {
 	Network    string          `json:"network"`
 	Domains    *[]string       `json:"domains"` // nil = não veio (lista vazia é válida)
 	Port       int             `json:"port"`
+	Mounts     *[]string       `json:"mounts"`
+	Cert       string          `json:"cert"`
+	CertFile   string          `json:"cert_file"`
+	KeyFile    string          `json:"key_file"`
+	Image      string          `json:"image"`
+	Platform   string          `json:"platform"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -455,7 +475,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		res, err := c.Release(ctx, client.ReleaseOptions{
 			App: a.App, Bump: a.Bump, Version: a.Version, Dir: a.Dir, Notes: a.Notes,
 			Install: a.Install, Prerelease: a.Prerelease, Reporter: client.PlainReporter{W: pw}, Runner: s.runner,
-			Config: cfg, SkipHooks: a.SkipHooks, Hooks: s.hooks, Builder: a.Builder,
+			Config: cfg, SkipHooks: a.SkipHooks, Hooks: s.hooks, Builder: a.Builder, Image: a.Image, Platform: a.Platform,
 		})
 		if err != nil {
 			return toolErr("release falhou", err)
@@ -582,6 +602,60 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			return toolErr("não consegui gravar a porta de "+a.App, err)
 		}
 		return toolText(fmt.Sprintf("Porta de %s: %d.", a.App, a.Port), false)
+	case "set_mounts":
+		if r := need("app"); r != nil {
+			return r
+		}
+		if a.Mounts == nil {
+			return toolText("Parâmetro obrigatório: mounts.", true)
+		}
+		var mounts []swarm.Mount
+		for _, v := range *a.Mounts {
+			m, err := parseMount(v)
+			if err != nil {
+				return toolText(err.Error()+".", true)
+			}
+			mounts = append(mounts, m)
+		}
+		if err := c.SetMounts(ctx, a.App, mounts); err != nil {
+			return toolErr("não consegui gravar os volumes de "+a.App, err)
+		}
+		return toolText(fmt.Sprintf("Volumes de %s: %s.", a.App, cmp.Or(strings.Join(*a.Mounts, ", "), "nenhum")), false)
+	case "set_cert", "remove_cert", "show_cert":
+		if r := need("app"); r != nil {
+			return r
+		}
+		var ssl swarm.SSL
+		var err error
+		switch p.Name {
+		case "set_cert":
+			// A chave nunca entra em texto de resposta: os erros daqui só
+			// citam o caminho; os do painel, o motivo.
+			crt, key := []byte(a.Cert), []byte(a.Key)
+			if a.CertFile != "" {
+				if crt, err = os.ReadFile(a.CertFile); err != nil {
+					return toolErr("não consegui ler o certificado", err)
+				}
+			}
+			if a.KeyFile != "" {
+				if key, err = os.ReadFile(a.KeyFile); err != nil {
+					return toolErr("não consegui ler a chave", err)
+				}
+			}
+			if len(crt) == 0 || len(key) == 0 {
+				return toolText("Parâmetros obrigatórios: cert_file e key_file (ou cert e key).", true)
+			}
+			ssl, err = c.SetCert(ctx, a.App, crt, key)
+		case "remove_cert":
+			ssl, err = c.RemoveCert(ctx, a.App)
+		default:
+			ssl, err = c.ShowCert(ctx, a.App)
+		}
+		if err != nil {
+			return toolErr(strings.TrimSuffix(p.Name, "_cert")+" do certificado de "+a.App+" falhou", err)
+		}
+		dash := func(v string) string { return cmp.Or(v, "—") }
+		return toolText(fmt.Sprintf("certificado de %s-%s\ntipo: %s\ndomínios: %s\nemissor: %s\nvence: %s\n", a.App, cmp.Or(a.Env, "prod"), ssl.Kind, dash(strings.Join(ssl.Hostnames, " ")), dash(ssl.Issuer), dash(ssl.ExpiresAt)), false)
 	case "list_envs":
 		if r := need("app"); r != nil {
 			return r

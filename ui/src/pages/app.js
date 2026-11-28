@@ -284,13 +284,14 @@ function drawWires(boardEl, svg) {
 // ---------- abas ----------
 
 // Descreve um registro de deploy no idioma ativo: o tipo (install, rebuild,
-// rollback) e a imagem (source). Traduzido: use num binding.
+// rollback, config = mudança de variável) e a imagem (source). Traduzido: use num binding.
 function describeBuild(b) {
     const image = truncateMiddle(b.source || "", 56)
     switch (b.kind) {
         case "install": return tr("app.build.install", { image })
         case "rebuild": return tr("app.build.rebuild", { image })
         case "rollback": return tr("app.build.rollback", { image })
+        case "config": return tr("app.build.config", { image })
         default: return b.source || b.kind
     }
 }

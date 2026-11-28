@@ -473,6 +473,57 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		writeJSON(w, http.StatusOK, map[string]int{"port": body.Port})
 	})
 
+	// Certificado próprio do ambiente: CLI, API e MCP, sem tela na UI.
+	// admin-only: hoje toda rota já exige o superusuário (sessão ou token de
+	// API); na fase multiusuário estas três continuam só para admin.
+	// A chave privada só entra pelo corpo do PUT (limitado) e nunca sai: nem
+	// em resposta, nem em mensagem de erro, nem em log.
+	cert := func(w http.ResponseWriter, r *http.Request, write func(context.Context, swarm.Ref) error) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		if write != nil {
+			err := write(r.Context(), app.Ref())
+			// Coleta agora: a UI mostra tipo e validade do certificado.
+			monitor.Refresh(r.Context())
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+		}
+		ssl, err := client.ShowCert(r.Context(), app.Ref())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, ssl)
+	}
+	mux.HandleFunc("GET /api/apps/{name}/cert", func(w http.ResponseWriter, r *http.Request) { cert(w, r, nil) })
+	mux.HandleFunc("PUT /api/apps/{name}/cert", func(w http.ResponseWriter, r *http.Request) {
+		// Na URL a chave ficaria em logs de proxy e histórico: recusa.
+		if q := r.URL.Query(); q.Has("key") || q.Has("cert") {
+			writeError(w, r, http.StatusBadRequest, "err.certInQuery")
+			return
+		}
+		var body struct {
+			Cert string `json:"cert"`
+			Key  string `json:"key"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || body.Cert == "" || body.Key == "" {
+			status := http.StatusBadRequest
+			if tooBig := new(*http.MaxBytesError); errors.As(err, tooBig) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			writeError(w, r, status, "err.invalidBody")
+			return
+		}
+		cert(w, r, func(c context.Context, ref swarm.Ref) error {
+			return client.SetCert(c, ref, []byte(body.Cert), []byte(body.Key))
+		})
+	})
+	mux.HandleFunc("DELETE /api/apps/{name}/cert", func(w http.ResponseWriter, r *http.Request) { cert(w, r, client.RemoveCert) })
+
 	// Volumes recriam o container: ação em segundo plano.
 	mux.HandleFunc("PUT /api/apps/{name}/mounts", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)

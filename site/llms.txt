@@ -38,13 +38,19 @@ CLI equivalent: `dokk release --app <app> --bump minor --install`, `dokk install
 - Environments: `dokk env list <app>`, `dokk env create <app> <env>`, `dokk env remove <app> <env> [--yes]` (MCP: `list_envs`, `create_env`, `remove_env`).
 - Each app environment is isolated. Shared networks: `dokk network list`, `dokk network create|remove <net>`, `dokk network connect|disconnect <net> <app> [--env <env>]` (`remove` is refused while in use). MCP: `list_networks`, `create_network`, `remove_network`, `connect_network`, `disconnect_network`.
 - Inside a shared network an app answers at `<app>-<env>`, e.g. `pg-prod:5432`.
-- Domains, port, volumes: `dokk domains set <app> [domain…]`, `dokk port set <app> <port>`, `dokk mounts set <app> [host:container[:ro]…]`, each with `[--env <env>]` (MCP: `set_domains`, `set_port`; no tool for mounts).
+- Domains, port, volumes: `dokk domains set <app> [domain…]`, `dokk port set <app> <port>`, `dokk mounts set <app> [host:container[:ro]…]`, each with `[--env <env>]` (MCP: `set_domains`, `set_port`, `set_mounts`).
 - There is no CLI command or MCP tool to create an app or to set an app's environment variables: that is done in the panel (or its HTTP API). `dokk config` is this machine's builder config, not the app's variables.
 - A database is an ordinary app with a volume and no domain, connected to a network shared with the app that uses it. Apps with a volume update stop-first (brief downtime).
 
 ## Certificates
 
-Let's Encrypt is automatic. A custom certificate is set only on the server (these commands talk to the local Docker, not to the panel API): `dokk certs set <app> --cert <file> --key <file>`, `dokk certs show <app>`, `dokk certs remove <app>`, each with `[--env <env>] [--data <dir>]`. There is no API or MCP tool for certificates; never send a private key to the panel.
+Let's Encrypt is automatic. A custom certificate has no screen in the panel; set it in one of three ways, all with the same validation (the key must be the certificate's, the certificate must cover every domain of the environment and must not be expired; otherwise `400` with the reason):
+
+- MCP: `set_cert {app, env?, cert_file, key_file}` (paths on the machine running `dokk mcp`; `cert`/`key` take the PEM text instead), `show_cert {app, env?}`, `remove_cert {app, env?}`.
+- API (admin session or API token): `PUT /api/apps/{name}/cert[?env=]` with `{"cert":"<PEM>","key":"<PEM>"}`, `GET /api/apps/{name}/cert`, `DELETE /api/apps/{name}/cert`. All three answer `{kind, hostnames, issuer, expires-at, enabled}`.
+- On the server's shell: `dokk certs set <app> --cert <file> --key <file>`, `dokk certs show <app>`, `dokk certs remove <app>`, each with `[--env <env>] [--data <dir>]` (these talk to the local Docker, not to the panel API).
+
+The private key goes only in the request body (64 KiB at most; a key in the URL is refused), is stored as a `0600` file on the server and is never returned or logged. Prefer `cert_file`/`key_file` over pasting a key into a conversation. Removing a custom certificate makes Caddy ask Let's Encrypt for one, which needs the domain's DNS pointing to the server.
 
 ## Rules for agents
 
@@ -63,7 +69,7 @@ Let's Encrypt is automatic. A custom certificate is set only on the server (thes
 | `app_status` | `app`, `env?` | Image, version, commit, URL, processes, checks, running action |
 | `list_releases` | `app`, `env?` | Releases of the linked repo (GitHub or GitLab) |
 | `list_versions` | `app`, `env?` | Deploy history of the environment, with the ids `rollback_release` takes as `version_id` |
-| `create_release` | `app`, `dir`, `bump?`, `version?`, `notes?`, `install?`, `prerelease?`, `builder?`, `skip_hooks?` | Version → commit on remote? → build + push (linux/amd64) → tag + release → optional install |
+| `create_release` | `app`, `dir`, `bump?`, `version?`, `notes?`, `install?`, `prerelease?`, `builder?`, `image?`, `platform?`, `skip_hooks?` | Version → commit on remote? → build + push (linux/amd64) → tag + release → optional install |
 | `install_release` | `app`, `tag`, `env?`, `dir?`, `skip_hooks?` | Install a tag of the app's image with hooks, wait until healthy |
 | `rollback_release` | `app`, `version?` (registry tag), `version_id?` (history id), `env?`, `dir?`, `skip_hooks?` | Install a previous version with hooks (`ACTION=rollback`) |
 | `build_log` | `app`, `id`, `env?` | Log of a build/deploy |
@@ -74,6 +80,8 @@ Let's Encrypt is automatic. A custom certificate is set only on the server (thes
 | `list_networks` / `create_network` / `remove_network` | (the network for create/remove) | Shared networks |
 | `connect_network` / `disconnect_network` | the network, `app`, `env?` | Put an app environment on a shared network, or take it off |
 | `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |
+| `set_mounts` | `app`, `env?`, `mounts` (list of `host:/container/path[:ro]`; empty list removes all) | Replace the environment's volumes and wait for the container to be recreated |
+| `set_cert` / `show_cert` / `remove_cert` | `app`, `env?` (+ `cert_file` and `key_file`, or `cert` and `key`, for set) | Custom certificate of an environment (see Certificates); the key is never returned |
 | `config` | `action` get\|set\|unset, `key` "builder", `value?` | This machine's builder: docker, podman, auto or a binary path |
 
 ## dokk.yml (in the repository, optional)
@@ -187,7 +195,7 @@ Nothing is copied for you. Decide with the user when writes stop on the old app:
 ### 5. Certificates
 
 - Let's Encrypt: nothing to carry. Caddy issues a new certificate by itself when the domain is set on the app and its DNS points to the new server.
-- Custom certificate: only on the NEW SERVER's shell, never through the API or MCP: `dokk certs set <app> --cert <file> --key <file> [--env <env>]`; check with `dokk certs show <app>`. Copy the `.crt` and `.key` from the old server over SSH, and delete the copies afterwards. Setting it before the DNS switch makes the first request after the switch already valid.
+- Custom certificate: copy the `.crt` and `.key` from the old server over SSH to the machine you work from, then `set_cert {app, env?, cert_file, key_file}` through the MCP (or `PUT /api/apps/{name}/cert`, or `dokk certs set <app> --cert <file> --key <file> [--env <env>]` on the new server's shell); check with `show_cert` / `dokk certs show <app>`. Set the app's domains first: the certificate is refused if it does not cover them. Delete the copies afterwards. Setting it before the DNS switch makes the first request after the switch already valid.
 - A domain set on an app while its public DNS does not point to this server (and with no custom certificate): Caddy redirects port 80 to HTTPS and the TLS handshake fails until a certificate exists. Only that domain is affected; other apps keep working. It resolves by itself after the DNS points here.
 
 ### 6. Cutover
