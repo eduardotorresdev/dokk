@@ -17,3 +17,12 @@ func ttyWidth(f *os.File) int {
 	}
 	return int(ws.col)
 }
+
+// diskUsage: bytes totais e usados do sistema de arquivos de path.
+func diskUsage(path string) (total, used uint64) {
+	var fs syscall.Statfs_t
+	if syscall.Statfs(path, &fs) != nil {
+		return 0, 0
+	}
+	return fs.Blocks * uint64(fs.Bsize), (fs.Blocks - fs.Bfree) * uint64(fs.Bsize)
+}

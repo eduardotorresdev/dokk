@@ -164,7 +164,7 @@ func errMsg(lang string, err error) string {
 		}
 		return msgLang(lang, key)
 	case errors.As(err, &cert):
-		key, ok := map[string]string{"mismatch": "err.certMismatch", "not-covering": "err.certNotCovering", "expired": "err.certExpired"}[cert.Reason]
+		key, ok := map[string]string{"mismatch": "err.certMismatch", "not-covering": "err.certNotCovering", "expired": "err.certExpired", "domains-not-covered": "err.certDomains"}[cert.Reason]
 		if !ok {
 			key = "err.certParse"
 		}
@@ -313,6 +313,7 @@ var catalog = map[string]map[string]string{
 		"err.certMismatch":            "the certificate and the key do not match",
 		"err.certNotCovering":         "the certificate does not cover the app's domains",
 		"err.certExpired":             "the certificate has expired",
+		"err.certDomains":             "the environment's custom certificate does not cover this domain; replace or remove the certificate first (dokk certs)",
 		"err.certParse":               "could not read the certificate or the key",
 		"err.versionNotFound":         "version %s not found in this environment's history",
 		"err.invalidMount":            "invalid volume: use a volume name or absolute path, and an absolute path inside the container",
@@ -416,6 +417,7 @@ var catalog = map[string]map[string]string{
 		"err.certMismatch":            "el certificado y la clave no coinciden",
 		"err.certNotCovering":         "el certificado no cubre los dominios de la app",
 		"err.certExpired":             "el certificado ha caducado",
+		"err.certDomains":             "el certificado propio del entorno no cubre este dominio; cambia o quita el certificado antes (dokk certs)",
 		"err.certParse":               "no se pudo leer el certificado o la clave",
 		"err.versionNotFound":         "versión %s no encontrada en el historial de este entorno",
 		"err.invalidMount":            "volumen inválido: usa un nombre de volumen o una ruta absoluta, y una ruta absoluta dentro del contenedor",
@@ -519,6 +521,7 @@ var catalog = map[string]map[string]string{
 		"err.certMismatch":            "o certificado e a chave não combinam",
 		"err.certNotCovering":         "o certificado não cobre os domínios da app",
 		"err.certExpired":             "o certificado expirou",
+		"err.certDomains":             "o certificado próprio do ambiente não cobre este domínio; troque ou remova o certificado antes (dokk certs)",
 		"err.certParse":               "não foi possível ler o certificado ou a chave",
 		"err.versionNotFound":         "versão %s não encontrada no histórico deste ambiente",
 		"err.invalidMount":            "volume inválido: use um nome de volume ou caminho absoluto, e um caminho absoluto dentro do container",

@@ -803,3 +803,98 @@ func TestFirstDeployFailsOnExitingTasks(t *testing.T) {
 		}
 	}
 }
+
+// Cert próprio instalado: domínios que ele não cobre são recusados antes de
+// qualquer update (no set de domínios e no rename que troca o domínio padrão).
+func TestDomainsMustFitCustomCert(t *testing.T) {
+	r := Ref{"web", "prod"}
+	s := &script{rules: map[string]string{
+		"docker service ls":      "web-prod 1/1\n",
+		"docker service inspect": svcJSON(t, r, map[string]string{LabelDomains: "web.example.com"}, ""),
+		"docker inspect":         "ERR:no such container",
+	}}
+	c := NewClient(s, t.TempDir())
+	ctx := context.Background()
+	must(t, c.SaveSettings(ctx, Settings{Domain: "example.com"}))
+	crt, key := selfSigned(t, []string{"web.example.com"}, time.Now().Add(time.Hour))
+	must(t, c.SetCert(ctx, r, crt, key))
+	var ce *CertError
+	if err := c.SetDomains(ctx, r, []string{"web.example.com", "qa.example.org"}); !errors.As(err, &ce) || ce.Reason != "domains-not-covered" || ce.Detail != "qa.example.org" {
+		t.Fatalf("set domains: %v", err)
+	}
+	if err := c.Rename(ctx, "web", "site"); !errors.As(err, &ce) || ce.Detail != "site.example.com" {
+		t.Fatalf("rename: %v", err)
+	}
+	if s.called("docker service update") || s.called("docker service create") || s.called("docker network create") {
+		t.Fatalf("mexeu no serviço: %v", s.calls)
+	}
+	must(t, c.SetDomains(ctx, r, []string{"web.example.com"}))
+	must(t, c.SetDomains(ctx, r, nil))
+	must(t, c.RemoveCert(ctx, r))
+	must(t, c.SetDomains(ctx, r, []string{"qa.example.org"}))
+}
+
+// O lock do proxy vale entre processos: outro Client na mesma pasta de dados
+// (o `dokk certs` ao lado do painel) espera.
+func TestProxyLockAcrossClients(t *testing.T) {
+	dir := t.TempDir()
+	a, b := NewClient(&script{}, dir), NewClient(&script{}, dir)
+	unlock, err := a.lockProxy()
+	must(t, err)
+	got := make(chan struct{})
+	go func() {
+		u, err := b.lockProxy()
+		if err == nil {
+			u()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("o segundo Client passou com o lock tomado")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("o lock não foi solto")
+	}
+}
+
+// flaky falha as n primeiras chamadas que começam com prefix.
+type flaky struct {
+	*script
+	prefix, err string
+	n           int
+}
+
+func (f *flaky) Run(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := f.script.Run(ctx, name, args...)
+	if cmd := name + " " + strings.Join(args, " "); strings.HasPrefix(cmd, f.prefix) && f.n > 0 {
+		f.n--
+		return "", errors.New(f.err)
+	}
+	return out, err
+}
+
+// Nome recém-liberado: o Swarm ainda remove a rede antiga e o primeiro
+// create falha; a rede é recriada e o create repetido.
+func TestCreateEnvRetriesWhenOldNetworkIsVanishing(t *testing.T) {
+	createRetry = time.Millisecond
+	s := &script{rules: map[string]string{"docker service inspect": "ERR:no such service", "docker inspect": "ERR:no such container"}}
+	c := NewClient(&flaky{script: s, prefix: "docker service create", err: "Error response from daemon: network zn7vpac not found", n: 1}, t.TempDir())
+	must(t, c.CreateEnv(context.Background(), Ref{"b", "prod"}))
+	creates, nets := 0, 0
+	for _, call := range s.calls {
+		if strings.HasPrefix(call, "docker service create") {
+			creates++
+		}
+		if strings.HasPrefix(call, "docker network create") {
+			nets++
+		}
+	}
+	if creates != 2 || nets != 2 {
+		t.Fatalf("service create = %d, network create = %d", creates, nets)
+	}
+}

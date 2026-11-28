@@ -520,7 +520,7 @@ func (p *recPanel) server(t *testing.T) *httptest.Server {
 		case path == "/api/apps/web/versions":
 			io.WriteString(w, `[{"id":"v1","image":"nginx:0","date":"2026-10-30T12:00:00Z","author":"edu","current":true}]`)
 		case path == "/api/apps/web":
-			io.WriteString(w, `{"app":{"name":"web","deploy-source":"docker-image","git-sha":"nginx:1","checks":{"status":"healthy"},"envs":[{"name":"prod"},{"name":"qa"}]}}`)
+			io.WriteString(w, `{"app":{"name":"web","deploy-source":"docker-image","git-sha":"nginx:1","checks":{"status":"healthy"},"envs":[{"name":"prod"},{"name":"qa"}]},"detail":{"builds":[{"id":"old1","status":"succeeded","source":"nginx:0"},{"id":"bad1","status":"failed","source":"nginx:nope"}]}}`)
 		case strings.HasSuffix(path, "/logs"):
 			io.WriteString(w, "linha\n")
 		default:
@@ -548,6 +548,9 @@ func TestCLIEnvAndRoutes(t *testing.T) {
 		{[]string{"versions", "web", "--env", "qa"}, 0, "GET /api/apps/web/versions?env=qa"},
 		{[]string{"rollback", "web", "--version", "v1", "--env", "qa"}, 0, `POST /api/apps/web/rollback?env=qa {"version":"v1"}`},
 		{[]string{"rollback", "web", "--version", "nope"}, 1, ""},
+		// id do histórico que /versions não lista (deploy mais antigo da mesma imagem).
+		{[]string{"rollback", "web", "--version", "old1"}, 0, `POST /api/apps/web/rollback {"version":"old1"}`},
+		{[]string{"rollback", "web", "--version", "bad1"}, 1, ""},
 		{[]string{"rollback", "web", "v0", "--version", "v1"}, 2, ""},
 		{[]string{"env", "list", "web"}, 0, "GET /api/apps/web"},
 		{[]string{"env", "create", "web", "stg"}, 0, `POST /api/apps/web/envs {"name":"stg"}`},

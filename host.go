@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -67,11 +66,7 @@ func (h *hostSampler) run(ctx context.Context, every time.Duration) {
 		prev = cur
 		s.CoresUsed = s.CPU / 100 * float64(s.Cores)
 		s.MemTotal, s.MemUsed = memInfo()
-		var fs syscall.Statfs_t
-		if syscall.Statfs("/", &fs) == nil {
-			s.DiskTotal = fs.Blocks * uint64(fs.Bsize)
-			s.DiskUsed = (fs.Blocks - fs.Bfree) * uint64(fs.Bsize)
-		}
+		s.DiskTotal, s.DiskUsed = diskUsage("/")
 		h.mu.Lock()
 		h.last = s
 		h.mu.Unlock()

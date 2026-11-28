@@ -419,6 +419,22 @@ func (c *Client) RollbackVersion(ctx context.Context, id string, o InstallOption
 			return c.Deploy(ctx, o)
 		}
 	}
+	// /versions só traz o deploy mais novo de cada imagem; os outros ids do
+	// histórico (os que a página da app mostra) também valem.
+	var d struct {
+		Detail struct {
+			Builds []swarm.Build `json:"builds"`
+		} `json:"detail"`
+	}
+	if err := c.getJSON(ctx, appPath(o.App), &d); err != nil {
+		return InstallResult{App: o.App, Action: "rollback"}, err
+	}
+	for _, b := range d.Detail.Builds {
+		if b.ID == id && id != "" && b.Status == "succeeded" && b.Source != "" {
+			o.Action, o.VersionID, o.Image = "rollback", id, b.Source
+			return c.Deploy(ctx, o)
+		}
+	}
 	return InstallResult{App: o.App, Action: "rollback"}, fmt.Errorf("versão %q não está no histórico de %s", id, o.App)
 }
 

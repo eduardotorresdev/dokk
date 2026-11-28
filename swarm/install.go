@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
 )
 
 // Version devolve a versão do Docker Engine. Erro = Docker ausente ou parado.
@@ -112,8 +111,7 @@ func runLines(ctx context.Context, env []string, line func(string), name string,
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
 	// Grupo próprio para matar apt, docker e cia. junto se o contexto acabar.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	ownGroup(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

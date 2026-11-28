@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 )
@@ -26,6 +27,7 @@ func TestAdvise(t *testing.T) {
 		{&APIError{Status: 422}, AdvicePush},
 		{&APIError{Status: 400, Path: "/api/apps/web/github/releases"}, AdviceLinkRepo},
 		{errors.New("outra"), AdviceNone},
+		{func() error { _, err := os.ReadFile("/no/such/cert.pem"); return err }(), AdviceNone},
 	}
 	for _, c := range cases {
 		if got := Advise(c.err); got != c.want {

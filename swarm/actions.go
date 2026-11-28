@@ -337,16 +337,27 @@ func (c *Client) Install(ctx context.Context, r Ref, image string) error {
 // Rollback reinstala a imagem de um registro do histórico (Deploy.ID) e
 // grava um registro novo, do tipo "rollback".
 func (c *Client) Rollback(ctx context.Context, r Ref, versionID string) error {
-	list, err := c.history(r)
+	image, err := c.RollbackImage(r, versionID)
 	if err != nil {
 		return err
 	}
+	return c.install(ctx, r, image, "rollback")
+}
+
+// RollbackImage: a imagem do deploy bem sucedido versionID (qualquer um do
+// histórico, não só o mais novo de cada imagem), ou VersionNotFoundError.
+func (c *Client) RollbackImage(r Ref, versionID string) (string, error) {
+	list, err := c.history(r)
+	if err != nil {
+		return "", err
+	}
 	for _, d := range list {
-		if d.ID == versionID && d.Image != "" {
-			return c.install(ctx, r, d.Image, "rollback")
+		// Só deploy que subiu: a imagem de um que falhou nunca esteve no ar.
+		if d.ID == versionID && d.Image != "" && d.Status == "succeeded" {
+			return d.Image, nil
 		}
 	}
-	return &VersionNotFoundError{App: r.App, Env: r.Env, ID: versionID}
+	return "", &VersionNotFoundError{App: r.App, Env: r.Env, ID: versionID}
 }
 
 func (c *Client) install(ctx context.Context, r Ref, image, kind string) error {
@@ -466,6 +477,9 @@ func (c *Client) SetDomains(ctx context.Context, r Ref, domains []string) error 
 	if err != nil {
 		return err
 	}
+	if err := c.certCovers(r, domains); err != nil {
+		return err
+	}
 	old := s.Spec.Labels[LabelDomains]
 	set := func(v string) error {
 		if v == "" {
@@ -576,6 +590,28 @@ func (c *Client) createNetwork(ctx context.Context, r Ref) error {
 	return err
 }
 
+// createService: num nome recém-liberado (rename de volta, ambiente
+// recriado) o Swarm ainda está tirando a rede antiga e o create responde
+// "network … not found"; recria a rede e tenta de novo.
+func (c *Client) createService(ctx context.Context, sp Spec) error {
+	for i := 0; ; i++ {
+		_, err := c.Runner.Run(ctx, "docker", createArgs(sp)...)
+		if err == nil || i == 5 || !strings.Contains(err.Error(), "network") || !strings.Contains(err.Error(), "not found") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(createRetry):
+		}
+		if err := c.createNetwork(ctx, sp.Ref); err != nil {
+			return err
+		}
+	}
+}
+
+var createRetry = 2 * time.Second
+
 // CreateEnv cria o serviço do ambiente (sem imagem: zero réplicas) com o
 // domínio padrão e a rede privada.
 func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
@@ -595,8 +631,7 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 	if d := c.DefaultDomain(r); d != "" {
 		labels[LabelDomains] = d
 	}
-	_, err := c.Runner.Run(ctx, "docker", createArgs(Spec{Ref: r, Labels: labels})...)
-	if err != nil {
+	if err := c.createService(ctx, Spec{Ref: r, Labels: labels}); err != nil {
 		return err
 	}
 	if err := c.SyncProxy(ctx); err != nil {
@@ -638,6 +673,7 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 	if err != nil {
 		return err
 	}
+	specs := []Spec{}
 	for _, env := range envs {
 		from, next := Ref{app, env}, Ref{to, env}
 		if !next.Valid() {
@@ -653,12 +689,20 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		if sp.Labels[LabelDomains] == c.DefaultDomain(from) {
 			if d := c.DefaultDomain(next); d != "" {
 				sp.Labels[LabelDomains] = d
+				// O cert próprio vai junto: recusa antes de mexer em qualquer ambiente.
+				if err := c.certCovers(from, []string{d}); err != nil {
+					return err
+				}
 			}
 		}
+		specs = append(specs, sp)
+	}
+	for i, env := range envs {
+		from, next, sp := Ref{app, env}, Ref{to, env}, specs[i]
 		if err := c.createNetwork(ctx, next); err != nil {
 			return err
 		}
-		if _, err := c.Runner.Run(ctx, "docker", createArgs(sp)...); err != nil {
+		if err := c.createService(ctx, sp); err != nil {
 			return err
 		}
 		if sp.Image != "" && sp.Replicas > 0 {

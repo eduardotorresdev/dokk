@@ -420,14 +420,15 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			Version string `json:"version"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-		list, err := client.VersionsErr(app.Ref(), app.GitSHA)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMsg(requestLang(r), err)})
-			return
-		}
-		// Confere antes de virar ação: id desconhecido é 404 na hora.
-		if !slices.ContainsFunc(list, func(v swarm.Version) bool { return v.ID == body.Version && v.ID != "" }) {
-			writeErr(w, r, &swarm.VersionNotFoundError{App: app.Name, Env: app.Env, ID: body.Version})
+		// Confere antes de virar ação: id desconhecido é 404 na hora. Vale
+		// qualquer deploy do histórico (/versions e detail.builds).
+		if _, err := client.RollbackImage(app.Ref(), body.Version); err != nil {
+			var nf *swarm.VersionNotFoundError
+			if errors.As(err, &nf) {
+				writeErr(w, r, err)
+			} else {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMsg(requestLang(r), err)})
+			}
 			return
 		}
 		run(w, r, app.Ref(), "install", func(c context.Context) error { return client.Rollback(c, app.Ref(), body.Version) })
@@ -448,7 +449,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		}
 		if !slices.ContainsFunc(body.Domains, func(d string) bool { return !swarm.ValidDomain(d) }) {
 			err := client.SetDomains(r.Context(), app.Ref(), body.Domains)
-			monitor.Poke()
+			// Coleta agora: a UI relê a app logo depois de salvar.
+			monitor.Refresh(r.Context())
 			if err != nil {
 				writeErr(w, r, err)
 				return
@@ -472,6 +474,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		err := client.SetPort(r.Context(), app.Ref(), body.Port)
+		monitor.RefreshConfig(r.Context(), app.Ref())
 		monitor.Poke()
 		if err != nil {
 			writeErr(w, r, err)
@@ -716,7 +719,17 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
 		}
-		run(w, r, app.Ref(), "rename", func(c context.Context) error { return client.Rename(c, app.Name, body.To) })
+		run(w, r, app.Ref(), "rename", func(c context.Context) error {
+			// A ação segue para o nome novo: a UI acompanha por ele.
+			to := swarm.Ref{App: body.To, Env: app.Env}
+			actions.alias(app.Ref(), to)
+			err := client.Rename(c, app.Name, body.To)
+			if err == nil {
+				actions.finish(to, nil)
+				actions.drop(app.Ref())
+			}
+			return err
+		})
 	})
 
 	mux.HandleFunc("POST /api/apps/{name}/{action}", func(w http.ResponseWriter, r *http.Request) {

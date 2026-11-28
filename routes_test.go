@@ -283,6 +283,27 @@ func TestRollbackRoute(t *testing.T) {
 		t.Errorf("registro do rollback = %+v", last)
 	}
 
+	// Todo id que /versions ou detail.builds mostram vale no rollback, não só
+	// o mais novo de cada imagem.
+	os.WriteFile(filepath.Join(client.DataDir, "deploys.json"), []byte(`{"web-qa":[
+		{"id":"a1","image":"nginx:0","kind":"install","status":"succeeded"},
+		{"id":"b2","image":"nginx:0","kind":"rebuild","status":"succeeded"},
+		{"id":"c3","image":"nginx:nope","kind":"install","status":"failed"}]}`), 0o600)
+	if w := call(mux, "POST", "/api/apps/web/rollback?env=qa", `{"version":"c3"}`); w.Code != 404 {
+		t.Errorf("rollback para deploy que falhou = %d %s", w.Code, w.Body)
+	}
+	var vs []swarm.Version
+	json.Unmarshal(call(mux, "GET", "/api/apps/web/versions?env=qa", "").Body.Bytes(), &vs)
+	if len(vs) != 1 || vs[0].ID != "b2" {
+		t.Fatalf("versions = %+v", vs)
+	}
+	for _, id := range []string{"a1", "b2"} {
+		if w := call(mux, "POST", "/api/apps/web/rollback?env=qa", `{"version":"`+id+`"}`); w.Code != 202 {
+			t.Fatalf("rollback %s = %d %s", id, w.Code, w.Body)
+		}
+		waitAction(t, actions, swarm.Ref{App: "web", Env: "qa"})
+	}
+
 	// Histórico ilegível é erro, não lista vazia.
 	os.WriteFile(filepath.Join(client.DataDir, "deploys.json"), []byte("{corrompido"), 0o600)
 	if w := call(mux, "GET", "/api/apps/web/versions?env=qa", ""); w.Code != 500 {
@@ -306,5 +327,62 @@ func TestCreateAppEnv(t *testing.T) {
 		if w := call(mux, "POST", path, `{"name":"web"}`); w.Code != code {
 			t.Errorf("POST %s = %d %s, quer %d", path, w.Code, w.Body, code)
 		}
+	}
+}
+
+// Depois do rename a ação responde pelo nome novo (a UI acompanha por ele) e
+// some do antigo.
+func TestRenameActionFollowsNewName(t *testing.T) {
+	mux, _, actions, _ := apiFixture(t)
+	if w := call(mux, "POST", "/api/apps/web/rename", `{"to":"site"}`); w.Code != 202 {
+		t.Fatalf("rename = %d %s", w.Code, w.Body)
+	}
+	a := waitAction(t, actions, swarm.Ref{App: "site", Env: "prod"})
+	if a.Name != "rename" || a.Error != "" {
+		t.Fatalf("ação no nome novo = %+v", a)
+	}
+	if old := actions.get(swarm.Ref{App: "web", Env: "prod"}); old != nil {
+		t.Fatalf("ação ficou no nome antigo: %+v", old)
+	}
+}
+
+// Domínio fora do cert próprio do ambiente: 400 com a mensagem do catálogo.
+func TestDomainsRefusedByCustomCert(t *testing.T) {
+	if got := errStatus(&swarm.CertError{Reason: "domains-not-covered", Detail: "qa.example.org"}); got != 400 {
+		t.Fatalf("status = %d", got)
+	}
+	if m := errMsg("en", &swarm.CertError{Reason: "domains-not-covered", Detail: "qa.example.org"}); !strings.Contains(m, "dokk certs") || !strings.Contains(m, "qa.example.org") {
+		t.Fatalf("mensagem = %q", m)
+	}
+}
+
+// Salvar porta ou domínios já aparece na leitura seguinte (a UI relê a app
+// logo depois do PUT; com o snapshot antigo o campo voltava ao valor velho).
+func TestRoutingWriteIsVisibleAtOnce(t *testing.T) {
+	mux, run, _, _ := apiFixture(t)
+	call(mux, "GET", "/api/apps/web?env=qa", "") // primeira coleta
+	qa := strings.Replace(svc("qa", "n1"), `"dokk.image"`, `"dokk.port":"8080","dokk.domains":"qa.example.com","dokk.image"`, 1)
+	run.mu.Lock()
+	run.rules["docker service inspect web-prod web-qa"] = "[" + svc("prod", "") + "," + qa + "]"
+	run.rules["docker service inspect web-qa"] = "[" + qa + "]"
+	run.mu.Unlock()
+	read := func() (out struct {
+		App    struct{ Domains []string }
+		Detail struct{ Port int }
+	}) {
+		json.Unmarshal(call(mux, "GET", "/api/apps/web?env=qa", "").Body.Bytes(), &out)
+		return out
+	}
+	if w := call(mux, "PUT", "/api/apps/web/port?env=qa", `{"port":8080}`); w.Code != 200 {
+		t.Fatalf("port = %d %s", w.Code, w.Body)
+	}
+	if got := read(); got.Detail.Port != 8080 {
+		t.Errorf("porta logo depois do PUT = %d", got.Detail.Port)
+	}
+	if w := call(mux, "PUT", "/api/apps/web/domains?env=qa", `{"domains":["qa.example.com"]}`); w.Code != 200 {
+		t.Fatalf("domains = %d %s", w.Code, w.Body)
+	}
+	if got := read(); len(got.App.Domains) != 1 || got.App.Domains[0] != "qa.example.com" {
+		t.Errorf("domínios logo depois do PUT = %v", got.App.Domains)
 	}
 }

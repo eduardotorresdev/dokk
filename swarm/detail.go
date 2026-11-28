@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -325,8 +324,7 @@ func StripANSI(s string) string { return ansi.ReplaceAllString(s, "") }
 // "<RFC3339Nano> <texto>".
 func (c *Client) StreamLogs(ctx context.Context, r Ref, tail int, line func(string)) error {
 	cmd := exec.CommandContext(ctx, "docker", logsArgs(r, tail)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	ownGroup(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

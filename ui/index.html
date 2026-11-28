@@ -28,6 +28,10 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
     <link rel="stylesheet" href="/src/style.css">
+    <!-- O import map vem antes de todo modulepreload: um módulo pré-carregado sem o mapa não resolve "shablon". -->
+    <script type="importmap">
+        { "imports": { "shablon": "/node_modules/shablon/index.js" } }
+    </script>
     <!-- Busca tudo em paralelo em vez de descobrir os imports um a um. -->
     <link rel="preload" href="/api/apps" as="fetch" crossorigin="anonymous">
     <link rel="modulepreload" href="/src/main.js">
@@ -65,9 +69,6 @@
     <link rel="modulepreload" href="/node_modules/shablon/src/state.js">
     <link rel="modulepreload" href="/node_modules/shablon/src/template.js">
     <link rel="modulepreload" href="/node_modules/shablon/src/router.js">
-    <script type="importmap">
-        { "imports": { "shablon": "/node_modules/shablon/index.js" } }
-    </script>
 </head>
 <body>
     <div id="app"></div>

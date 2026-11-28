@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"regexp"
@@ -80,6 +81,9 @@ func Advise(err error) Advice {
 				return AdviceLinkRepo
 			}
 		}
+	case errors.As(err, new(*fs.PathError)):
+		// Arquivo local ilegível (o Errno por baixo passa por net.Error).
+		return AdviceNone
 	case errors.As(err, &oe), errors.As(err, &ne):
 		return AdviceUnreachable
 	}

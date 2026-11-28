@@ -596,15 +596,19 @@ function settingsPanel(name, data, reload) {
         rn.error = ""
         try {
             await api("POST", `/api/apps/${encodeURIComponent(name)}/rename`, { to })
-            // O rename roda em segundo plano: espera a app nova aparecer.
+            // O rename roda em segundo plano e a ação responde pelos dois
+            // nomes: espera ela terminar no novo (a app nova aparece antes de
+            // o rename acabar) e mostra o erro de onde ele estiver.
+            const get = (n) => fetch(appApi(n)).then((r) => r.ok ? r.json() : null).catch(() => null)
             for (let i = 0; i < 300; i++) {
                 await new Promise((r) => setTimeout(r, 2000))
-                if ((await fetch(appApi(to))).ok) {
+                const next = await get(to)
+                const action = [next, await get(name)].map((b) => b?.action).find((a) => a?.name === "rename")
+                if (action?.error) throw new Error(action.error)
+                if (next && !action?.running) {
                     navigate(envHref(to, ENV), { replace: true })
                     return
                 }
-                const old = await fetch(appApi(name)).then((r) => r.ok ? r.json() : null).catch(() => null)
-                if (old?.action?.name === "rename" && !old.action.running && old.action.error) throw new Error(old.action.error)
             }
             rn.error = { key: "app.settings.rename.error.timeout" }
         } catch (err) {

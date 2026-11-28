@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -104,8 +103,7 @@ func runCapped(ctx context.Context, env []string, name string, args []string) (E
 	if env != nil {
 		c.Env = append(os.Environ(), env...)
 	}
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
+	ownGroup(c)
 	out := &capWriter{max: ExecMaxOutput}
 	c.Stdout, c.Stderr = out, out
 	err := c.Run()

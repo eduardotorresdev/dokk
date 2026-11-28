@@ -106,7 +106,8 @@ type InvalidNameError struct{ Kind, Name string }
 func (e *InvalidNameError) Error() string { return "invalid " + e.Kind + " name: " + e.Name }
 
 // CertError: o par cert/chave foi recusado. Reason é "mismatch",
-// "not-covering", "expired" ou "parse".
+// "not-covering", "expired", "parse" ou "domains-not-covered" (os domínios
+// novos do ambiente não cabem no cert próprio já instalado).
 type CertError struct{ Reason, Detail string }
 
 func (e *CertError) Error() string { return "certificate " + e.Reason + ": " + e.Detail }

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -172,5 +174,19 @@ func TestServerURLsWithBasePath(t *testing.T) {
 	r.Host = "h"
 	if panelURL(r) != "http://h/panel" {
 		t.Errorf("panelURL = %q", panelURL(r))
+	}
+}
+
+// O import map precisa vir antes dos modulepreload: o navegador começa a
+// carregar os módulos na hora e, sem o mapa, "shablon" não resolve (a página
+// fica em branco de vez em quando).
+func TestIndexImportMapBeforePreloads(t *testing.T) {
+	b, err := os.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	im, pre := bytes.Index(b, []byte(`<script type="importmap">`)), bytes.Index(b, []byte(`rel="modulepreload"`))
+	if im < 0 || pre < 0 || im > pre {
+		t.Fatalf("importmap em %d, primeiro modulepreload em %d", im, pre)
 	}
 }

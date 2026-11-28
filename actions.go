@@ -62,6 +62,22 @@ func (l *actionLog) finish(app swarm.Ref, err error) {
 	}
 }
 
+// alias faz a ação de from valer também para to (rename: quem consulta pelo
+// nome novo acompanha a mesma ação); drop esquece a de um nome que sumiu.
+func (l *actionLog) alias(from, to swarm.Ref) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.last[from]; a != nil {
+		l.last[to] = a
+	}
+}
+
+func (l *actionLog) drop(app swarm.Ref) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.last, app)
+}
+
 func (l *actionLog) get(app swarm.Ref) *Action {
 	l.mu.Lock()
 	defer l.mu.Unlock()

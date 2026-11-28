@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,31 @@ func ValidateCertPair(certPEM, keyPEM []byte, domains []string, now time.Time) e
 	return nil
 }
 
+// certCovers recusa uma lista de domínios que o cert próprio do ambiente não
+// cobre (o Caddy serviria o cert errado): troque ou remova o cert antes.
+// Sem cert próprio, ou sem domínios, não há o que conferir.
+func (c *Client) certCovers(r Ref, domains []string) error {
+	crt, _ := c.certPaths(r)
+	b, err := os.ReadFile(crt)
+	if err != nil {
+		return nil
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return &CertError{Reason: "parse", Detail: crt}
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return &CertError{Reason: "parse", Detail: err.Error()}
+	}
+	for _, d := range domains {
+		if leaf.VerifyHostname(d) != nil {
+			return &CertError{Reason: "domains-not-covered", Detail: d}
+		}
+	}
+	return nil
+}
+
 // SetCert valida e instala o par; se o Caddy recusar, os arquivos
 // anteriores voltam.
 func (c *Client) SetCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) error {
@@ -69,6 +95,11 @@ func (c *Client) RemoveCert(ctx context.Context, r Ref) error {
 }
 
 func (c *Client) swapCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) error {
+	unlock, err := c.lockProxy()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	crt, key := c.certPaths(r)
 	oldCrt, errC := os.ReadFile(crt)
 	oldKey, errK := os.ReadFile(key)
@@ -86,7 +117,7 @@ func (c *Client) swapCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) er
 	if err := put(certPEM, keyPEM); err != nil {
 		return err
 	}
-	if err := c.syncProxy(ctx, true); err != nil {
+	if err := c.syncProxyLocked(ctx, true); err != nil {
 		if errC == nil && errK == nil {
 			put(oldCrt, oldKey)
 		} else {

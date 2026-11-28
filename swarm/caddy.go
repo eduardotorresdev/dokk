@@ -144,8 +144,31 @@ func (c *Client) SyncProxy(ctx context.Context) error { return c.syncProxy(ctx, 
 // syncProxy com force recarrega mesmo com o Caddyfile igual: um cert trocado
 // no mesmo caminho não muda o texto, e sem --force o Caddy ignora o reload.
 func (c *Client) syncProxy(ctx context.Context, force bool) error {
+	unlock, err := c.lockProxy()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return c.syncProxyLocked(ctx, force)
+}
+
+// lockProxy: uma regeneração do Caddyfile (ou troca de cert) por vez, neste
+// processo (proxyMu) e entre processos (flock em <data>/caddy/lock): o
+// `dokk certs` roda ao lado do painel.
+func (c *Client) lockProxy() (unlock func(), err error) {
 	c.proxyMu.Lock()
-	defer c.proxyMu.Unlock()
+	release, err := func() {}, os.MkdirAll(c.caddyDir(), 0o700)
+	if err == nil {
+		release, err = flock(filepath.Join(c.caddyDir(), "lock"))
+	}
+	if err != nil {
+		c.proxyMu.Unlock()
+		return nil, err
+	}
+	return func() { release(); c.proxyMu.Unlock() }, nil
+}
+
+func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	snap, err := c.services(ctx)
 	if err != nil {
 		return err
