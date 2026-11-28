@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"dokk/dokku"
+	"dokk/swarm"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -439,7 +439,7 @@ func TestGitLabHostTracksConfig(t *testing.T) {
 	if g.Host() != "gitlab.fiema.org.br" {
 		t.Fatalf("host %q", g.Host())
 	}
-	if g.http.Transport != dokku.TLSTransport {
+	if g.http.Transport != swarm.TLSTransport {
 		t.Fatal("cliente do GitLab devia usar o transporte com o opt-in de TLS")
 	}
 }

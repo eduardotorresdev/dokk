@@ -1,8 +1,7 @@
 package main
 
-// Onboarding: detecta o Dokku, instala pelo bootstrap oficial (ou pela
-// imagem Docker nas distros que ele não cobre) e faz a
-// configuração inicial. As tarefas longas (install, configure) rodam uma
+// Onboarding: prepara o servidor (Docker, Swarm de um nó e o Caddy) e faz a
+// configuração inicial (domínio global e e-mail do ACME). As tarefas longas (install, configure) rodam uma
 // por vez em segundo plano; a UI acompanha o log por polling.
 
 import (
@@ -22,36 +21,32 @@ import (
 	"sync"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 type onboarding struct {
-	dir     string     // dataDir: onboarding.json, bootstrap.sh, onboarding.log
-	tag     string     // -dokku-tag
-	mode    dokku.Mode // -dokku-mode: fixa o método de instalação
-	client  *dokku.Client
-	monitor *dokku.Monitor
+	dir     string // dataDir: onboarding.json, onboarding.log
+	client  *swarm.Client
+	monitor *swarm.Monitor
 	state   *onboardingState
 	jobs    *jobRunner
 }
 
-func newOnboarding(dir, tag string, c *dokku.Client, m *dokku.Monitor) *onboarding {
+func newOnboarding(dir string, c *swarm.Client, m *swarm.Monitor) *onboarding {
 	return &onboarding{
-		dir: dir, tag: tag, client: c, monitor: m,
+		dir: dir, client: c, monitor: m,
 		state: loadOnboardingState(filepath.Join(dir, "onboarding.json")),
 		jobs:  &jobRunner{logTo: filepath.Join(dir, "onboarding.log")},
 	}
 }
 
 // onboardingState marca que o usuário terminou (ou pulou) o assistente,
-// para a home não redirecionar de novo, e que o Dokku já foi detectado ou
-// instalado uma vez, para o assistente não repetir esse passo.
+// para a home não redirecionar de novo.
 type onboardingState struct {
-	path      string
-	mu        sync.Mutex
-	Done      bool      `json:"done"`
-	DoneAt    time.Time `json:"done-at,omitzero"`
-	DokkuSeen bool      `json:"dokku-seen"`
+	path   string
+	mu     sync.Mutex
+	Done   bool      `json:"done"`
+	DoneAt time.Time `json:"done-at,omitzero"`
 }
 
 func loadOnboardingState(path string) *onboardingState {
@@ -68,23 +63,10 @@ func (s *onboardingState) done() bool {
 	return s.Done
 }
 
-func (s *onboardingState) dokkuSeen() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.DokkuSeen
-}
-
 func (s *onboardingState) markDone() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Done, s.DoneAt = true, time.Now()
-	return s.save()
-}
-
-func (s *onboardingState) markDokkuSeen() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.DokkuSeen = true
 	return s.save()
 }
 
@@ -232,28 +214,26 @@ func (o *onboarding) routes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"done": true})
 	})
-	// Só lê o arquivo de estado: a UI decide o primeiro passo sem esperar o
-	// status completo (que roda dokku version e lista as apps).
-	mux.HandleFunc("GET /api/onboarding/seen", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]bool{"dokku-seen": o.state.dokkuSeen() || o.state.done()})
-	})
-	mux.HandleFunc("POST /api/onboarding/dokku-seen", func(w http.ResponseWriter, r *http.Request) {
-		if err := o.state.markDokkuSeen(); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"dokku-seen": true})
-	})
+}
+
+// engine diz o que já está de pé no servidor.
+func (o *onboarding) engine(ctx context.Context) (version string, docker, swarmOn, proxy bool) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	version, err := o.client.Version(ctx)
+	if err != nil {
+		return "", false, false, false
+	}
+	return version, true, o.client.SwarmActive(ctx), o.client.ProxyRunning(ctx)
 }
 
 func (o *onboarding) status(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	version, err := o.client.Version(ctx)
-	installed := err == nil
+	version, docker, swarmOn, proxy := o.engine(ctx)
+	ready := docker && swarmOn && proxy
 	apps := 0
-	if installed {
+	if docker {
 		// O monitor pode ainda não ter coletado depois de uma instalação.
 		if list, err := o.monitor.Apps(ctx); err == nil {
 			apps = len(list)
@@ -262,13 +242,8 @@ func (o *onboarding) status(w http.ResponseWriter, r *http.Request) {
 	regs, _ := o.client.Registries()
 	domains := o.client.GlobalDomains()
 	job, _, _, _ := o.jobs.get(0)
-	seen := installed && (o.state.dokkuSeen() || o.state.done() || apps > 0)
-	// Instalação antiga com apps: grava para o /seen responder certo depois.
-	if seen && !o.state.dokkuSeen() {
-		o.state.markDokkuSeen()
-	}
-	// O motivo vem em pt-BR do pacote dokku; aqui sai no idioma da requisição.
-	host := dokku.Host(o.mode)
+	// O motivo vem em pt-BR do pacote swarm; aqui sai no idioma da requisição.
+	host := swarm.Host()
 	if key := hostReasonKey(host.ReasonCode); key != "" {
 		if host.ReasonArg != "" {
 			host.Reason = msg(r, key, host.ReasonArg)
@@ -278,20 +253,18 @@ func (o *onboarding) status(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"needed": !installed || (!o.state.done() && apps == 0),
+		"needed": !ready || (!o.state.done() && apps == 0),
 		"done":   o.state.done(),
-		// Quem já passou pelo assistente ou já tem apps não vê de novo o
-		// passo de detecção do Dokku.
-		"dokku-seen":        seen,
-		"dokku":             map[string]any{"installed": installed, "version": version},
-		"host":              host,
-		"global-domains":    domains,
-		"suggested-domain":  suggestedDomain(r.Host, domains),
-		"letsencrypt":       o.client.LetsencryptInstalled(),
-		"letsencrypt-email": o.client.LetsencryptEmail() != "",
-		"apps":              apps,
-		"registries":        len(regs),
-		"job":               job,
+		// Não há rede compartilhada: cada ambiente ganha a sua rede overlay,
+		// que só depende do Swarm ligado.
+		"engine":           map[string]any{"docker": docker, "swarm": swarmOn, "network": swarmOn, "proxy": proxy, "version": version},
+		"host":             host,
+		"global-domains":   domains,
+		"suggested-domain": suggestedDomain(r.Host, domains),
+		"acme-email":       o.client.Settings().AcmeEmail,
+		"apps":             apps,
+		"registries":       len(regs),
+		"job":              job,
 	})
 }
 
@@ -311,20 +284,14 @@ func suggestedDomain(host string, domains []string) string {
 	return ""
 }
 
-func (o *onboarding) installed(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, err := o.client.Version(ctx)
-	return err == nil
-}
-
 func (o *onboarding) install(w http.ResponseWriter, r *http.Request) {
-	if o.installed(r.Context()) {
-		writeError(w, r, http.StatusConflict, "err.dokkuInstalled")
+	_, docker, swarmOn, proxy := o.engine(r.Context())
+	if docker && swarmOn && proxy {
+		writeError(w, r, http.StatusConflict, "err.serverReady")
 		return
 	}
-	h := dokku.Host(o.mode)
-	if !h.CanInstall {
+	h := swarm.Host()
+	if !docker && !h.CanInstall {
 		if key := hostReasonKey(h.ReasonCode); key == "" {
 			writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": h.Reason})
 		} else if h.ReasonArg != "" {
@@ -338,42 +305,29 @@ func (o *onboarding) install(w http.ResponseWriter, r *http.Request) {
 	// UI traduz.
 	lang := requestLang(r)
 	job, ok := o.jobs.start("install", func(ctx context.Context, log, step func(string)) error {
-		step("fetch-latest")
-		tag := o.tag
-		if tag == "" {
-			tag = dokku.LatestTag(ctx)
-		}
-		if h.Method == dokku.MethodDocker {
+		if !docker {
 			step("docker")
 			log("-----> " + msgLang(lang, "joblog.docker"))
-			if err := dokku.EnsureDocker(ctx, h, log); err != nil {
+			if err := swarm.EnsureDocker(ctx, h, log); err != nil {
 				return fmt.Errorf("docker: %w", err)
 			}
-			log("-----> " + msgLang(lang, "joblog.installingDocker", tag))
-			step("install")
-			if err := dokku.RunDokkuContainer(ctx, o.client.Runner, tag, log); err != nil {
-				return err
-			}
-		} else {
-			log("-----> " + msgLang(lang, "joblog.installing", tag))
-			step("install")
-			if err := dokku.Bootstrap(ctx, tag, o.dir, log); err != nil {
-				var dl *dokku.DownloadError
-				if errors.As(err, &dl) {
-					return errors.New(errMsg(lang, err))
-				}
-				return fmt.Errorf("bootstrap: %w", err)
-			}
 		}
-		// O modo (host ou container) é detectado de novo com o Dokku no ar.
-		o.client.ResetMode()
-		step("verify")
+		step("swarm")
+		log("-----> " + msgLang(lang, "joblog.swarm"))
+		if err := o.client.InitSwarm(ctx); err != nil {
+			return fmt.Errorf("swarm: %w", err)
+		}
+		step("proxy")
+		log("-----> " + msgLang(lang, "joblog.proxy"))
+		if err := o.client.EnsureProxy(ctx); err != nil {
+			return fmt.Errorf("caddy: %w", err)
+		}
 		v, err := o.client.Version(ctx)
 		if err != nil {
-			if errors.Is(err, dokku.ErrNoVersion) {
-				return errors.New(msgLang(lang, "job.bootstrapNoResponse"))
+			if errors.Is(err, swarm.ErrNoVersion) {
+				return errors.New(errMsg(lang, err))
 			}
-			return fmt.Errorf("%s: %w", msgLang(lang, "job.bootstrapNoResponse"), err)
+			return fmt.Errorf("%s: %w", msgLang(lang, "job.dockerNoResponse"), err)
 		}
 		log("-----> " + msgLang(lang, "joblog.installed", v))
 		o.client.Invalidate()
@@ -390,31 +344,26 @@ func (o *onboarding) install(w http.ResponseWriter, r *http.Request) {
 func (o *onboarding) configure(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Domain string `json:"domain"`
-		SSHKey string `json:"ssh-key"`
-		Email  string `json:"letsencrypt-email"`
+		Email  string `json:"acme-email"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, r, http.StatusBadRequest, "err.invalidBody")
 		return
 	}
 	domain := strings.ToLower(strings.TrimSpace(body.Domain))
-	key := strings.TrimSpace(body.SSHKey)
 	email := strings.TrimSpace(body.Email)
 	bad := func(key string) { writeError(w, r, http.StatusBadRequest, key) }
-	switch {
-	case !o.installed(r.Context()):
-		writeError(w, r, http.StatusConflict, "err.dokkuNotInstalled")
+	switch _, docker, _, _ := o.engine(r.Context()); {
+	case !docker:
+		writeError(w, r, http.StatusConflict, "err.dockerNotInstalled")
 		return
-	case domain != "" && !dokku.ValidDomain(domain):
+	case domain != "" && !swarm.ValidDomain(domain):
 		bad("err.invalidDomain")
 		return
-	case key != "" && !dokku.ValidSSHKey(key):
-		bad("err.invalidSSHKey")
-		return
-	case email != "" && !validEmail(email):
+	case email != "" && !(validEmail(email) && swarm.ValidEmail(email)):
 		bad("err.invalidEmail")
 		return
-	case domain == "" && key == "" && email == "":
+	case domain == "" && email == "":
 		bad("err.nothingToConfigure")
 		return
 	}
@@ -424,41 +373,20 @@ func (o *onboarding) configure(w http.ResponseWriter, r *http.Request) {
 			o.client.Invalidate()
 			o.monitor.Poke()
 		}()
+		// Campo vazio mantém o que já estava gravado.
+		set := o.client.Settings()
 		if domain != "" {
 			step("domain")
 			log("-----> " + msgLang(lang, "joblog.domain", domain))
-			if err := o.client.SetGlobalDomain(ctx, domain); err != nil {
-				return err
-			}
-		}
-		if key != "" {
-			step("ssh-key")
-			log("-----> " + msgLang(lang, "joblog.sshKey"))
-			if err := o.client.EnsureSSHKey(ctx, "dokk-admin", key,
-				func() { log("-----> " + msgLang(lang, "joblog.sshKeyReplace", "dokk-admin")) },
-				func() { log("-----> " + msgLang(lang, "joblog.sshKeyExists")) }); err != nil {
-				return err
-			}
+			set.Domain = domain
 		}
 		if email != "" {
-			if !o.client.LetsencryptInstalled() {
-				step("letsencrypt-plugin")
-				log("-----> " + msgLang(lang, "joblog.letsencryptPlugin"))
-				out, err := o.client.InstallLetsencrypt(ctx)
-				for _, l := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-					if l != "" {
-						log(dokku.StripANSI(l))
-					}
-				}
-				if err != nil {
-					return err
-				}
-			}
-			step("letsencrypt")
-			log("-----> " + msgLang(lang, "joblog.letsencrypt", email))
-			if err := o.client.SetupLetsencrypt(ctx, email); err != nil {
-				return err
-			}
+			step("acme-email")
+			log("-----> " + msgLang(lang, "joblog.acmeEmail", email))
+			set.AcmeEmail = email
+		}
+		if err := o.client.SaveSettings(ctx, set); err != nil {
+			return err
 		}
 		log("-----> " + msgLang(lang, "joblog.done"))
 		return nil
@@ -470,8 +398,7 @@ func (o *onboarding) configure(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, job)
 }
 
-// validEmail aceita só o endereço puro (sem "Nome <...>"), que vai como
-// argumento do letsencrypt:set.
+// validEmail aceita só o endereço puro (sem "Nome <...>").
 func validEmail(s string) bool {
 	a, err := mail.ParseAddress(s)
 	return err == nil && a.Address == s && !strings.HasPrefix(s, "-")

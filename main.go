@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // version é preenchido no build de release (-ldflags "-X main.version=v1.2.3").
@@ -39,8 +39,6 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7070", "endereço HTTP")
 	dataDir := flag.String("data", "/var/lib/dokk", "diretório de dados do dokk (superusuário)")
 	interval := flag.Duration("interval", 5*time.Second, "intervalo entre checks")
-	dokkuTag := flag.String("dokku-tag", "", "versão do Dokku instalada pelo onboarding (vazio = a mais recente)")
-	dokkuMode := flag.String("dokku-mode", os.Getenv("DOKK_DOKKU_MODE"), "onde o Dokku roda: auto, host (binário dokku) ou docker (container dokku)")
 	base := flag.String("base-path", os.Getenv("DOKK_BASE_PATH"), "sub-caminho em que o painel é servido atrás de um proxy (ex.: /panel; vazio = raiz)")
 	gitlabInsecure := flag.Bool("gitlab-insecure-tls", envBool("DOKK_GITLAB_INSECURE_TLS"), "não verifica o certificado TLS do GitLab configurado (e subdomínios, ex.: registry); só para GitLab self-managed com certificado inválido")
 	showVersion := flag.Bool("version", false, "mostra a versão e sai")
@@ -60,12 +58,8 @@ func main() {
 	defer stop()
 
 	actions := newActions()
-	mode, ok := dokku.ParseMode(*dokkuMode)
-	if !ok {
-		log.Fatalf("-dokku-mode inválido: %q (auto, host ou docker)", *dokkuMode)
-	}
-	client := dokku.NewClient(&dokku.DokkuRunner{Base: dokku.LocalRunner{}, Force: mode})
-	monitor := dokku.NewMonitor(client, *interval)
+	client := swarm.NewClient(swarm.LocalRunner{}, *dataDir)
+	monitor := swarm.NewMonitor(client, *interval)
 	go monitor.Run(ctx)
 	host := &hostSampler{}
 	go host.run(ctx, 3*time.Second)
@@ -145,8 +139,8 @@ func main() {
 	})
 	// Resolve {name} contra a lista de apps conhecidas: o nome vira argumento
 	// de comando, então nunca repassamos algo que não seja uma app real.
-	lookup := func(w http.ResponseWriter, r *http.Request) (dokku.AppWithHistory, bool) {
-		app, ok, err := monitor.App(r.Context(), r.PathValue("name"))
+	lookup := func(w http.ResponseWriter, r *http.Request) (swarm.AppWithHistory, bool) {
+		app, ok, err := findApp(r.Context(), monitor, r.PathValue("name"))
 		switch {
 		case err != nil:
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
@@ -161,7 +155,7 @@ func main() {
 		if !ok {
 			return
 		}
-		detail, err := monitor.Detail(r.Context(), app.Name)
+		detail, err := monitor.Detail(r.Context(), app.Ref())
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
 			return
@@ -174,11 +168,12 @@ func main() {
 	// start registra e dispara fn em segundo plano; false se já houver
 	// outra ação rodando na app.
 	// lang é o idioma de quem disparou: o erro guardado na ação sai traduzido.
-	start := func(lang, app, label string, fn func(context.Context) error) (*Action, bool) {
+	start := func(lang string, ref swarm.Ref, label string, fn func(context.Context) error) (*Action, bool) {
+		app := ref.App
 		if !actions.start(app, label) {
 			return nil, false
 		}
-		monitor.SetAction(app, label)
+		monitor.SetAction(ref, label)
 		monitor.Poke()
 		go func() {
 			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
@@ -195,12 +190,12 @@ func main() {
 				monitor.Remove(app)
 			}
 			actions.finish(app, err)
-			monitor.SetAction(app, "")
+			monitor.SetAction(ref, "")
 			monitor.Poke()
 		}()
 		return actions.get(app), true
 	}
-	run := func(w http.ResponseWriter, r *http.Request, app, label string, fn func(context.Context) error) {
+	run := func(w http.ResponseWriter, r *http.Request, app swarm.Ref, label string, fn func(context.Context) error) {
 		a, ok := start(requestLang(r), app, label, fn)
 		if !ok {
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
@@ -209,26 +204,25 @@ func main() {
 		writeJSON(w, http.StatusAccepted, a)
 	}
 
-	// Cria a app (apps:create + porta + variáveis) e, com imagem, já dispara
-	// o primeiro deploy em segundo plano.
+	// Cria a app (ambiente prod + porta + variáveis) e, com imagem, já dispara
+	// o primeiro deploy em segundo plano. O HTTPS é do Caddy, automático.
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Name  string            `json:"name"`
 			Image string            `json:"image"`
 			Port  int               `json:"port"`
 			Env   map[string]string `json:"env"`
-			SSL   bool              `json:"ssl"`
 		}
 		bad := func(key string, args ...any) { writeError(w, r, http.StatusBadRequest, key, args...) }
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			bad("err.invalidBody")
 			return
 		}
-		if !dokku.ValidAppName(body.Name) {
+		if !swarm.ValidAppName(body.Name) {
 			bad("err.invalidAppName")
 			return
 		}
-		if _, ok := dokku.ParseImage(body.Image); body.Image != "" && !ok {
+		if _, ok := swarm.ParseImage(body.Image); body.Image != "" && !ok {
 			bad("err.invalidImage")
 			return
 		}
@@ -237,12 +231,12 @@ func main() {
 			return
 		}
 		for k := range body.Env {
-			if !dokku.ValidConfigKey(k) {
+			if !swarm.ValidConfigKey(k) {
 				bad("err.invalidEnvKey", k)
 				return
 			}
 		}
-		_, exists, err := monitor.App(r.Context(), body.Name)
+		_, exists, err := findApp(r.Context(), monitor, body.Name)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
 			return
@@ -258,13 +252,14 @@ func main() {
 			return
 		}
 		// Um destroy recente com o mesmo nome a esconderia da lista.
-		monitor.Added(body.Name)
+		ref := swarm.Ref{App: body.Name, Env: swarm.DefaultEnv}
+		monitor.Added(ref)
 		// A app já existe: um erro daqui em diante não desfaz a criação.
 		if body.Port > 0 {
-			err = client.SetPort(c, body.Name, body.Port)
+			err = client.SetPort(c, ref, body.Port)
 		}
 		if err == nil && len(body.Env) > 0 {
-			err = client.SetConfigs(c, body.Name, body.Env, false)
+			err = client.SetConfigs(c, ref, body.Env, false)
 		}
 		monitor.Poke()
 		if err != nil {
@@ -275,22 +270,9 @@ func main() {
 			writeJSON(w, http.StatusCreated, map[string]any{"name": body.Name, "action": nil})
 			return
 		}
-		name, image, ssl := body.Name, body.Image, body.SSL
-		a, _ := start(requestLang(r), name, "deploy", func(c context.Context) error {
-			if err := client.Install(c, name, image); err != nil {
-				return err
-			}
-			// O HTTPS é opcional: com DNS ainda não apontado ou porta 80
-			// fechada o letsencrypt falha, mas a app já está no ar. Não vira
-			// falha do deploy; dá para ativar depois pelo painel.
-			if ssl && client.LetsencryptInstalled() {
-				if err := client.EnableSSL(c, name); err != nil {
-					log.Printf("deploy %s: letsencrypt:enable falhou (app no ar sem HTTPS): %v", name, err)
-				}
-			}
-			return nil
-		})
-		writeJSON(w, http.StatusAccepted, map[string]any{"name": name, "action": a})
+		image := body.Image
+		a, _ := start(requestLang(r), ref, "deploy", func(c context.Context) error { return client.Install(c, ref, image) })
+		writeJSON(w, http.StatusAccepted, map[string]any{"name": ref.App, "action": a})
 	})
 
 	mux.HandleFunc("GET /api/apps/{name}/config", func(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +280,7 @@ func main() {
 		if !ok {
 			return
 		}
-		vars, err := monitor.Config(r.Context(), app.Name)
+		vars, err := monitor.Config(r.Context(), app.Ref())
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
 			return
@@ -317,20 +299,20 @@ func main() {
 			Restart bool   `json:"restart"`
 		}
 		key := r.PathValue("key")
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || !dokku.ValidConfigKey(key) {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || !swarm.ValidConfigKey(key) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidConfig")
 			return
 		}
 		if !body.Restart {
-			if err := client.SetConfig(r.Context(), app.Name, key, body.Value, false); err != nil {
+			if err := client.SetConfig(r.Context(), app.Ref(), key, body.Value, false); err != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
 				return
 			}
-			monitor.RefreshConfig(r.Context(), app.Name)
+			monitor.RefreshConfig(r.Context(), app.Ref())
 			writeJSON(w, http.StatusOK, map[string]string{})
 			return
 		}
-		run(w, r, app.Name, "config", func(c context.Context) error { return client.SetConfig(c, app.Name, key, body.Value, true) })
+		run(w, r, app.Ref(), "config", func(c context.Context) error { return client.SetConfig(c, app.Ref(), key, body.Value, true) })
 	})
 
 	mux.HandleFunc("DELETE /api/apps/{name}/config/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -339,21 +321,21 @@ func main() {
 			return
 		}
 		key := r.PathValue("key")
-		if !dokku.ValidConfigKey(key) {
+		if !swarm.ValidConfigKey(key) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidConfig")
 			return
 		}
 		restart := r.URL.Query().Get("restart") == "1"
 		if !restart {
-			if err := client.UnsetConfig(r.Context(), app.Name, key, false); err != nil {
+			if err := client.UnsetConfig(r.Context(), app.Ref(), key, false); err != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
 				return
 			}
-			monitor.RefreshConfig(r.Context(), app.Name)
+			monitor.RefreshConfig(r.Context(), app.Ref())
 			writeJSON(w, http.StatusOK, map[string]string{})
 			return
 		}
-		run(w, r, app.Name, "config", func(c context.Context) error { return client.UnsetConfig(c, app.Name, key, true) })
+		run(w, r, app.Ref(), "config", func(c context.Context) error { return client.UnsetConfig(c, app.Ref(), key, true) })
 	})
 
 	mux.HandleFunc("GET /api/apps/{name}/versions", func(w http.ResponseWriter, r *http.Request) {
@@ -361,12 +343,7 @@ func main() {
 		if !ok {
 			return
 		}
-		versions, err := client.Versions(r.Context(), app.Name, app.GitSHA)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
-			return
-		}
-		writeJSON(w, http.StatusOK, versions)
+		writeJSON(w, http.StatusOK, client.Versions(app.Ref(), app.GitSHA))
 	})
 
 	// Tags publicadas no registry da imagem da app (só deploy por imagem).
@@ -375,14 +352,14 @@ func main() {
 		if !ok {
 			return
 		}
-		ref, isImage := dokku.ParseImage(app.GitSHA)
+		ref, isImage := swarm.ParseImage(app.GitSHA)
 		if !isImage || app.DeploySource != "docker-image" {
-			writeJSON(w, http.StatusOK, map[string]any{"image": nil, "releases": []dokku.Release{}})
+			writeJSON(w, http.StatusOK, map[string]any{"image": nil, "releases": []swarm.Release{}})
 			return
 		}
 		list, err := releases.get(r.Context(), ref)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"image": ref.Name(), "releases": []dokku.Release{}, "error": errMsg(requestLang(r), err)})
+			writeJSON(w, http.StatusOK, map[string]any{"image": ref.Name(), "releases": []swarm.Release{}, "error": errMsg(requestLang(r), err)})
 			return
 		}
 		body := map[string]any{"image": ref.Name(), "current": app.GitSHA, "releases": list}
@@ -394,7 +371,7 @@ func main() {
 		writeJSON(w, http.StatusOK, body)
 	})
 
-	// Instala outra versão da mesma imagem (git:from-image). Só aceita o
+	// Instala outra versão da mesma imagem. Só aceita o
 	// mesmo repositório da imagem atual, nunca uma imagem qualquer.
 	mux.HandleFunc("POST /api/apps/{name}/install", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
@@ -405,13 +382,13 @@ func main() {
 			Image string `json:"image"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-		cur, ok1 := dokku.ParseImage(app.GitSHA)
-		next, ok2 := dokku.ParseImage(body.Image)
+		cur, ok1 := swarm.ParseImage(app.GitSHA)
+		next, ok2 := swarm.ParseImage(body.Image)
 		if !ok1 || !ok2 || app.DeploySource != "docker-image" || cur.Name() != next.Name() {
 			writeError(w, r, http.StatusBadRequest, "err.installSameImage")
 			return
 		}
-		run(w, r, app.Name, "install", func(c context.Context) error { return client.Install(c, app.Name, body.Image) })
+		run(w, r, app.Ref(), "install", func(c context.Context) error { return client.Install(c, app.Ref(), body.Image) })
 	})
 
 	// Primeiro deploy (ou nova tentativa) de uma app criada pelo onboarding.
@@ -423,7 +400,7 @@ func main() {
 		// Já com deploy, só aceita se a app não está saudável (o primeiro
 		// deploy subiu mas falha nos checks): o onboarding pode tentar de novo
 		// ou trocar a imagem. Uma app saudável troca de versão pela aba Versões.
-		if app.Deployed && (app.Checks.Status == dokku.StatusHealthy || app.Checks.Status == dokku.StatusStarting) {
+		if app.Deployed && (app.Checks.Status == swarm.StatusHealthy || app.Checks.Status == swarm.StatusStarting) {
 			writeError(w, r, http.StatusConflict, "err.alreadyDeployed")
 			return
 		}
@@ -431,16 +408,16 @@ func main() {
 			Image string `json:"image"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-		if _, ok := dokku.ParseImage(body.Image); !ok {
+		if _, ok := swarm.ParseImage(body.Image); !ok {
 			writeError(w, r, http.StatusBadRequest, "err.invalidImage")
 			return
 		}
-		// git:from-image com a mesma imagem não vê mudança e pula o deploy.
+		// Mesma imagem: o Swarm não vê mudança no spec; força novas tasks.
 		if app.DeploySource == "docker-image" && app.GitSHA == body.Image {
-			run(w, r, app.Name, "deploy", func(c context.Context) error { return client.Rebuild(c, app.Name) })
+			run(w, r, app.Ref(), "deploy", func(c context.Context) error { return client.Rebuild(c, app.Ref()) })
 			return
 		}
-		run(w, r, app.Name, "deploy", func(c context.Context) error { return client.Install(c, app.Name, body.Image) })
+		run(w, r, app.Ref(), "deploy", func(c context.Context) error { return client.Install(c, app.Ref(), body.Image) })
 	})
 
 	mux.HandleFunc("POST /api/apps/{name}/rename", func(w http.ResponseWriter, r *http.Request) {
@@ -452,36 +429,21 @@ func main() {
 			To string `json:"to"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-		if !dokku.ValidAppName(body.To) {
+		if !swarm.ValidAppName(body.To) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidAppName")
 			return
 		}
-		if _, exists, _ := monitor.App(r.Context(), body.To); exists {
+		if _, exists, _ := findApp(r.Context(), monitor, body.To); exists {
 			writeError(w, r, http.StatusConflict, "err.appExists")
 			return
 		}
 		// O nome novo pode ser o de uma app removida há pouco (ver Added).
-		monitor.Added(body.To)
-		run(w, r, app.Name, "rename", func(c context.Context) error { return client.Rename(c, app.Name, body.To) })
+		for _, e := range app.Envs {
+			monitor.Added(swarm.Ref{App: body.To, Env: e.Name})
+		}
+		run(w, r, app.Ref(), "rename", func(c context.Context) error { return client.Rename(c, app.Name, body.To) })
 	})
 
-	mux.HandleFunc("GET /api/ssl/autorenew", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]bool{"enabled": client.SSLAutoRenew()})
-	})
-	mux.HandleFunc("PUT /api/ssl/autorenew", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Enabled bool `json:"enabled"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body); err != nil {
-			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
-			return
-		}
-		if err := client.SetSSLAutoRenew(r.Context(), body.Enabled); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"enabled": client.SSLAutoRenew()})
-	})
 	mux.HandleFunc("POST /api/apps/{name}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
 		if !ok {
@@ -490,14 +452,11 @@ func main() {
 		action := r.PathValue("action")
 		switch action {
 		case "start", "stop", "restart":
-		case "ssl-renew":
-			run(w, r, app.Name, action, func(c context.Context) error { return client.RenewSSL(c, app.Name) })
-			return
 		default:
 			writeError(w, r, http.StatusNotFound, "err.unknownAction")
 			return
 		}
-		run(w, r, app.Name, action, func(c context.Context) error { return client.PsAction(c, app.Name, action) })
+		run(w, r, app.Ref(), action, func(c context.Context) error { return client.PsAction(c, app.Ref(), action) })
 	})
 
 	mux.HandleFunc("DELETE /api/apps/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -514,7 +473,7 @@ func main() {
 			writeError(w, r, http.StatusBadRequest, "err.confirmMismatch")
 			return
 		}
-		run(w, r, app.Name, "destroy", func(c context.Context) error { return client.Destroy(c, app.Name) })
+		run(w, r, app.Ref(), "destroy", func(c context.Context) error { return client.Destroy(c, app.Name) })
 	})
 
 	mux.HandleFunc("GET /api/apps/{name}/builds/{id}/log", func(w http.ResponseWriter, r *http.Request) {
@@ -522,7 +481,7 @@ func main() {
 		if !ok {
 			return
 		}
-		log, err := client.BuildLog(app.Name, r.PathValue("id"))
+		log, err := client.BuildLog(app.Ref(), r.PathValue("id"))
 		if err != nil {
 			writeError(w, r, http.StatusNotFound, "err.logNotFound")
 			return
@@ -538,7 +497,7 @@ func main() {
 		}
 		// Cliente HTTP comum (sem EventSource) ou ?lines=N: JSON sem streaming.
 		if r.URL.Query().Has("lines") || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			logsSnapshot(w, r, client.Logs, app.Name)
+			logsSnapshot(w, r, client.Logs, app.Ref())
 			return
 		}
 		flusher, ok := w.(http.Flusher)
@@ -551,7 +510,7 @@ func main() {
 		w.Header().Set("X-Accel-Buffering", "no")
 		flusher.Flush()
 
-		err := client.StreamLogs(r.Context(), app.Name, 200, func(line string) {
+		err := client.StreamLogs(r.Context(), app.Ref(), 200, func(line string) {
 			data, _ := json.Marshal(line)
 			fmt.Fprintf(w, "data: %s\n\n", data)
 			flusher.Flush()
@@ -574,9 +533,7 @@ func main() {
 	p := loadPrefs(filepath.Join(*dataDir, "prefs.json"))
 	a.prefs = p
 	prefsRoutes(mux, p)
-	ob := newOnboarding(*dataDir, *dokkuTag, client, monitor)
-	ob.mode = mode
-	ob.routes(mux)
+	newOnboarding(*dataDir, client, monitor).routes(mux)
 	registryRoutes(mux, client, monitor)
 	if a.tokens, err = loadTokens(filepath.Join(*dataDir, "tokens.json")); err != nil {
 		log.Fatalf("tokens: %v", err)
@@ -587,7 +544,7 @@ func main() {
 		log.Fatalf("github: %v", err)
 	}
 	appExists := func(ctx context.Context, name string) (bool, error) {
-		_, ok, err := monitor.App(ctx, name)
+		_, ok, err := findApp(ctx, monitor, name)
 		return ok, err
 	}
 	gl, err := newGitLab(*dataDir)
@@ -595,14 +552,17 @@ func main() {
 		log.Fatalf("gitlab: %v", err)
 	}
 	if *gitlabInsecure {
-		dokku.SetInsecureTLSHost(gl.Host)
+		swarm.SetInsecureTLSHost(gl.Host)
 		log.Printf("AVISO: -gitlab-insecure-tls ligado: o certificado TLS de %s (e subdomínios) NÃO é verificado", gl.Host())
 	}
 	githubRoutes(mux, gh)
 	manifestRoutes(mux, gh, a, "")
 	gitlabRoutes(mux, gl, a)
 	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, appExists)
-	execRoutes(mux, a, appExists, client.Exec)
+	// shortcut: exec sempre no ambiente padrão, até a API ganhar o parâmetro env.
+	execRoutes(mux, a, appExists, func(ctx context.Context, mode, app, process string, cmd []string) (swarm.ExecResult, error) {
+		return client.Exec(ctx, mode, swarm.Ref{App: app, Env: swarm.DefaultEnv}, process, cmd)
+	})
 	oauthRoutes(mux, a, uiHandler(ui))
 	mux.HandleFunc("POST /api/setup", a.setup)
 	mux.HandleFunc("POST /api/login", a.login)
@@ -623,6 +583,17 @@ func main() {
 	}
 }
 
+// findApp resolve a app no ambiente padrão; sem prod vale o primeiro
+// ambiente, como na lista da home.
+func findApp(ctx context.Context, m *swarm.Monitor, name string) (swarm.AppWithHistory, bool, error) {
+	app, ok, err := m.App(ctx, name, swarm.DefaultEnv)
+	var nf *swarm.EnvNotFoundError
+	if errors.As(err, &nf) && len(nf.Available) > 0 {
+		return m.App(ctx, name, nf.Available[0])
+	}
+	return app, ok, err
+}
+
 // uiHandler serve a UI embutida. Arquivos reais (src, assets, node_modules)
 // vão pelo FileServer; qualquer outro caminho é rota da SPA ("/apps/foo",
 // "/registries"...) e recebe o index.html, para que links diretos e o F5
@@ -630,8 +601,8 @@ func main() {
 // fora /api/* desconhecido, diretórios (sem listagem) e arquivo inexistente
 // dentro de src/, assets/, node_modules/ ou na raiz com extensão
 // ("/favicon.ico"), que respondem 404 de verdade em vez de HTML — senão um
-// módulo JS faltando viraria HTML. Rota com ponto ("/apps/meu.app", nome
-// válido no Dokku) continua indo para o index.
+// módulo JS faltando viraria HTML. Rota com ponto ("/apps/meu.app")
+// continua indo para o index.
 func uiHandler(ui fs.FS) http.Handler {
 	static := http.FileServerFS(ui)
 	index, err := fs.ReadFile(ui, "index.html")

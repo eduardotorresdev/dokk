@@ -12,13 +12,16 @@ import (
 )
 
 // O proxy é um container Caddy avulso (fora do Swarm): sem socket do Docker
-// e com a API de admin só no localhost do próprio container. O dokk gera o
+// e com a API de admin só num socket unix dentro do container (nenhuma
+// porta TCP, nem no localhost; o socket não fica em volume). O dokk gera o
 // Caddyfile inteiro a partir dos labels dos serviços e conecta o Caddy, a
 // quente, na rede privada de cada ambiente que tem domínio.
 const (
 	CaddyContainer = "dokk-caddy"
 	CaddyImage     = "caddy:2-alpine"
 	defaultPort    = "80"
+	// caddyAdmin: /run não é montado do host, então só "docker exec" alcança.
+	caddyAdmin = "unix//run/caddy-admin.sock"
 )
 
 func (c *Client) caddyDir() string { return filepath.Join(c.DataDir, "caddy") }
@@ -36,7 +39,7 @@ type site struct {
 // "{" ou quebra de linha entrando na config).
 func GenerateCaddyfile(sites []site, email string) string {
 	var b strings.Builder
-	b.WriteString("# Gerado pelo dokk. Não edite: é reescrito a cada mudança.\n{\n\tadmin localhost:2019\n")
+	b.WriteString("# Gerado pelo dokk. Não edite: é reescrito a cada mudança.\n{\n\tadmin " + caddyAdmin + "\n")
 	if ValidEmail(email) {
 		b.WriteString("\temail " + email + "\n")
 	}
@@ -171,7 +174,7 @@ func (c *Client) SyncProxy(ctx context.Context) error {
 	if err := os.Rename(cf+".new", cf); err != nil {
 		return err
 	}
-	if _, err := c.Runner.Run(ctx, "docker", "exec", CaddyContainer, "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"); err != nil {
+	if _, err := c.Runner.Run(ctx, "docker", "exec", CaddyContainer, "caddy", "reload", "--address", caddyAdmin, "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"); err != nil {
 		return &CaddyConfigError{Output: caddyError(err.Error())}
 	}
 	keep := map[string]bool{}

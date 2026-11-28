@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // RegistryList é GET /api/apps/{name}/releases: as tags do registry da
@@ -24,7 +24,7 @@ type RegistryList struct {
 	Image      string          `json:"image"`
 	Current    string          `json:"current"`
 	CurrentTag string          `json:"currentTag,omitempty"`
-	Releases   []dokku.Release `json:"releases"`
+	Releases   []swarm.Release `json:"releases"`
 	Error      string          `json:"error,omitempty"`
 }
 
@@ -179,7 +179,7 @@ type InstallResult struct {
 }
 
 func imageParts(img string) (version, digest string) {
-	ref, ok := dokku.ParseImage(img)
+	ref, ok := swarm.ParseImage(img)
 	if !ok {
 		return "", ""
 	}

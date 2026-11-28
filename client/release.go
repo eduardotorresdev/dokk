@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // Runner executa comandos externos (git, docker). Atrás de uma interface
@@ -227,12 +227,12 @@ func (c *Client) Release(ctx context.Context, o ReleaseOptions) (ReleaseResult, 
 			if err != nil {
 				return "", err
 			}
-			ref, ok := dokku.ParseImage(st.App.GitSHA)
+			ref, ok := swarm.ParseImage(st.App.GitSHA)
 			if !ok || st.App.DeploySource != "docker-image" {
 				return "", fmt.Errorf("app %s: %w", o.App, ErrNotImageDeploy)
 			}
 			repo = ref.Name()
-		} else if ref, ok := dokku.ParseImage(repo); ok {
+		} else if ref, ok := swarm.ParseImage(repo); ok {
 			repo = ref.Name()
 		}
 		sha, err := git("rev-parse", "HEAD")

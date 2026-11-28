@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // waitJob espera o job terminar (roda numa goroutine).
@@ -78,15 +78,6 @@ func TestOnboardingState(t *testing.T) {
 	if !loadOnboardingState(path).done() {
 		t.Fatal("done não persistiu")
 	}
-	if s.dokkuSeen() {
-		t.Fatal("dokku-seen veio marcado sem ninguém marcar")
-	}
-	if err := s.markDokkuSeen(); err != nil {
-		t.Fatal(err)
-	}
-	if got := loadOnboardingState(path); !got.dokkuSeen() || !got.done() {
-		t.Fatalf("dokku-seen não persistiu ou apagou o done: %+v", got)
-	}
 }
 
 type fakeRunner map[string]string
@@ -98,21 +89,24 @@ func (f fakeRunner) Run(_ context.Context, name string, args ...string) (string,
 	return "", fmt.Errorf("comando inesperado: %s %v", name, args)
 }
 
+// Docker, Swarm e Caddy de pé.
+var readyRunner = fakeRunner{"docker version": "27.3.1\n", "docker info": "active\n", "docker inspect": "true\n"}
+
 func TestOnboardingInstallConflict(t *testing.T) {
-	client := dokku.NewClient(fakeRunner{"dokku version": "dokku version 0.38.31\n"})
+	client := swarm.NewClient(readyRunner, t.TempDir())
 	mux := http.NewServeMux()
-	newOnboarding(t.TempDir(), "", client, dokku.NewMonitor(client, time.Hour)).routes(mux)
+	newOnboarding(t.TempDir(), client, swarm.NewMonitor(client, time.Hour)).routes(mux)
 	req := httptest.NewRequest("POST", "/api/onboarding/install", strings.NewReader("{}"))
 	req.Header.Set("X-Dokk-Lang", "pt-BR")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "já está instalado") {
-		t.Fatalf("install com dokku presente: %d %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "já está pronto") {
+		t.Fatalf("install com o servidor pronto: %d %s", rec.Code, rec.Body)
 	}
 	// Sem cabeçalho de idioma, a mensagem sai em inglês.
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/onboarding/install", strings.NewReader("{}")))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Dokku is already installed") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already set up") {
 		t.Fatalf("install sem idioma: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -151,32 +145,31 @@ func TestValidEmail(t *testing.T) {
 }
 
 func TestOnboardingConfigureValidation(t *testing.T) {
-	post := func(r dokku.Runner, body string) *httptest.ResponseRecorder {
-		client := dokku.NewClient(r)
+	post := func(r swarm.Runner, body string) *httptest.ResponseRecorder {
+		client := swarm.NewClient(r, t.TempDir())
 		mux := http.NewServeMux()
-		newOnboarding(t.TempDir(), "", client, dokku.NewMonitor(client, time.Hour)).routes(mux)
+		newOnboarding(t.TempDir(), client, swarm.NewMonitor(client, time.Hour)).routes(mux)
 		req := httptest.NewRequest("POST", "/api/onboarding/configure", strings.NewReader(body))
 		req.Header.Set("X-Dokk-Lang", "pt-BR")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec
 	}
-	installed := fakeRunner{"dokku version": "dokku version 0.38.31\n"}
 	for body, want := range map[string]string{
-		`{"domain":"-x.com"}`:                     "domínio inválido",
-		`{"domain":"a b.com"}`:                    "domínio inválido",
-		`{"ssh-key":"não é chave"}`:               "chave SSH inválida",
-		`{"letsencrypt-email":"-x@y.com"}`:        "e-mail inválido",
-		`{"letsencrypt-email":"Nome <a@b.com>"}`:  "e-mail inválido",
-		`{}`:                                      "nada para configurar",
-		`{"domain":"  ","letsencrypt-email":" "}`: "nada para configurar",
+		`{"domain":"-x.com"}`:              "domínio inválido",
+		`{"domain":"a b.com"}`:             "domínio inválido",
+		`{"acme-email":"-x@y.com"}`:        "e-mail inválido",
+		`{"acme-email":"Nome <a@b.com>"}`:  "e-mail inválido",
+		`{"acme-email":"a{b}@c.com"}`:      "e-mail inválido", // iria para o Caddyfile
+		`{}`:                               "nada para configurar",
+		`{"domain":"  ","acme-email":" "}`: "nada para configurar",
 	} {
-		rec := post(installed, body)
+		rec := post(readyRunner, body)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%s: %d %s (quer 400 %q)", body, rec.Code, rec.Body, want)
 		}
 	}
 	if rec := post(fakeRunner{}, `{"domain":"apps.example.com"}`); rec.Code != http.StatusConflict {
-		t.Errorf("sem dokku: %d %s", rec.Code, rec.Body)
+		t.Errorf("sem docker: %d %s", rec.Code, rec.Body)
 	}
 }

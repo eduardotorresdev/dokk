@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 func TestNormalizeLang(t *testing.T) {
@@ -102,11 +102,11 @@ func TestErrMsg(t *testing.T) {
 		err  error
 		want string
 	}{
-		{langPT, &dokku.ConfigSetError{Keys: []string{"A", "B"}}, "não foi possível salvar as variáveis A B"},
-		{langEN, fmt.Errorf("x: %w", &dokku.RegistryStatusError{Status: "401 Unauthorized"}), "the registry answered 401 Unauthorized"},
-		{langES, &dokku.RegistryLoginError{Server: "ghcr.io", Stderr: "denied"}, "falló el inicio de sesión en ghcr.io: denied"},
-		{langEN, dokku.ErrNoVersion, "bootstrap finished but dokku did not respond"},
-		{langEN, errors.New("stderr do dokku"), "stderr do dokku"},
+		{langPT, &swarm.ConfigSetError{Keys: []string{"A", "B"}}, "não foi possível salvar as variáveis A B"},
+		{langEN, fmt.Errorf("x: %w", &swarm.RegistryStatusError{Status: "401 Unauthorized"}), "the registry answered 401 Unauthorized"},
+		{langES, &swarm.RegistryLoginError{Server: "ghcr.io", Stderr: "denied"}, "falló el inicio de sesión en ghcr.io: denied"},
+		{langEN, swarm.ErrNoVersion, "Docker is installed but did not respond"},
+		{langEN, errors.New("stderr do docker"), "stderr do docker"},
 	}
 	for _, c := range cases {
 		if got := errMsg(c.lang, c.err); got != c.want {

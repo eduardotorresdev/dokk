@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 func TestExecRoute(t *testing.T) {
@@ -20,12 +20,12 @@ func TestExecRoute(t *testing.T) {
 		mode, app, process string
 		cmd                []string
 	}
-	run := func(ctx context.Context, mode, app, process string, cmd []string) (dokku.ExecResult, error) {
+	run := func(ctx context.Context, mode, app, process string, cmd []string) (swarm.ExecResult, error) {
 		got.mode, got.app, got.process, got.cmd = mode, app, process, cmd
 		if cmd[0] == "boom" {
-			return dokku.ExecResult{}, errors.New("dokku caiu")
+			return swarm.ExecResult{}, errors.New("docker caiu")
 		}
-		return dokku.ExecResult{Output: "ok\n", ExitCode: 2}, nil
+		return swarm.ExecResult{Output: "ok\n", ExitCode: 2}, nil
 	}
 	mux := http.NewServeMux()
 	execRoutes(mux, a, func(_ context.Context, n string) (bool, error) { return n == "web", nil }, run)
@@ -68,13 +68,13 @@ func TestExecRoute(t *testing.T) {
 
 func TestLogsSnapshot(t *testing.T) {
 	var asked int
-	logs := func(_ context.Context, app string, n int) ([]string, error) {
+	logs := func(_ context.Context, app swarm.Ref, n int) ([]string, error) {
 		asked = n
 		return []string{"a", "b"}, nil
 	}
 	get := func(q string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		logsSnapshot(w, httptest.NewRequest("GET", "/api/apps/web/logs"+q, nil), logs, "web")
+		logsSnapshot(w, httptest.NewRequest("GET", "/api/apps/web/logs"+q, nil), logs, swarm.Ref{App: "web", Env: swarm.DefaultEnv})
 		return w
 	}
 	if w := get("?lines=50"); w.Code != 200 || asked != 50 || w.Body.String() != `{"lines":["a","b"]}`+"\n" {

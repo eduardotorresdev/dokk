@@ -83,4 +83,3 @@ func indent(s string) string {
 func EnsureDocker(ctx context.Context, h HostInfo, line func(string)) error {
 	return runLines(ctx, nil, line, "sh", "-c", dockerScript(h.OS, h.OSLike))
 }
-

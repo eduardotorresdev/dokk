@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
-// Comando dentro do container da app (dokku enter / dokku run), sem TTY.
-// Não é shell no host: o argv sempre começa por "dokku enter|run <app>".
+// Comando dentro do container da app (docker exec numa task, ou um
+// container descartável da mesma imagem), sem TTY. Não é shell no host.
 
 const (
 	execTimeout   = 5 * time.Minute
@@ -27,7 +27,7 @@ const (
 
 var processRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}(\.[0-9]{1,4})?$`)
 
-type execFunc func(ctx context.Context, mode, app, process string, cmd []string) (dokku.ExecResult, error)
+type execFunc func(ctx context.Context, mode, app, process string, cmd []string) (swarm.ExecResult, error)
 
 // parseCmd aceita lista de argumentos ou string (que vira sh -c).
 func parseCmd(raw json.RawMessage) ([]string, bool) {
@@ -118,7 +118,7 @@ func execRoutes(mux *http.ServeMux, a *auth, appExists func(context.Context, str
 
 // logsSnapshot: GET /api/apps/{name}/logs?lines=N sem streaming, em JSON.
 // Sem ?lines o handler continua em SSE (o que a UI usa).
-func logsSnapshot(w http.ResponseWriter, r *http.Request, logs func(context.Context, string, int) ([]string, error), app string) {
+func logsSnapshot(w http.ResponseWriter, r *http.Request, logs func(context.Context, swarm.Ref, int) ([]string, error), app swarm.Ref) {
 	n := defaultLogTop
 	if v := r.URL.Query().Get("lines"); v != "" {
 		x, err := strconv.Atoi(v)

@@ -3,7 +3,7 @@ package main
 // Mensagens que a API mostra ao usuário (o campo "error" do JSON) em três
 // idiomas. A UI manda o idioma ativo no cabeçalho X-Dokk-Lang; sem ele vale o
 // Accept-Language e, por fim, o inglês. Os logs continuam em pt-BR e o
-// stderr do dokku passa sem tradução.
+// stderr do docker passa sem tradução.
 
 import (
 	"errors"
@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 const (
@@ -107,15 +107,14 @@ func msg(r *http.Request, key string, args ...any) string {
 	return msgLang(requestLang(r), key, args...)
 }
 
-// errMsg traduz os erros tipados que o próprio dokk escreve no pacote dokku;
-// o resto (stderr do dokku) passa como veio.
+// errMsg traduz os erros tipados que o próprio dokk escreve no pacote swarm;
+// o resto (stderr do docker) passa como veio.
 func errMsg(lang string, err error) string {
 	var (
-		cfg   *dokku.ConfigSetError
-		st    *dokku.RegistryStatusError
-		login *dokku.RegistryLoginError
-		dc    *dokku.DockerConfigError
-		dl    *dokku.DownloadError
+		cfg   *swarm.ConfigSetError
+		st    *swarm.RegistryStatusError
+		login *swarm.RegistryLoginError
+		dc    *swarm.DockerConfigError
 	)
 	switch {
 	case errors.As(err, &cfg):
@@ -126,10 +125,8 @@ func errMsg(lang string, err error) string {
 		return msgLang(lang, "err.registryLoginFailed", login.Server) + ": " + login.Stderr
 	case errors.As(err, &dc):
 		return msgLang(lang, "err.dockerConfig") + ": " + dc.Err.Error()
-	case errors.As(err, &dl):
-		return msgLang(lang, "job.downloadFailed") + ": " + dl.Err.Error()
-	case errors.Is(err, dokku.ErrNoVersion):
-		return msgLang(lang, "job.bootstrapNoResponse")
+	case errors.Is(err, swarm.ErrNoVersion):
+		return msgLang(lang, "job.dockerNoResponse")
 	}
 	return err.Error()
 }
@@ -139,7 +136,7 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, key string, 
 	writeJSON(w, status, map[string]string{"error": msg(r, key, args...)})
 }
 
-// hostReasonKey traduz o ReasonCode do dokku.HostInfo para a chave do catálogo.
+// hostReasonKey traduz o ReasonCode do swarm.HostInfo para a chave do catálogo.
 func hostReasonKey(code string) string {
 	switch code {
 	case "os":
@@ -158,9 +155,6 @@ var catalog = map[string]map[string]string{
 		"err.registryStatus":          "the registry answered %s",
 		"err.registryLoginFailed":     "login to %s failed",
 		"err.dockerConfig":            "couldn't read docker's config.json",
-		"job.downloadFailed":          "couldn't download bootstrap.sh",
-		"joblog.sshKeyReplace":        "The key %s already exists; replacing it",
-		"joblog.sshKeyExists":         "The key was already registered; moving on",
 		"err.invalidBody":             "invalid request body",
 		"err.appNotFound":             "app not found",
 		"err.actionRunning":           "another action is already running on this app",
@@ -185,10 +179,9 @@ var catalog = map[string]map[string]string{
 		"err.badCredentials":          "incorrect email or password",
 		"err.invalidLang":             "invalid language",
 		"err.jobRunning":              "another task is already running",
-		"err.dokkuInstalled":          "Dokku is already installed",
-		"err.dokkuNotInstalled":       "Dokku is not installed",
+		"err.serverReady":             "the server is already set up",
+		"err.dockerNotInstalled":      "Docker is not installed",
 		"err.invalidDomain":           "invalid domain",
-		"err.invalidSSHKey":           "invalid SSH key",
 		"err.nothingToConfigure":      "nothing to configure",
 		"err.invalidRegistry":         "invalid registry",
 		"err.invalidRegistryUser":     "invalid username",
@@ -229,18 +222,16 @@ var catalog = map[string]map[string]string{
 		"err.invalidProcess":          "invalid process type",
 		"err.execTimeout":             "the command took longer than 5 minutes and was stopped",
 		"err.invalidLines":            "invalid number of lines",
-		"host.unsupportedOS":          "Dokku only runs on Linux (%s).",
+		"host.unsupportedOS":          "dokk only installs Docker on Linux (%s).",
 		"host.unsupportedArch":        "Unsupported architecture (%s).",
-		"host.needsRoot":              "dokk must run as root to install Dokku.",
-		"job.bootstrapNoResponse":     "bootstrap finished but dokku did not respond",
-		"joblog.installing":           "Installing Dokku %s",
+		"host.needsRoot":              "dokk must run as root to install Docker.",
+		"job.dockerNoResponse":        "Docker is installed but did not respond",
 		"joblog.docker":               "Checking Docker",
-		"joblog.installingDocker":     "Starting Dokku %s in a container (dokku/dokku)",
-		"joblog.installed":            "Dokku %s installed",
+		"joblog.swarm":                "Turning on Docker Swarm",
+		"joblog.proxy":                "Starting Caddy",
+		"joblog.installed":            "Docker %s, Swarm and Caddy are up",
 		"joblog.domain":               "Global domain: %s",
-		"joblog.sshKey":               "Adding the SSH key dokk-admin",
-		"joblog.letsencryptPlugin":    "Installing the letsencrypt plugin",
-		"joblog.letsencrypt":          "Let's Encrypt: %s",
+		"joblog.acmeEmail":            "Let's Encrypt email: %s",
 		"joblog.done":                 "Configuration complete",
 	},
 	langES: {
@@ -248,9 +239,6 @@ var catalog = map[string]map[string]string{
 		"err.registryStatus":          "el registry respondió %s",
 		"err.registryLoginFailed":     "falló el inicio de sesión en %s",
 		"err.dockerConfig":            "no se pudo leer el config.json de docker",
-		"job.downloadFailed":          "no se pudo descargar bootstrap.sh",
-		"joblog.sshKeyReplace":        "La clave %s ya existe; reemplazándola",
-		"joblog.sshKeyExists":         "La clave ya estaba registrada; continuando",
 		"err.invalidBody":             "cuerpo de la solicitud inválido",
 		"err.appNotFound":             "app no encontrada",
 		"err.actionRunning":           "ya hay una acción en curso en esta app",
@@ -275,10 +263,9 @@ var catalog = map[string]map[string]string{
 		"err.badCredentials":          "correo o contraseña incorrectos",
 		"err.invalidLang":             "idioma inválido",
 		"err.jobRunning":              "ya hay una tarea en curso",
-		"err.dokkuInstalled":          "Dokku ya está instalado",
-		"err.dokkuNotInstalled":       "Dokku no está instalado",
+		"err.serverReady":             "el servidor ya está preparado",
+		"err.dockerNotInstalled":      "Docker no está instalado",
 		"err.invalidDomain":           "dominio inválido",
-		"err.invalidSSHKey":           "clave SSH inválida",
 		"err.nothingToConfigure":      "nada que configurar",
 		"err.invalidRegistry":         "registry inválido",
 		"err.invalidRegistryUser":     "usuario inválido",
@@ -319,18 +306,16 @@ var catalog = map[string]map[string]string{
 		"err.invalidProcess":          "tipo de proceso inválido",
 		"err.execTimeout":             "el comando tardó más de 5 minutos y se detuvo",
 		"err.invalidLines":            "número de líneas inválido",
-		"host.unsupportedOS":          "Dokku solo funciona en Linux (%s).",
+		"host.unsupportedOS":          "dokk solo instala Docker en Linux (%s).",
 		"host.unsupportedArch":        "Arquitectura no soportada (%s).",
-		"host.needsRoot":              "dokk necesita ejecutarse como root para instalar Dokku.",
-		"job.bootstrapNoResponse":     "el bootstrap terminó pero dokku no respondió",
-		"joblog.installing":           "Instalando Dokku %s",
+		"host.needsRoot":              "dokk necesita ejecutarse como root para instalar Docker.",
+		"job.dockerNoResponse":        "Docker está instalado pero no respondió",
 		"joblog.docker":               "Comprobando Docker",
-		"joblog.installingDocker":     "Iniciando Dokku %s en un contenedor (dokku/dokku)",
-		"joblog.installed":            "Dokku %s instalado",
+		"joblog.swarm":                "Activando Docker Swarm",
+		"joblog.proxy":                "Iniciando Caddy",
+		"joblog.installed":            "Docker %s, Swarm y Caddy están en marcha",
 		"joblog.domain":               "Dominio global: %s",
-		"joblog.sshKey":               "Registrando la clave SSH dokk-admin",
-		"joblog.letsencryptPlugin":    "Instalando el plugin letsencrypt",
-		"joblog.letsencrypt":          "Let's Encrypt: %s",
+		"joblog.acmeEmail":            "Email de Let's Encrypt: %s",
 		"joblog.done":                 "Configuración completada",
 	},
 	langPT: {
@@ -338,9 +323,6 @@ var catalog = map[string]map[string]string{
 		"err.registryStatus":          "o registry respondeu %s",
 		"err.registryLoginFailed":     "o login em %s falhou",
 		"err.dockerConfig":            "não foi possível ler o config.json do docker",
-		"job.downloadFailed":          "não foi possível baixar o bootstrap.sh",
-		"joblog.sshKeyReplace":        "A chave %s já existe; substituindo",
-		"joblog.sshKeyExists":         "A chave já estava cadastrada; seguindo",
 		"err.invalidBody":             "corpo inválido",
 		"err.appNotFound":             "app não encontrada",
 		"err.actionRunning":           "já existe uma ação em andamento nesta app",
@@ -365,10 +347,9 @@ var catalog = map[string]map[string]string{
 		"err.badCredentials":          "e-mail ou senha incorretos",
 		"err.invalidLang":             "idioma inválido",
 		"err.jobRunning":              "já existe uma tarefa em andamento",
-		"err.dokkuInstalled":          "o Dokku já está instalado",
-		"err.dokkuNotInstalled":       "o Dokku não está instalado",
+		"err.serverReady":             "o servidor já está pronto",
+		"err.dockerNotInstalled":      "o Docker não está instalado",
 		"err.invalidDomain":           "domínio inválido",
-		"err.invalidSSHKey":           "chave SSH inválida",
 		"err.nothingToConfigure":      "nada para configurar",
 		"err.invalidRegistry":         "registry inválido",
 		"err.invalidRegistryUser":     "usuário inválido",
@@ -409,18 +390,16 @@ var catalog = map[string]map[string]string{
 		"err.invalidProcess":          "tipo de processo inválido",
 		"err.execTimeout":             "o comando passou de 5 minutos e foi interrompido",
 		"err.invalidLines":            "número de linhas inválido",
-		"host.unsupportedOS":          "O Dokku só roda em Linux (%s).",
+		"host.unsupportedOS":          "O dokk só instala o Docker em Linux (%s).",
 		"host.unsupportedArch":        "Arquitetura não suportada (%s).",
-		"host.needsRoot":              "O dokk precisa rodar como root para instalar o Dokku.",
-		"job.bootstrapNoResponse":     "o bootstrap terminou mas o dokku não respondeu",
-		"joblog.installing":           "Instalando Dokku %s",
+		"host.needsRoot":              "O dokk precisa rodar como root para instalar o Docker.",
+		"job.dockerNoResponse":        "o Docker está instalado mas não respondeu",
 		"joblog.docker":               "Verificando o Docker",
-		"joblog.installingDocker":     "Subindo o Dokku %s num container (dokku/dokku)",
-		"joblog.installed":            "Dokku %s instalado",
+		"joblog.swarm":                "Ligando o Docker Swarm",
+		"joblog.proxy":                "Subindo o Caddy",
+		"joblog.installed":            "Docker %s, Swarm e Caddy estão de pé",
 		"joblog.domain":               "Domínio global: %s",
-		"joblog.sshKey":               "Cadastrando a chave SSH dokk-admin",
-		"joblog.letsencryptPlugin":    "Instalando o plugin letsencrypt",
-		"joblog.letsencrypt":          "Let's Encrypt: %s",
+		"joblog.acmeEmail":            "E-mail do Let's Encrypt: %s",
 		"joblog.done":                 "Configuração concluída",
 	},
 }

@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // Integração com o GitLab (gitlab.com ou self-managed). O GitLab não tem App
@@ -78,7 +78,7 @@ func glStatus(err error) int {
 var errGitLabNotConnected = errors.New("GitLab não conectado")
 
 func newGitLab(dir string) (*gitlab, error) {
-	g := &gitlab{dir: dir, http: &http.Client{Timeout: 20 * time.Second, Transport: dokku.TLSTransport}, now: time.Now}
+	g := &gitlab{dir: dir, http: &http.Client{Timeout: 20 * time.Second, Transport: swarm.TLSTransport}, now: time.Now}
 	if err := readJSON(filepath.Join(dir, "gitlab.json"), &g.cfg); err != nil {
 		return nil, err
 	}

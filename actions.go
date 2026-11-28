@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // Action é a última ação disparada numa app (restart, stop, config…).
@@ -63,13 +63,13 @@ func (l *actionLog) get(app string) *Action {
 // registry leva centenas de ms, então a rota responde do cache e atualiza
 // em segundo plano quando ele envelhece.
 type releaseCache struct {
-	client *dokku.Client
+	client *swarm.Client
 	mu     sync.Mutex
 	items  map[string]*releaseEntry
 }
 
 type releaseEntry struct {
-	list       []dokku.Release
+	list       []swarm.Release
 	err        error
 	at         time.Time
 	refreshing bool
@@ -78,11 +78,11 @@ type releaseEntry struct {
 
 const releasesMaxAge = 2 * time.Minute
 
-func newReleaseCache(c *dokku.Client) *releaseCache {
+func newReleaseCache(c *swarm.Client) *releaseCache {
 	return &releaseCache{client: c, items: map[string]*releaseEntry{}}
 }
 
-func (rc *releaseCache) get(ctx context.Context, ref dokku.ImageRef) ([]dokku.Release, error) {
+func (rc *releaseCache) get(ctx context.Context, ref swarm.ImageRef) ([]swarm.Release, error) {
 	key := ref.Name()
 	rc.mu.Lock()
 	e := rc.items[key]
@@ -105,7 +105,7 @@ func (rc *releaseCache) get(ctx context.Context, ref dokku.ImageRef) ([]dokku.Re
 }
 
 // refresh busca em segundo plano; chamado com rc.mu travado.
-func (rc *releaseCache) refresh(e *releaseEntry, ref dokku.ImageRef) {
+func (rc *releaseCache) refresh(e *releaseEntry, ref swarm.ImageRef) {
 	if e.refreshing {
 		return
 	}
@@ -131,9 +131,9 @@ func (rc *releaseCache) refresh(e *releaseEntry, ref dokku.ImageRef) {
 }
 
 // warm busca de antemão as tags das imagens de todas as apps.
-func (rc *releaseCache) warm(ctx context.Context, apps []dokku.AppWithHistory) {
+func (rc *releaseCache) warm(ctx context.Context, apps []swarm.AppWithHistory) {
 	for _, a := range apps {
-		if ref, ok := dokku.ParseImage(a.GitSHA); ok && a.DeploySource == "docker-image" {
+		if ref, ok := swarm.ParseImage(a.GitSHA); ok && a.DeploySource == "docker-image" {
 			go rc.get(ctx, ref)
 		}
 	}
@@ -146,7 +146,7 @@ type digestTagCache struct {
 	m  map[string]string
 }
 
-func (d *digestTagCache) resolve(ctx context.Context, c *dokku.Client, ref dokku.ImageRef, tags []dokku.Release) string {
+func (d *digestTagCache) resolve(ctx context.Context, c *swarm.Client, ref swarm.ImageRef, tags []swarm.Release) string {
 	key := ref.Name() + "@" + ref.Digest
 	d.mu.Lock()
 	tag, ok := d.m[key]

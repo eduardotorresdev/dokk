@@ -26,7 +26,7 @@ import (
 
 // Integração com uma GitHub App: o dokk assina um JWT (RS256) com a chave
 // privada da App, troca por um token de instalação do repositório vinculado à
-// app do Dokku e cria tags + GitHub Releases. Config em <data>/github.json e
+// app e cria tags + GitHub Releases. Config em <data>/github.json e
 // vínculos app→repo em <data>/github-apps.json (ambos 0600).
 
 const defaultGitHubAPI = "https://api.github.com"

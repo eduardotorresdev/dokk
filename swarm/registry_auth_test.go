@@ -25,7 +25,7 @@ func TestParseChallenge(t *testing.T) {
 }
 
 // Registry no estilo GitLab: token num realm em outro caminho, service
-// próprio, Basic do login do dokku no pedido do token; lista paginada.
+// próprio, Basic do login do dokk no pedido do token; lista paginada.
 func TestRegistryWWWAuthenticate(t *testing.T) {
 	registryScheme = "http"
 	defer func() { registryScheme = "https" }()

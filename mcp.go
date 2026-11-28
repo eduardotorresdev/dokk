@@ -148,7 +148,7 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 
 // mcpInstructions vai no initialize: o agente recebe o fluxo sem precisar
 // ler o README (mesmo conteúdo de site/llms.txt, resumido).
-const mcpInstructions = `dokk: painel sobre o Dokku. Estas ferramentas falam com um painel remoto; o build roda NESTA máquina.
+const mcpInstructions = `dokk: painel de apps em Docker Swarm (um nó) com Caddy. Estas ferramentas falam com um painel remoto; o build roda NESTA máquina.
 
 Antes de tudo: sem credencial, as ferramentas pedem login. Chame login {url} (abre o navegador; o usuário autoriza) ou peça ao usuário para rodar "dokk login <url>".
 
@@ -168,7 +168,7 @@ Regras:
 Referência completa: https://eduardotorresdev.github.io/dokk/llms.txt`
 
 var mcpTools = []map[string]any{
-	{"name": "list_apps", "description": "Lista as apps do Dokku com status dos checks.", "inputSchema": schema(map[string]any{})},
+	{"name": "list_apps", "description": "Lista as apps com status dos checks.", "inputSchema": schema(map[string]any{})},
 	{"name": "app_status", "description": "Detalhe de uma app: imagem atual, checks, processos e a ação em andamento.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "list_releases", "description": "Releases do repositório vinculado à app, no GitHub ou no GitLab (maior versão primeiro).", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "create_release", "description": "Calcula a versão (máximo entre as tags git e as do registry; fora da branch padrão, versão por hash e prerelease), confere que o commit está no remoto, faz build+push da imagem (linux/amd64, build do dokk.yml), cria a tag e a release no repositório vinculado (GitHub ou GitLab) e opcionalmente instala até ficar healthy, com os hooks do dokk.yml.", "inputSchema": schema(map[string]any{

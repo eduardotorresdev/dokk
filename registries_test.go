@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // stdinRunner grava os comandos (e o stdin) e devolve sucesso.
@@ -31,10 +31,10 @@ func (r *stdinRunner) RunInput(_ context.Context, stdin, name string, args ...st
 
 func registryMux(t *testing.T) (*http.ServeMux, *stdinRunner) {
 	r := &stdinRunner{}
-	client := dokku.NewClient(r)
-	client.HomeRoot = t.TempDir() // sem .docker/config.json: lista vazia
+	client := swarm.NewClient(r, t.TempDir())
+	client.DockerConfig = t.TempDir() // sem config.json: lista vazia
 	mux := http.NewServeMux()
-	registryRoutes(mux, client, dokku.NewMonitor(client, time.Hour))
+	registryRoutes(mux, client, swarm.NewMonitor(client, time.Hour))
 	return mux, r
 }
 
@@ -73,7 +73,7 @@ func TestRegistryLoginPasswordOnStdin(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "s3cr3t") {
 		t.Fatal("a resposta ecoou a senha")
 	}
-	if len(r.cmds) != 1 || r.cmds[0][1] != "registry:login" || r.stdin[0] != "s3cr3t" {
+	if len(r.cmds) != 1 || r.cmds[0][1] != "login" || r.stdin[0] != "s3cr3t" {
 		t.Fatalf("chamadas: %v stdin %q", r.cmds, r.stdin)
 	}
 	for _, a := range r.cmds[0] {

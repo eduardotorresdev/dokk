@@ -30,7 +30,7 @@ func TestValidEnvName(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("a", 58)
-	if !(Ref{long, "prod"}).Valid() == false || (Ref{long + "x", "prod"}).Valid() {
+	if !(Ref{long, "prod"}).Valid() || (Ref{long + "x", "prod"}).Valid() {
 		t.Error("limite de 63 do nome do serviço")
 	}
 }
@@ -98,7 +98,7 @@ func TestGenerateCaddyfile(t *testing.T) {
 	}, "ops@example.com")
 	want := `# Gerado pelo dokk. Não edite: é reescrito a cada mudança.
 {
-	admin localhost:2019
+	admin unix//run/caddy-admin.sock
 	email ops@example.com
 }
 
@@ -113,6 +113,10 @@ web.example.com, www.example.com {
 `
 	if got != want {
 		t.Fatalf("caddyfile:\n%s", got)
+	}
+	// Admin só em socket unix: nenhum listener TCP, nem vindo de um label.
+	if strings.Contains(got, "2019") || strings.Contains(got, "admin localhost") || strings.Contains(got, "admin :") {
+		t.Fatalf("admin em TCP:\n%s", got)
 	}
 	if strings.Contains(GenerateCaddyfile(nil, "x} y"), "email") {
 		t.Fatal("e-mail inválido entrou no bloco global")
@@ -148,7 +152,7 @@ func TestSyncProxyKeepsPreviousOnInvalid(t *testing.T) {
 	// desconecta a que sobrou.
 	delete(s.rules, "docker exec dokk-caddy caddy validate")
 	must(t, c.SyncProxy(context.Background()))
-	for _, want := range []string{"docker network connect dokk-web-prod dokk-caddy", "docker exec dokk-caddy caddy reload", "docker network disconnect dokk-old-prod dokk-caddy"} {
+	for _, want := range []string{"docker network connect dokk-web-prod dokk-caddy", "docker exec dokk-caddy caddy reload --address unix//run/caddy-admin.sock", "docker network disconnect dokk-old-prod dokk-caddy"} {
 		if !s.called(want) {
 			t.Errorf("faltou %q: %v", want, s.calls)
 		}
@@ -160,7 +164,9 @@ func TestSyncProxyKeepsPreviousOnInvalid(t *testing.T) {
 
 func TestCaddyRunHasNoSocketNorAdmin(t *testing.T) {
 	args := strings.Join(caddyRunArgs("/var/lib/dokk/caddy"), " ")
-	if strings.Contains(args, "docker.sock") || strings.Contains(args, "2019") {
+	// Sem socket do Docker, sem porta de admin e sem montar /run (onde fica
+	// o socket de admin) do host.
+	if strings.Contains(args, "docker.sock") || strings.Contains(args, "2019") || strings.Contains(args, ":/run") {
 		t.Fatal(args)
 	}
 	if !strings.Contains(args, "/var/lib/dokk/caddy/certs:/certs:ro") || !strings.Contains(args, "--restart unless-stopped") {
@@ -197,6 +203,7 @@ func TestSetCertFiles(t *testing.T) {
 	dir := t.TempDir()
 	r := Ref{"web", "prod"}
 	s := &script{rules: map[string]string{
+		"docker service ls":      "web-prod 1/1\n",
 		"docker service inspect": svcJSON(t, r, map[string]string{LabelDomains: "web.example.com"}, ""),
 		"docker inspect":         "ERR:no such container", // Caddy ainda não subiu
 	}}

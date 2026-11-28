@@ -114,7 +114,7 @@ func repoRoutes(mux *http.ServeMux, p providers, appExists func(context.Context,
 		writeJSON(w, http.StatusOK, out)
 	})
 
-	// app resolve {name} contra as apps reais do Dokku.
+	// app resolve {name} contra as apps reais.
 	app := func(w http.ResponseWriter, r *http.Request) (string, bool) {
 		name := r.PathValue("name")
 		ok, err := appExists(r.Context(), name)

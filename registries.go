@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"time"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
-// Logins globais do dokku em registries de imagens (para git:from-image
-// de imagens privadas e para listar as tags na aba Versões).
-func registryRoutes(mux *http.ServeMux, client *dokku.Client, monitor *dokku.Monitor) {
+// Logins do docker do servidor em registries de imagens (para instalar
+// imagens privadas e para listar as tags na aba Versões).
+func registryRoutes(mux *http.ServeMux, client *swarm.Client, monitor *swarm.Monitor) {
 	list := func(w http.ResponseWriter, r *http.Request) {
 		regs, err := client.Registries()
 		if err != nil {
@@ -32,16 +32,16 @@ func registryRoutes(mux *http.ServeMux, client *dokku.Client, monitor *dokku.Mon
 			Password string `json:"password"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&body)
-		server := dokku.NormalizeRegistry(body.Server)
+		server := swarm.NormalizeRegistry(body.Server)
 		bad := func(key string) { writeError(w, r, http.StatusBadRequest, key) }
 		switch {
-		case !dokku.ValidRegistry(server):
+		case !swarm.ValidRegistry(server):
 			bad("err.invalidRegistry")
 			return
-		case !dokku.ValidRegistryUser(body.Username):
+		case !swarm.ValidRegistryUser(body.Username):
 			bad("err.invalidRegistryUser")
 			return
-		case !dokku.ValidRegistryPassword(body.Password):
+		case !swarm.ValidRegistryPassword(body.Password):
 			bad("err.invalidRegistryPassword")
 			return
 		}
@@ -56,7 +56,7 @@ func registryRoutes(mux *http.ServeMux, client *dokku.Client, monitor *dokku.Mon
 	})
 
 	mux.HandleFunc("DELETE /api/registries", func(w http.ResponseWriter, r *http.Request) {
-		server := dokku.NormalizeRegistry(r.URL.Query().Get("server"))
+		server := swarm.NormalizeRegistry(r.URL.Query().Get("server"))
 		regs, err := client.Registries()
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": errMsg(requestLang(r), err)})

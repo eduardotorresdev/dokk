@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strings"
 
-	"dokk/dokku"
+	"dokk/swarm"
 )
 
 // ---- config do usuário (~/.config/dokk/config.json) ----------------------
@@ -206,7 +206,7 @@ func (b Builder) BuildPush(ctx context.Context, run Runner, dir string, out io.W
 		}
 		if authFailure.MatchString(tail.String()) {
 			reg := "<registry>"
-			if ref, ok := dokku.ParseImage(image); ok {
+			if ref, ok := swarm.ParseImage(image); ok {
 				reg = ref.Registry
 			}
 			return fmt.Errorf("%s: %w; rode `%s login %s` nesta máquina e tente de novo", what, ErrRegistryAuth, b.Bin, reg)
