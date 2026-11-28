@@ -4,12 +4,12 @@ import { router, t, watch } from "shablon"
 import { home } from "./pages/home.js"
 import { appDetail } from "./pages/app.js"
 import { errorRoute, notFound } from "./pages/not-found.js"
-import { login, setup } from "./pages/login.js"
+import { invite, login, setup } from "./pages/login.js"
 import { onboarding } from "./pages/onboarding.js"
 import { registries } from "./pages/registries.js"
 import { settings } from "./pages/settings.js"
 import { oauthConsent } from "./pages/oauth.js"
-import { brand, headerNav, navigate, userMenu } from "./shared.js"
+import { brand, headerNav, isAdmin, me, navigate, userMenu } from "./shared.js"
 import { i18n, syncServerLang, tr } from "./i18n.js"
 
 const app = document.getElementById("app")
@@ -59,6 +59,7 @@ const TITLES = [
     [/^\/onboarding$/, () => tr("common.page.onboarding")],
     [/^\/login$/, () => tr("common.page.login")],
     [/^\/setup$/, () => tr("common.page.setup")],
+    [/^\/invite$/, () => tr("common.page.invite")],
     [/^\/$/, () => tr("common.page.apps")],
     // /404, /erro/{código} e qualquer endereço desconhecido.
     [/./, () => tr("common.page.notFound")],
@@ -111,7 +112,7 @@ window.fetch = async (input, init = {}) => {
     }
     const res = await realFetch(input, init)
     const here = appPath()
-    if (res.status === 401 && url.startsWith("/api/") && !/^\/api\/(login|setup|session|prefs)/.test(url) && here !== "/login" && here !== "/setup") {
+    if (res.status === 401 && url.startsWith("/api/") && !/^\/api\/(login|setup|session|prefs|invite\/)/.test(url) && here !== "/login" && here !== "/setup" && here !== "/invite") {
         sessionStorage.setItem("dokk:next", here + location.search)
         navigate("/login", { replace: true })
     }
@@ -137,6 +138,12 @@ const guard = (page) => async (route) => {
         navigate("/", { replace: true })
         return
     }
+    if (res.ok) Object.assign(me, { id: body.id || "", role: body.role || "admin", apps: body.apps || {} })
+    // Telas só de admin: o membro volta para a home (o servidor recusaria).
+    if (!target && !isAdmin() && (page === onboarding || page === registries)) {
+        navigate("/", { replace: true })
+        return
+    }
     const chrome = [home, appDetail, onboarding, registries, settings].includes(page)
     return mount(page, { chrome })(route)
 }
@@ -151,6 +158,7 @@ const routes = {
     "/oauth/authorize": guard(oauthConsent),
     "/login": guard(login),
     "/setup": guard(setup),
+    "/invite": mount(invite),
     "/404": mount(notFound),
     "/erro/{code}": mount(errorRoute),
     // Endereço desconhecido: mostra o 404 sem trocar a URL (o servidor

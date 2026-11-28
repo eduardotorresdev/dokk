@@ -22,4 +22,9 @@ export default {
     "auth.setup.error.mismatch": "Passwords do not match.",
     "auth.setup.submit": "Create and sign in",
     "auth.setup.busy": "Creating…",
+    "auth.invite.step": "Invitation",
+    "auth.invite.title": "Create your account",
+    "auth.invite.subtitle.admin": "You were invited as an admin of this dokk.",
+    "auth.invite.subtitle.member": "You were invited to this dokk. You will see the apps shared with you.",
+    "auth.invite.submit": "Create account and sign in",
 }

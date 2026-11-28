@@ -22,4 +22,9 @@ export default {
     "auth.setup.error.mismatch": "Las contraseñas no coinciden.",
     "auth.setup.submit": "Crear e iniciar sesión",
     "auth.setup.busy": "Creando…",
+    "auth.invite.step": "Invitación",
+    "auth.invite.title": "Crea tu cuenta",
+    "auth.invite.subtitle.admin": "Te invitaron como admin de este dokk.",
+    "auth.invite.subtitle.member": "Te invitaron a este dokk. Verás las apps que te compartieron.",
+    "auth.invite.submit": "Crear cuenta y entrar",
 }

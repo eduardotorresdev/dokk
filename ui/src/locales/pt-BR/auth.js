@@ -22,4 +22,9 @@ export default {
     "auth.setup.error.mismatch": "As senhas não conferem.",
     "auth.setup.submit": "Criar e entrar",
     "auth.setup.busy": "Criando…",
+    "auth.invite.step": "Convite",
+    "auth.invite.title": "Crie sua conta",
+    "auth.invite.subtitle.admin": "Você foi convidado como admin deste dokk.",
+    "auth.invite.subtitle.member": "Você foi convidado para este dokk. Vai ver as apps liberadas para você.",
+    "auth.invite.submit": "Criar conta e entrar",
 }

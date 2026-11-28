@@ -535,9 +535,35 @@
         return { status: 404, body: { error: "not found" } }
     }
 
+    let demoUsers = [
+        { id: "ana", name: "Ana", email: "ana@acme.dev", role: "admin", grants: {}, createdAt: "2026-01-10T12:00:00Z" },
+        { id: "leo", name: "Leo", email: "leo@acme.dev", role: "member", grants: { [[...apps.keys()][0] || "web"]: "view" }, createdAt: "2026-02-03T12:00:00Z" },
+    ]
+    let demoInvites = []
+
     function handle(method, path, query, body) {
         let m
-        if (path === "/api/session" && method === "GET") return ok({ lang: LANG, name: "Ana", email: "ana@acme.dev" })
+        if (path === "/api/session" && method === "GET") return ok({ lang: LANG, id: "ana", name: "Ana", email: "ana@acme.dev", role: "admin", apps: {} })
+        // Usuários: a Ana (admin) e um membro; convites e edições valem na memória.
+        if (path === "/api/users" && method === "GET") return ok({ users: demoUsers, invites: demoInvites })
+        if ((m = path.match(/^\/api\/users\/([^/]+)$/))) {
+            const u = demoUsers.find((x) => x.id === m[1])
+            if (!u) return { status: 404, body: { error: "user not found" } }
+            if (u.id === "ana") return { status: 409, body: { error: "this is the last admin: promote someone else first" } }
+            if (method === "DELETE") demoUsers = demoUsers.filter((x) => x !== u)
+            else Object.assign(u, { role: body?.role || "member", grants: body?.grants || {} })
+            return ok({})
+        }
+        if (path === "/api/invites" && method === "POST") {
+            const inv = { id: `i${Date.now()}`, role: body?.role || "member", grants: body?.grants || {}, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString() }
+            demoInvites.push(inv)
+            return ok({ id: inv.id, url: `${location.origin}/invite#dokkinv_demo`, expiresAt: inv.expiresAt })
+        }
+        if ((m = path.match(/^\/api\/invites\/([^/]+)$/)) && method === "DELETE") {
+            demoInvites = demoInvites.filter((x) => x.id !== m[1])
+            return ok({})
+        }
+        if (path === "/api/password") return ok({})
         if (path === "/api/prefs" && method === "PUT") {
             if (!normLang(body?.lang)) return { status: 400, body: { error: "invalid language" } }
             LANG = body.lang
@@ -550,7 +576,9 @@
         if (path === "/api/onboarding/done") return ok({ done: true })
         if (path === "/api/onboarding/job") return ok({ job: null, lines: [], next: 0, truncated: false })
         if (path.startsWith("/api/onboarding/")) return { status: 409, body: { error: "the server is already set up" } }
-        if (path === "/api/github" || path === "/api/gitlab") return ok({})
+        if (path === "/api/github") return ok({})
+        if (path === "/api/gitlab") return ok({ url: "https://gitlab.com" })
+        if (path === "/api/tokens" && method === "GET") return ok([])
         if ((m = path.match(/^\/api\/networks(?:\/(.*))?$/))) return networkRoute(method, m[1] || "", body)
         if (path === "/api/registries") {
             if (method === "POST") {

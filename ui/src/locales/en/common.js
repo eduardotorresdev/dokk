@@ -67,4 +67,5 @@ export default {
     "common.page.login": "Sign in",
     "common.page.setup": "Create account",
     "common.page.notFound": "Page not found",
+    "common.page.invite": "Invitation",
 }

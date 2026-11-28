@@ -1,5 +1,5 @@
 import { t, store, watch } from "shablon"
-import { cached, domains, navigate, fakeApp, mutate, swr, heatmap, liveBadge, skeleton, statusBadge, statusLabel, subscribeApps, timeAgo, truncateMiddle, api, closeModal, confirmDialog, actionRunningLabel, toast } from "../shared.js"
+import { cached, domains, navigate, fakeApp, mutate, swr, heatmap, liveBadge, skeleton, statusBadge, statusLabel, subscribeApps, timeAgo, truncateMiddle, api, closeModal, confirmDialog, actionRunningLabel, toast, canOperate, isAdmin } from "../shared.js"
 import { errText, fmtDate, fmtDateTime, fmtTime, i18n, register, tr, trn } from "../i18n.js"
 import { withBase } from "../base.js"
 import en from "../locales/en/app.js"
@@ -34,7 +34,7 @@ const BUILD_STATUS = {
     failed: () => tr("app.build.failed"),
 }
 
-const TABS = [
+const ALL_TABS = [
     { key: "history", get label() { return tr("app.tabs.history") }, icon: "icon-history" },
     { key: "versions", get label() { return tr("app.tabs.versions") }, icon: "icon-versions" },
     { key: "logs", get label() { return tr("app.tabs.logs") }, icon: "icon-logs" },
@@ -86,6 +86,7 @@ function appActions(name, data) {
     }
     return t.div({ className: "app-actions" }, () => {
         const action = data.action
+        if (!canOperate(name)) return []
         if (!data.app) return [skeleton(t.button({ type: "button", className: "btn", textContent: () => tr("app.actions.restart.submit") }))]
         if (action?.running) {
             return [t.button({ type: "button", className: "btn", disabled: true },
@@ -355,7 +356,7 @@ function versionsPanel(name, data) {
         }
     }
     const busy = () => !!data.action?.running
-    const installBtn = (image) => t.button({
+    const installBtn = (image) => !canOperate(name) ? null : t.button({
         type: "button",
         className: "icon-btn icon-btn-install",
         title: () => tr("app.versions.install.submit"),
@@ -454,6 +455,7 @@ function secretsPanel(name, data, reload) {
         } catch (err) { ui.error = err.message }
     }
     const copy = (key) => navigator.clipboard?.writeText(ui.values?.[key] ?? "")
+    const can = canOperate(name)
 
     const form = () => t.form({ className: "secret-form", onsubmit: save },
         t.input({
@@ -472,9 +474,9 @@ function secretsPanel(name, data, reload) {
 
     const el = t.div({ className: "secrets", onunmount: () => sub.unwatch() },
         t.div({ className: "secrets-head" },
-            t.span({ className: "muted", textContent: () => tr("app.vars.hint") }),
+            t.span({ className: "muted", textContent: () => tr(can ? "app.vars.hint" : "app.vars.viewOnly") }),
             t.div({ className: "spacer" }),
-            t.button({ type: "button", className: "btn btn-primary", onclick: () => edit("+"), disabled: () => !!data.action?.running },
+            t.button({ type: "button", className: "btn btn-primary", hidden: !can, onclick: () => edit("+"), disabled: () => !!data.action?.running },
                 t.span({ className: "icon icon-plus" }), t.span({ textContent: () => tr("app.vars.new") })),
         ),
         t.p({ className: "form-error", hidden: () => !ui.error, textContent: () => errText(ui.error) }),
@@ -491,8 +493,8 @@ function secretsPanel(name, data, reload) {
                 return t.li({ className: "row secret-row" },
                     t.span({ className: "mono secret-key", textContent: k }),
                     linked.has(k) ? t.a({ className: "tag", href: appHref(linked.get(k).app, linked.get(k).env), textContent: `→ ${linked.get(k).app}` }) : null,
-                    t.span({ className: `mono secret-value${shown ? "" : " masked"}`, textContent: shown ? ui.values[k] ?? "" : "••••••••••••" }),
-                    t.div({ className: "secret-tools" },
+                    t.span({ className: `mono secret-value${shown ? "" : " masked"}`, hidden: !can, textContent: shown ? ui.values[k] ?? "" : "••••••••••••" }),
+                    t.div({ className: "secret-tools", hidden: !can },
                         t.button({ type: "button", className: "icon-btn", title: () => shown ? tr("app.vars.hide.title") : tr("app.vars.show.title"), onclick: () => ui.shown = { ...ui.shown, [k]: !ui.shown[k] } },
                             t.span({ className: `icon ${shown ? "icon-eye-off" : "icon-eye"}` })),
                         t.button({ type: "button", className: "icon-btn", title: () => tr("app.vars.copy.title"), onclick: () => copy(k) }, t.span({ className: "icon icon-copy" })),
@@ -503,7 +505,7 @@ function secretsPanel(name, data, reload) {
             })
         }),
     )
-    el.start = () => { if (!ui.values) fetchValues() }
+    el.start = () => { if (can && !ui.values) fetchValues() }
     return el
 }
 
@@ -632,8 +634,9 @@ function settingsPanel(name, data, reload) {
         } finally { rn.busy = false }
     }
     const routing = routingCard(name, data, reload)
+    const admin = isAdmin()
     const el = t.div({ className: "settings" },
-        t.section({ className: "settings-card" },
+        t.section({ className: "settings-card", hidden: !admin },
             t.h3({ textContent: () => tr("app.settings.rename.title") }),
             t.form({ className: "rename-form", onsubmit: rename },
                 t.input({
@@ -653,10 +656,8 @@ function settingsPanel(name, data, reload) {
             t.p({ className: () => rn.error ? "form-error" : "muted", textContent: () => errText(rn.error) || tr("app.settings.rename.hint") }),
         ),
         routing,
-        envCard(name, data, destroy),
-        networksCard(name),
-        appRepoCard(name),
-        t.section({ className: "danger-zone" },
+        ...(admin ? [envCard(name, data, destroy), networksCard(name), appRepoCard(name)] : []),
+        t.section({ className: "danger-zone", hidden: !admin },
             t.h3({ textContent: () => tr("app.settings.danger.title") }),
             t.div({ className: "danger-row" },
                 t.div({},
@@ -1220,6 +1221,8 @@ export function appDetail(route) {
     }
     // Troca de aba: o indicador desliza até a aba nova e o conteúdo entra
     // deslizando do lado em que a aba está (direita se ela vem depois).
+    // A aba Configurações só tem o que mexe na app: some para quem só vê.
+    const TABS = ALL_TABS.filter((tab) => tab.key !== "settings" || canOperate(name))
     const tabIndex = (key) => TABS.findIndex((tab) => tab.key === key)
     const moveIndicator = () => {
         const active = tabs.querySelector(".tab.active")
@@ -1259,7 +1262,7 @@ export function appDetail(route) {
     )
     const panels = {
         history: t.div({ className: "tab-panel", hidden: () => data.tab !== "history" }, () =>
-            data.detail ? history(name, data.detail, (b) => dialog.openBuild(name, b), data.versions, rollback, () => !!data.action?.running) : skeleton(history(name, fakeDetail(), () => {}))),
+            data.detail ? history(name, data.detail, (b) => dialog.openBuild(name, b), data.versions, canOperate(name) ? rollback : null, () => !!data.action?.running) : skeleton(history(name, fakeDetail(), () => {}))),
         versions: t.div({ className: "tab-panel", hidden: () => data.tab !== "versions" }, versions),
         logs: t.div({ className: "tab-panel", hidden: () => data.tab !== "logs" }, logs),
         vars: t.div({ className: "tab-panel", hidden: () => data.tab !== "vars" }, secrets),

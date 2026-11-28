@@ -32,4 +32,5 @@ export default {
     "home.stats.disk.title": "{pct}% usado",
     "home.stats.gb": "{n} GB",
     "home.card.removing.title": "Se está eliminando",
+    "home.empty.member": "Todavía no te compartieron ninguna app. Pide acceso a un admin.",
 }

@@ -1161,6 +1161,9 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .token-main .muted { font-size: 12px; }
 .token-reveal { display: flex; gap: 8px; margin: 12px 0; }
 .token-reveal .input { flex: 1; min-width: 0; }
+.access-grid { display: grid; gap: 8px; max-height: 40vh; overflow: auto; }
+.access-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.access-row .input { width: auto; }
 .danger-zone { padding: 16px; border: 1px solid color-mix(in srgb, var(--bad) 45%, var(--border)); border-radius: 12px; }
 .danger-zone h3 { color: var(--bad); }
 .danger-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

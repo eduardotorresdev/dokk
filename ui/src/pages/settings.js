@@ -1,5 +1,5 @@
 import { t, store } from "shablon"
-import { api, closeModal, confirmDialog, skeleton, toast } from "../shared.js"
+import { api, closeModal, confirmDialog, isAdmin, me, skeleton, toast } from "../shared.js"
 import { fmtDate, register, tr } from "../i18n.js"
 import { withBase } from "../base.js"
 import en from "../locales/en/settings.js"
@@ -331,12 +331,13 @@ function gitlabSection() {
     )
 }
 
-// Mostra o token recém-criado uma única vez, com botão de copiar.
-function newTokenDialog(token) {
+// Mostra o token (ou o link de convite) recém-criado uma única vez, com
+// botão de copiar.
+function newTokenDialog(token, title = () => tr("settings.tokens.new.title"), text = () => tr("settings.tokens.new.text")) {
     const ui = store({ copied: false })
     const dialog = t.dialog({ className: "modal" },
-        t.h2({ className: "modal-title", textContent: () => tr("settings.tokens.new.title") }),
-        t.p({ className: "modal-text", textContent: () => tr("settings.tokens.new.text") }),
+        t.h2({ className: "modal-title", textContent: title }),
+        t.p({ className: "modal-text", textContent: text }),
         t.div({ className: "token-reveal" },
             t.input({ className: "input mono", readOnly: true, value: token, onfocus: (e) => e.target.select() }),
             t.button({
@@ -419,15 +420,173 @@ function tokensSection() {
     )
 }
 
-// Página Configurações: GitHub e GitLab lado a lado + tokens de API.
+const roleLabel = (role) => role === "admin" ? tr("settings.users.role.admin") : tr("settings.users.role.member")
+const levelLabel = (level) => level === "operate" ? tr("settings.users.level.operate") : tr("settings.users.level.view")
+// Resumo do acesso: "Admin" ou "web (operar), api (ver)".
+const accessText = (x) => x.role === "admin" ? tr("settings.users.access.all")
+    : Object.keys(x.grants).sort().map((app) => `${app} (${levelLabel(x.grants[app])})`).join(", ") || tr("settings.users.access.none")
+
+// Modal de papel + acesso por app (convite novo ou edição de um usuário).
+// lockAdmin: o último admin não pode deixar de ser admin.
+function accessDialog({ title, submit, role = "member", grants = {}, apps, lockAdmin = false }) {
+    return new Promise((resolve) => {
+        const ui = store({ role, grants: { ...grants } })
+        // Apps que existem + as que o usuário já tinha (uma pode ter sido removida por fora).
+        const names = [...new Set([...apps, ...Object.keys(grants)])].sort()
+        const dialog = t.dialog({ className: "modal" },
+            t.form({ method: "dialog", onsubmit: () => done({ role: ui.role, grants: ui.role === "admin" ? {} : ui.grants }) },
+                t.h2({ className: "modal-title", textContent: title }),
+                t.label({ className: "field" },
+                    t.span({ textContent: () => tr("settings.users.role.label") }),
+                    t.select({ className: "input", disabled: lockAdmin, onchange: (e) => ui.role = e.target.value },
+                        ...["member", "admin"].map((r) => t.option({ value: r, textContent: () => roleLabel(r), selected: () => ui.role === r }))),
+                    t.span({ className: "muted", textContent: () => lockAdmin ? tr("settings.users.lastAdmin") : tr(ui.role === "admin" ? "settings.users.role.admin.hint" : "settings.users.role.member.hint") }),
+                ),
+                t.div({ className: "access-grid", hidden: () => ui.role === "admin" },
+                    names.length ? null : t.p({ className: "muted", textContent: () => tr("settings.users.noApps") }),
+                    ...names.map((app) => t.label({ className: "access-row" },
+                        t.span({ className: "mono", textContent: app }),
+                        t.select({
+                            className: "input", "html-aria-label": app,
+                            onchange: (e) => {
+                                const next = { ...ui.grants }
+                                if (e.target.value) next[app] = e.target.value
+                                else delete next[app]
+                                ui.grants = next
+                            },
+                        },
+                            t.option({ value: "", textContent: () => tr("settings.users.level.none"), selected: () => !ui.grants[app] }),
+                            ...["view", "operate"].map((l) => t.option({ value: l, textContent: () => levelLabel(l), selected: () => ui.grants[app] === l })))))),
+                t.div({ className: "modal-actions" },
+                    t.button({ type: "button", className: "btn", textContent: () => tr("common.cancel"), onclick: () => done(null) }),
+                    t.button({ type: "submit", className: "btn btn-primary", textContent: submit }),
+                ),
+            ),
+        )
+        let settled = false
+        function done(value) {
+            if (settled) return
+            settled = true
+            closeModal(dialog, { remove: true })
+            resolve(value)
+        }
+        dialog.addEventListener("cancel", (e) => { e.preventDefault(); done(null) })
+        document.body.append(dialog)
+        dialog.showModal()
+    })
+}
+
+// Usuários e convites (só admin). O convite vira um link de uso único que o
+// admin copia e manda por conta própria: o dokk não envia e-mail.
+function usersSection() {
+    const ui = store({ users: [], invites: [], apps: [], loading: true, error: "" })
+    const load = () => getJSON("/api/users").then((b) => { ui.users = b.users; ui.invites = b.invites }).catch((e) => ui.error = e.message).finally(() => ui.loading = false)
+    load()
+    getJSON("/api/apps").then((l) => ui.apps = l.map((a) => a.name)).catch(() => {})
+    const lastAdmin = (u) => u.role === "admin" && ui.users.filter((x) => x.role === "admin").length === 1
+    const run = async (fn) => {
+        ui.error = ""
+        try { await fn() } catch (err) { ui.error = err.message }
+        await load()
+    }
+    const invite = async () => {
+        const access = await accessDialog({ title: tr("settings.users.invite.title"), submit: tr("settings.users.invite.submit"), apps: ui.apps })
+        if (!access) return
+        run(async () => {
+            const out = await api("POST", "/api/invites", access)
+            newTokenDialog(out.url, () => tr("settings.users.invite.created.title"), () => tr("settings.users.invite.created.text"))
+        })
+    }
+    const edit = async (u) => {
+        const access = await accessDialog({ title: tr("settings.users.edit.title", { name: u.name || u.email }), submit: tr("common.save"), role: u.role, grants: u.grants, apps: ui.apps, lockAdmin: lastAdmin(u) })
+        if (access) run(() => api("PUT", `/api/users/${encodeURIComponent(u.id)}`, access))
+    }
+    const remove = async (u) => {
+        if (!await confirmDialog({
+            title: tr("settings.users.remove.confirm.title", { name: u.name || u.email }),
+            text: tr("settings.users.remove.confirm.text"),
+            confirm: tr("common.remove"),
+            danger: true,
+        })) return
+        run(() => api("DELETE", `/api/users/${encodeURIComponent(u.id)}`))
+    }
+    const revoke = (i) => run(() => api("DELETE", `/api/invites/${encodeURIComponent(i.id)}`))
+    const userRow = (u) => t.li({ rid: u.id, className: "token-row" },
+        t.div({ className: "token-main" },
+            t.strong({ textContent: () => (u.name || u.email) + (u.id === me.id ? ` · ${tr("settings.users.you")}` : "") }),
+            t.span({ className: "muted", textContent: () => [u.name ? u.email : "", roleLabel(u.role), accessText(u)].filter(Boolean).join(" · ") }),
+        ),
+        t.button({ type: "button", className: "icon-btn", title: () => tr("settings.users.edit.aria"), "html-aria-label": () => tr("settings.users.edit.aria"), onclick: () => edit(u) },
+            t.span({ className: "icon icon-edit" })),
+        t.button({
+            type: "button", className: "icon-btn icon-btn-danger", disabled: lastAdmin(u),
+            title: () => lastAdmin(u) ? tr("settings.users.lastAdmin") : tr("common.remove"), "html-aria-label": () => tr("common.remove"), onclick: () => remove(u),
+        }, t.span({ className: "icon icon-trash" })),
+    )
+    const inviteRow = (i) => t.li({ rid: i.id, className: "token-row" },
+        t.div({ className: "token-main" },
+            t.strong({ textContent: () => tr("settings.users.invite.pending") }),
+            t.span({ className: "muted", textContent: () => [roleLabel(i.role), accessText(i), tr("settings.users.invite.expires", { date: fmtDate(new Date(i.expiresAt)) })].join(" · ") }),
+        ),
+        t.button({ type: "button", className: "icon-btn icon-btn-danger", title: () => tr("settings.users.invite.revoke"), "html-aria-label": () => tr("settings.users.invite.revoke"), onclick: () => revoke(i) },
+            t.span({ className: "icon icon-trash" })),
+    )
+    return t.section({ className: "settings-card" },
+        t.div({ className: "settings-card-head" },
+            t.h3({ textContent: () => tr("settings.users.title") }),
+            t.button({ type: "button", className: "btn btn-primary", onclick: invite, textContent: () => tr("settings.users.invite") }),
+        ),
+        t.p({ className: "muted", textContent: () => tr("settings.users.text") }),
+        t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
+        t.div({}, () => ui.loading
+            ? skeleton(t.ul({ className: "token-list" }, userRow({ id: "x", name: "user", email: "user@example.com", role: "member", grants: {} })))
+            : t.ul({ className: "token-list" }, ...ui.users.map(userRow), ...ui.invites.map(inviteRow))),
+    )
+}
+
+// Troca da própria senha: pede a atual; as outras sessões e os tokens caem.
+function passwordSection() {
+    const ui = store({ current: "", password: "", busy: false, error: "" })
+    const save = async (e) => {
+        e.preventDefault()
+        if (ui.busy) return
+        ui.busy = true
+        ui.error = ""
+        try {
+            await api("PUT", "/api/password", { current: ui.current, password: ui.password })
+            ui.current = ui.password = ""
+            toast(tr("settings.password.saved"))
+        } catch (err) {
+            ui.error = err.message
+        } finally { ui.busy = false }
+    }
+    const input = (key, autocomplete, label) => t.label({ className: "field" },
+        t.span({ textContent: label }),
+        t.input({ className: "input", type: "password", autocomplete, required: true, minLength: key === "password" ? 10 : 1, value: () => ui[key], oninput: (e) => { ui[key] = e.target.value; ui.error = "" } }))
+    return t.section({ className: "settings-card" },
+        t.h3({ textContent: () => tr("settings.password.title") }),
+        t.p({ className: "muted", textContent: () => tr("settings.password.text") }),
+        t.form({ className: "settings-form", onsubmit: save },
+            input("current", "current-password", () => tr("settings.password.current")),
+            input("password", "new-password", () => tr("settings.password.new")),
+            t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
+            t.div({ className: "settings-actions" },
+                t.button({ type: "submit", className: "btn btn-primary", disabled: () => ui.busy, textContent: () => tr("settings.password.submit") })),
+        ),
+    )
+}
+
+// Página Configurações: para o admin, GitHub e GitLab lado a lado e os
+// usuários; para todos, os próprios tokens de API e a troca de senha.
 export function settings() {
     return t.main({ className: "page" },
         t.header({ className: "page-head" },
             t.div({ className: "title" }, t.h1({ textContent: () => tr("settings.title") })),
         ),
         t.div({ className: "settings" },
-            t.div({ className: "settings-providers" }, githubSection(), gitlabSection()),
-            tokensSection()),
+            ...(isAdmin() ? [t.div({ className: "settings-providers" }, githubSection(), gitlabSection()), usersSection()] : []),
+            tokensSection(),
+            passwordSection()),
     )
 }
 

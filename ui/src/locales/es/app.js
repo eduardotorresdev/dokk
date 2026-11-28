@@ -145,4 +145,5 @@ export default {
     "app.routing.domains.hint": "Uno por línea. El HTTPS es automático para todo dominio que apunte a este servidor.",
     "app.routing.port.label": "Puerto del contenedor",
     "app.routing.port.hint": "El puerto dentro del contenedor que recibe el tráfico. Sin él, una app con dominio lo recibe en el 80, y un deploy que no escucha ahí se rechaza.",
+    "app.vars.viewOnly": "Puedes ver los nombres de las variables. Los valores y la edición requieren el permiso de operar.",
 }

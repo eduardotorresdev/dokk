@@ -1,5 +1,5 @@
 import { t, store, watch } from "shablon"
-import { statusLabel, rollingNumber, cached, domains, mutate, navigate, prefetch, swr, fakeApp, heatmap, liveBadge, skeleton, statusBadge, subscribeApps, timeAgo, version, actionRunningLabel } from "../shared.js"
+import { statusLabel, rollingNumber, cached, domains, mutate, navigate, prefetch, swr, fakeApp, heatmap, liveBadge, skeleton, statusBadge, subscribeApps, timeAgo, version, actionRunningLabel, isAdmin } from "../shared.js"
 import { fmtNumber, i18n, register, tr } from "../i18n.js"
 import { appPath, withBase } from "../base.js"
 import en from "../locales/en/home.js"
@@ -383,7 +383,7 @@ export function home() {
     // servidor empurra cada nova coleta via SSE.
     // Sem apps (ou sem Docker, quando /api/apps falha), pergunta ao servidor
     // se o onboarding ainda é necessário e manda para lá.
-    const checkOnboarding = () => fetch("/api/onboarding")
+    const checkOnboarding = () => isAdmin() && fetch("/api/onboarding")
         .then((r) => r.ok ? r.json() : null)
         .then((body) => { if (body?.needed && appPath() === "/") navigate("/onboarding", { replace: true }) })
         .catch(() => {})
@@ -451,7 +451,7 @@ export function home() {
             ),
             hostStats(),
             // "Nova app" começa do zero: descarta um deploy salvo do onboarding.
-            t.a({ className: "btn btn-primary", href: withBase("/onboarding"), onclick: () => { try { sessionStorage.removeItem("dokk:onboarding") } catch {} } },
+            t.a({ className: "btn btn-primary", href: withBase("/onboarding"), hidden: () => !isAdmin(), onclick: () => { try { sessionStorage.removeItem("dokk:onboarding") } catch {} } },
                 t.span({ className: "icon icon-plus" }),
                 t.span({ textContent: () => tr("home.newApp") }),
             ),
@@ -476,8 +476,8 @@ export function home() {
                 return t.div({ rid: "first", className: "empty-state" },
                     emptyIcon(),
                     t.h2({ textContent: () => tr("home.empty.title") }),
-                    t.p({ className: "muted", textContent: () => tr("home.empty.text") }),
-                    t.div({ className: "empty-actions" },
+                    t.p({ className: "muted", textContent: () => tr(isAdmin() ? "home.empty.text" : "home.empty.member") }),
+                    t.div({ className: "empty-actions", hidden: () => !isAdmin() },
                         t.a({ className: "btn btn-primary", href: withBase("/onboarding") },
                             t.span({ className: "icon icon-plus" }),
                             t.span({ textContent: () => tr("home.empty.create") }),

@@ -1,5 +1,6 @@
 import { t, store } from "shablon"
 import { brand, langSelect, navigate } from "../shared.js"
+import { withBase } from "../base.js"
 import { errText, i18n, register, tr } from "../i18n.js"
 import en from "../locales/en/auth.js"
 import es from "../locales/es/auth.js"
@@ -233,6 +234,62 @@ export function authLayout(form, { onunmount } = {}) {
 }
 
 const MIN_PASSWORD = 10
+
+// Convite (/invite#<segredo>): o segredo vem no fragmento, que não vai para
+// o servidor nem para logs; a página confere o convite e cria a conta.
+export function invite() {
+    const token = location.hash.slice(1)
+    const ui = store({ state: "checking", role: "", name: "", email: "", password: "", confirm: "", busy: false, error: "" })
+    const post = async (path, body) => {
+        const res = await fetch(path, { method: "POST", headers: { "X-Dokk": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        const out = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(out.error || res.statusText)
+        return out
+    }
+    post("/api/invite/check", { token })
+        .then((out) => { ui.role = out.role; ui.state = "form" })
+        .catch((err) => { ui.error = err.message; ui.state = "invalid" })
+    const field = (label, key, attrs) => t.label({ className: "field" },
+        t.span({ textContent: label }),
+        t.input({
+            className: "input", name: key, required: key !== "name", ...attrs,
+            value: () => ui[key], oninput: (e) => { ui[key] = e.target.value; ui.error = "" },
+        }),
+    )
+    const submit = async (e) => {
+        e.preventDefault()
+        if (ui.password.length < MIN_PASSWORD) return ui.error = { key: "auth.setup.error.passwordTooShort", params: { min: MIN_PASSWORD } }
+        if (ui.password !== ui.confirm) return ui.error = { key: "auth.setup.error.mismatch" }
+        ui.busy = true
+        ui.error = ""
+        try {
+            await post("/api/invite/accept", { token, name: ui.name, email: ui.email, password: ui.password })
+            navigate("/", { replace: true })
+        } catch (err) {
+            ui.error = err.message
+        } finally {
+            ui.busy = false
+        }
+    }
+    const form = t.form({ className: "login-form", onsubmit: submit },
+        t.span({ className: "setup-step mono", textContent: () => tr("auth.invite.step") }),
+        t.h1({ textContent: () => tr("auth.invite.title") }),
+        t.p({ className: "muted", hidden: () => ui.state !== "form", textContent: () => tr(ui.role === "admin" ? "auth.invite.subtitle.admin" : "auth.invite.subtitle.member") }),
+        t.div({ hidden: () => ui.state !== "form" },
+            field(() => tr("auth.name.label"), "name", { autocomplete: "name" }),
+            field(() => tr("auth.email.label"), "email", { type: "email", autocomplete: "username", placeholder: () => tr("auth.email.placeholder") }),
+            field(() => tr("auth.password.label"), "password", { type: "password", autocomplete: "new-password", placeholder: () => tr("auth.setup.password.placeholder", { min: MIN_PASSWORD }), minLength: MIN_PASSWORD }),
+            field(() => tr("auth.confirm.label"), "confirm", { type: "password", autocomplete: "new-password", placeholder: () => tr("auth.confirm.placeholder") }),
+        ),
+        t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => errText(ui.error) }),
+        t.button({ type: "submit", className: "btn btn-primary login-submit", hidden: () => ui.state !== "form", disabled: () => ui.busy },
+            () => ui.busy
+                ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("auth.setup.busy") })]
+                : [t.span({ textContent: () => tr("auth.invite.submit") })]),
+        t.a({ className: "btn", hidden: () => ui.state !== "invalid", href: withBase("/login"), textContent: () => tr("auth.login.submit") }),
+    )
+    return authLayout(form)
+}
 
 // Primeira execução: cria o superusuário (nome, e-mail e senha) e já entra.
 export function setup() {

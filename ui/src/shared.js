@@ -461,6 +461,12 @@ export function brand(host = "", { animated = false, loop = false, extra = null 
 
 // ---------- sessão ----------
 
+// Quem está logado (vem do /api/session; o guard de main.js atualiza a cada
+// rota). Esconder botões por papel é só cosmético: quem decide é o servidor.
+export const me = store({ id: "", role: "admin", apps: {} })
+export const isAdmin = () => me.role === "admin"
+export const canOperate = (app) => isAdmin() || me.apps?.[app] === "operate"
+
 // Usuário logado: avatar com a inicial do nome ("Administrador" por padrão);
 // clicar abre um menu com nome, e-mail, idioma e "Sair".
 export function userMenu() {
@@ -482,7 +488,7 @@ export function userMenu() {
     const panel = t.div({ className: "pop user-pop" },
         t.div({ className: "user-head" }, name, email),
         t.div({ className: "user-item user-lang" }, langSelect()),
-        t.a({ className: "user-item user-item-link", href: withBase("/onboarding"), onclick: closePanel },
+        t.a({ className: "user-item user-item-link", href: withBase("/onboarding"), onclick: closePanel, hidden: () => !isAdmin() },
             t.span({ className: "icon icon-settings" }),
             t.span({ textContent: () => tr("common.user.wizard") }),
         ),
@@ -505,10 +511,10 @@ export function userMenu() {
 export function headerNav() {
     const items = [
         { href: "/", label: () => tr("common.nav.apps"), match: (p) => p === "/" || p.startsWith("/apps/") },
-        { href: "/registries", label: () => tr("common.nav.registries"), match: (p) => p.startsWith("/registries") },
+        { href: "/registries", label: () => tr("common.nav.registries"), match: (p) => p.startsWith("/registries"), admin: true },
         { href: "/settings", label: () => tr("common.nav.settings"), match: (p) => p.startsWith("/settings") },
     ]
-    const links = items.map((i) => t.a({ href: withBase(i.href), textContent: i.label }))
+    const links = items.map((i) => t.a({ href: withBase(i.href), textContent: i.label, hidden: () => !!i.admin && !isAdmin() }))
     const sync = () => items.forEach((i, n) => links[n].classList.toggle("active", i.match(appPath())))
     // Troca de rota (real ou pelo shim de main.js) dispara currententrychange.
     window.navigation?.addEventListener("currententrychange", sync)
