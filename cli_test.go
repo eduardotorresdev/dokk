@@ -433,10 +433,10 @@ func TestMCPLoginThenTools(t *testing.T) {
 	if txt, _ := text(msgs, 3); txt != " APP  STATUS     IMAGEM       URL\n web  ● healthy  acme/web:v1  http://web.acme.dev\n" {
 		t.Errorf("list_apps = %q", txt)
 	}
-	if a, _ := text(msgs, 4); a != "exit code 0\nsh|-c|ls -la" {
+	if a, _ := text(msgs, 4); a != "web/prod: exit code 0\nsh|-c|ls -la" {
 		t.Errorf("exec = %q", a)
 	}
-	if b, _ := text(msgs, 5); b != "exit code 0\nenv" {
+	if b, _ := text(msgs, 5); b != "web/prod: exit code 0\nenv" {
 		t.Errorf("exec = %q", b)
 	}
 }

@@ -74,6 +74,12 @@ type App struct {
 	SSL          bool                `json:"ssl"`
 	Processes    map[string]*Process `json:"processes"`
 	Checks       Checks              `json:"checks"`
+	// DomainConflicts são os domínios deste ambiente que outro serviço mais
+	// antigo já usa: o Caddy os serve pelo outro e ignora aqui (ver domainOwners).
+	DomainConflicts []string `json:"domain-conflicts,omitempty"`
+	// ServiceID é o ID do serviço no Swarm: os caches conferem por ele, porque
+	// o nome é reaproveitado por uma app recriada ou renomeada.
+	ServiceID string `json:"-"`
 }
 
 func (a App) Ref() Ref { return Ref{a.Name, a.Env} }
@@ -112,11 +118,6 @@ func NewClient(r Runner, dataDir string) *Client {
 // numa coleta que começou antes do remove (ver Monitor.RemovedTTL).
 const ReportsMaxAge = 30 * time.Second
 
-type snapshot struct {
-	services []service
-	running  map[string]int // serviço → tasks rodando
-}
-
 // Invalidate descarta o cache dos detalhes (depois de uma ação).
 func (c *Client) Invalidate() {
 	c.mu.Lock()
@@ -124,10 +125,16 @@ func (c *Client) Invalidate() {
 	c.details = nil
 }
 
+type snapshot struct {
+	services []service
+	running  map[string]int // serviço → tasks rodando
+}
+
 // service é o subconjunto do `docker service inspect` que o dokk usa.
 type service struct {
-	ID   string
-	Spec struct {
+	ID        string
+	CreatedAt time.Time
+	Spec      struct {
 		Name   string
 		Labels map[string]string
 		Mode   struct {
@@ -202,11 +209,25 @@ func (c *Client) services(ctx context.Context) (*snapshot, error) {
 	}
 	if len(names) > 0 {
 		js, err := c.Runner.Run(ctx, "docker", append([]string{"service", "inspect"}, names...)...)
-		if err != nil {
+		switch {
+		case err != nil && strings.Contains(strings.ToLower(err.Error()), "no such service"):
+			// Um serviço sumiu entre o ls e o inspect (remoção em andamento):
+			// relê um a um e pula os que já não existem.
+			for _, n := range names {
+				s, ok, err := c.inspect(ctx, n)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					snap.services = append(snap.services, s)
+				}
+			}
+		case err != nil:
 			return nil, err
-		}
-		if err := json.Unmarshal([]byte(js), &snap.services); err != nil {
-			return nil, err
+		default:
+			if err := json.Unmarshal([]byte(js), &snap.services); err != nil {
+				return nil, err
+			}
 		}
 	}
 	c.mu.Lock()
@@ -219,7 +240,7 @@ func (c *Client) services(ctx context.Context) (*snapshot, error) {
 func (c *Client) inspect(ctx context.Context, name string) (service, bool, error) {
 	out, err := c.Runner.Run(ctx, "docker", "service", "inspect", name)
 	if err != nil {
-		if strings.Contains(err.Error(), "no such service") {
+		if strings.Contains(strings.ToLower(err.Error()), "no such service") {
 			return service{}, false, nil
 		}
 		return service{}, false, err
@@ -239,9 +260,16 @@ func (c *Client) ListApps(ctx context.Context) ([]App, error) {
 	}
 	now := time.Now().UTC()
 	apps := []App{}
+	owners := domainOwners(snap.services)
 	for _, s := range snap.services {
 		if r := s.ref(); r.Valid() {
-			apps = append(apps, buildApp(s, snap.running[s.Spec.Name], now))
+			app := buildApp(s, snap.running[s.Spec.Name], now)
+			for _, d := range s.domains() {
+				if owners[d] != s.Spec.Name {
+					app.DomainConflicts = append(app.DomainConflicts, d)
+				}
+			}
+			apps = append(apps, app)
 		}
 	}
 	sort.Slice(apps, func(i, j int) bool {
@@ -265,6 +293,7 @@ func buildApp(s service, running int, now time.Time) App {
 	l := s.Spec.Labels
 	r := s.ref()
 	app := App{
+		ServiceID:    s.ID,
 		Name:         r.App,
 		Env:          r.Env,
 		Deployed:     l[LabelImage] != "",

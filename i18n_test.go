@@ -109,7 +109,7 @@ func TestSwarmErrorsTranslated(t *testing.T) {
 		{&swarm.EnvNotFoundError{App: "ghost", Env: "prod"}, 404, "app não encontrada"},
 		{&swarm.EnvExistsError{App: "web", Env: "qa"}, 409, "o ambiente qa já existe"},
 		{&swarm.DeployRolledBackError{Service: "web-prod", Message: "task caiu"}, 422, "a versão anterior continua no ar (task caiu)"},
-		{&swarm.DeployFailedError{Service: "web-prod", Message: "no such image"}, 422, "continua no ar (no such image)"},
+		{&swarm.DeployFailedError{Service: "web-prod", Message: "no such image"}, 422, "a app não subiu (no such image); nada estava no ar antes"},
 		{&swarm.CaddyConfigError{Output: "linha 3"}, 422, "o Caddy recusou a configuração; a anterior continua valendo (linha 3)"},
 		{&swarm.NetworkInUseError{Network: "shared", Apps: []string{"web/qa"}}, 409, "a rede shared está em uso por web/qa"},
 		{&swarm.NetworkNotFoundError{Network: "x"}, 404, "rede x não encontrada"},

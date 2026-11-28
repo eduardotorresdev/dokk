@@ -211,12 +211,25 @@ func TestMCPEnvAndNetworkTools(t *testing.T) {
 		call(7, "rollback_release", `{"app":"web","env":"qa","version_id":"v1","dir":"`+t.TempDir()+`"}`),
 		call(8, "list_networks", `{}`),
 		call(9, "nope", `{"app":"web"}`),
+		call(10, "set_port", `{"app":"web","environment":"qa","port":8080}`),
+		call(11, "set_port", `{"app":"web","env":"qa","port":8080}`),
+		call(12, "list_apps", `{"app":"web"}`),
 	)
 	text := func(id float64) (string, bool) {
 		r := byID(msgs, id)["result"].(map[string]any)
 		return r["content"].([]any)[0].(map[string]any)["text"].(string), r["isError"] == true
 	}
-	for id, want := range map[float64]string{2: "prod, qa", 4: `"web-qa"`, 9: "Tool desconhecida"} {
+	// Parâmetro que a tool não tem é erro com o nome dele, e nada é enviado.
+	if rec.saw(`PUT /api/apps/web/port {"port":8080}`) {
+		t.Errorf("set_port com parâmetro desconhecido chegou em prod: %v", rec.reqs)
+	}
+	if txt, _ := text(11); !strings.Contains(txt, "web/qa") || !rec.saw(`PUT /api/apps/web/port?env=qa {"port":8080}`) {
+		t.Errorf("set_port não diz o ambiente: %q %v", txt, rec.reqs)
+	}
+	if txt, _ := text(6); !strings.Contains(txt, "web/prod") {
+		t.Errorf("set_domains não diz o ambiente: %q", txt)
+	}
+	for id, want := range map[float64]string{2: "prod, qa", 4: `"web-qa"`, 9: "Tool desconhecida", 10: `"environment"`, 12: `"app"`} {
 		if txt, isErr := text(id); !isErr || !strings.Contains(txt, want) {
 			t.Errorf("id %v = %q (erro %v), quer erro com %q", id, txt, isErr, want)
 		}

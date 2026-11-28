@@ -5,13 +5,19 @@ HOST ?= root@your-server
 dev:
 	cd ui && npm run dev
 
-run:
+# A UI embutida no binário inclui ui/node_modules/shablon (ver go:embed em
+# main.go): sem o npm ci um checkout limpo não compila.
+ui/node_modules: ui/package-lock.json
+	npm ci --prefix ui
+	touch ui/node_modules
+
+run: ui/node_modules
 	go run .
 
-test:
+test: ui/node_modules
 	go test ./...
 
-vet:
+vet: ui/node_modules
 	go vet ./...
 
 check-ui:
@@ -20,10 +26,10 @@ check-ui:
 
 check: vet test check-ui
 
-build:
+build: ui/node_modules
 	go build -o bin/dokk .
 
-build-linux:
+build-linux: ui/node_modules
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o bin/dokk-linux-amd64 .
 
 deploy: build-linux

@@ -420,6 +420,7 @@ function secretsPanel(name, data, reload) {
         if (!pending || !a || a.running || a["started-at"] !== pending) return
         pending = ""
         if (a.error) toast(a.error, { kind: "error", ms: 8000 })
+        else if (a.note) toast(a.note, { ms: 8000 })
         fetchValues()
     })
     const save = async (e) => {
@@ -1209,6 +1210,8 @@ export function appDetail(route) {
                 // Sem domínio é um estado normal (toda app nasce assim): o caminho para pôr um.
                 data.app.domains.length ? null : t.button({ type: "button", className: "chip", textContent: () => tr("app.domain.add"), onclick: () => { openTab("settings"); settings.addDomain() } }),
                 sslBadge(name, data),
+                // Domínio que outra app mais antiga já serve: o Caddy ignora o desta.
+                data.app["domain-conflicts"]?.length ? t.span({ className: "action-error", textContent: () => tr("app.domain.conflict", { domains: data.app["domain-conflicts"].join(", ") }) }) : null,
             ]
         }),
         t.div({ className: "app-health" }, () => [data.app ? heatmap(data.app) : skeleton(heatmap(fakeApp()))]),

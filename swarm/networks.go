@@ -21,6 +21,15 @@ type EnvRef struct {
 	Env string `json:"env"`
 }
 
+func (n Network) has(r Ref) bool {
+	for _, a := range n.Apps {
+		if a.App == r.App && a.Env == r.Env {
+			return true
+		}
+	}
+	return false
+}
+
 var reservedNetworks = map[string]bool{"ingress": true, "bridge": true, "host": true, "none": true, "docker_gwbridge": true, "dokk": true}
 
 // ValidNetworkName segue a regra do nome de app e não pode colidir com as
@@ -123,23 +132,31 @@ func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
 
 // Connect liga o ambiente à rede do usuário.
 func (c *Client) Connect(ctx context.Context, name string, r Ref) error {
-	if _, err := c.network(ctx, name); err != nil {
+	n, err := c.network(ctx, name)
+	if err != nil {
 		return err
 	}
 	s, err := c.get(ctx, r)
 	if err != nil {
 		return err
+	}
+	if n.has(r) {
+		return nil // já ligado: o docker recusaria o --network-add repetido
 	}
 	return c.update(ctx, r, s.Spec.Labels[LabelImage] != "", "--network-add", name)
 }
 
 func (c *Client) Disconnect(ctx context.Context, name string, r Ref) error {
-	if _, err := c.network(ctx, name); err != nil {
+	n, err := c.network(ctx, name)
+	if err != nil {
 		return err
 	}
 	s, err := c.get(ctx, r)
 	if err != nil {
 		return err
+	}
+	if !n.has(r) {
+		return nil
 	}
 	return c.update(ctx, r, s.Spec.Labels[LabelImage] != "", "--network-rm", name)
 }

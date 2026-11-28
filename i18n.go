@@ -112,6 +112,8 @@ func msg(r *http.Request, key string, args ...any) string {
 func errMsg(lang string, err error) string {
 	var (
 		cfg    *swarm.ConfigSetError
+		stored *swarm.ConfigStoredError
+		domUse *swarm.DomainInUseError
 		st     *swarm.RegistryStatusError
 		login  *swarm.RegistryLoginError
 		dc     *swarm.DockerConfigError
@@ -128,6 +130,10 @@ func errMsg(lang string, err error) string {
 		verNF  *swarm.VersionNotFoundError
 	)
 	switch {
+	case errors.As(err, &stored):
+		return msgLang(lang, "err.configStoredDown", strings.Join(stored.Keys, " "), stored.Message)
+	case errors.As(err, &domUse):
+		return msgLang(lang, "err.domainInUse", domUse.Domain, domUse.App, domUse.Env)
 	case errors.As(err, &cfg):
 		return msgLang(lang, "err.configSetFailed", strings.Join(cfg.Keys, " "))
 	case errors.As(err, &st):
@@ -164,7 +170,7 @@ func errMsg(lang string, err error) string {
 		}
 		return msgLang(lang, key)
 	case errors.As(err, &cert):
-		key, ok := map[string]string{"mismatch": "err.certMismatch", "not-covering": "err.certNotCovering", "expired": "err.certExpired", "domains-not-covered": "err.certDomains"}[cert.Reason]
+		key, ok := map[string]string{"mismatch": "err.certMismatch", "not-covering": "err.certNotCovering", "expired": "err.certExpired", "not-yet-valid": "err.certNotYetValid", "domains-not-covered": "err.certDomains"}[cert.Reason]
 		if !ok {
 			key = "err.certParse"
 		}
@@ -183,8 +189,8 @@ func errMsg(lang string, err error) string {
 func errStatus(err error) int {
 	for status, target := range map[int][]any{
 		http.StatusNotFound:            {new(*swarm.EnvNotFoundError), new(*swarm.NetworkNotFoundError), new(*swarm.VersionNotFoundError)},
-		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError)},
-		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.CaddyConfigError)},
+		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError), new(*swarm.DomainInUseError)},
+		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
 		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError)},
 	} {
 		for _, t := range target {
@@ -303,7 +309,12 @@ var catalog = map[string]map[string]string{
 		"err.invalidEnvName":          "invalid environment name: use 1 to 16 lowercase letters or numbers",
 		"err.envConfirmMismatch":      "confirmation does not match: type %s",
 		"err.deployRolledBack":        "the new version did not come up and the deploy was rolled back; the previous version keeps running (%s)",
-		"err.deployFailed":            "the deploy failed and nothing was replaced; the previous version, if there was one, keeps running (%s)",
+		"err.deployFailed":            "the app did not come up (%s); nothing was running before, so there is no previous version to go back to",
+		"err.configStoredDown":        "the app was already down; the value of %s was stored and it is still down (%s)",
+		"err.domainInUse":             "the domain %s is already used by %s/%s",
+		"err.envConflict":             "the environment in the query (%s) and in the body (%s) differ",
+		"err.unknownField":            "unknown field %s",
+		"note.configNotTried":         "the app is stopped: the value was stored without being tried and takes effect on the next start",
 		"err.caddyConfig":             "Caddy rejected the configuration; the previous one stays in effect (%s)",
 		"err.networkInUse":            "the network %s is in use by %s",
 		"err.networkExists":           "the network %s already exists",
@@ -313,6 +324,7 @@ var catalog = map[string]map[string]string{
 		"err.certMismatch":            "the certificate and the key do not match",
 		"err.certNotCovering":         "the certificate does not cover the app's domains",
 		"err.certExpired":             "the certificate has expired",
+		"err.certNotYetValid":         "the certificate is not valid yet",
 		"err.certDomains":             "the environment's custom certificate does not cover this domain; replace or remove the certificate first (dokk certs)",
 		"err.certParse":               "could not read the certificate or the key",
 		"err.certInQuery":             "send the certificate and the key in the request body, never in the URL",
@@ -408,7 +420,12 @@ var catalog = map[string]map[string]string{
 		"err.invalidEnvName":          "nombre de entorno inválido: usa de 1 a 16 letras minúsculas o números",
 		"err.envConfirmMismatch":      "la confirmación no coincide: escribe %s",
 		"err.deployRolledBack":        "la nueva versión no arrancó y el deploy se revirtió; la versión anterior sigue en ejecución (%s)",
-		"err.deployFailed":            "el deploy falló y no se reemplazó nada; la versión anterior, si existía, sigue en ejecución (%s)",
+		"err.deployFailed":            "la app no arrancó (%s); no había nada en ejecución antes, así que no hay versión anterior a la que volver",
+		"err.configStoredDown":        "la app ya estaba caída; el valor de %s quedó guardado y sigue caída (%s)",
+		"err.domainInUse":             "el dominio %s ya lo usa %s/%s",
+		"err.envConflict":             "el entorno de la query (%s) y el del cuerpo (%s) no coinciden",
+		"err.unknownField":            "campo desconocido %s",
+		"note.configNotTried":         "la app está detenida: el valor quedó guardado sin probarse y se aplica en el próximo inicio",
 		"err.caddyConfig":             "Caddy rechazó la configuración; la anterior sigue vigente (%s)",
 		"err.networkInUse":            "la red %s está en uso por %s",
 		"err.networkExists":           "la red %s ya existe",
@@ -418,6 +435,7 @@ var catalog = map[string]map[string]string{
 		"err.certMismatch":            "el certificado y la clave no coinciden",
 		"err.certNotCovering":         "el certificado no cubre los dominios de la app",
 		"err.certExpired":             "el certificado ha caducado",
+		"err.certNotYetValid":         "el certificado todavía no es válido",
 		"err.certDomains":             "el certificado propio del entorno no cubre este dominio; cambia o quita el certificado antes (dokk certs)",
 		"err.certParse":               "no se pudo leer el certificado o la clave",
 		"err.certInQuery":             "envía el certificado y la clave en el cuerpo de la solicitud, nunca en la URL",
@@ -513,7 +531,12 @@ var catalog = map[string]map[string]string{
 		"err.invalidEnvName":          "nome de ambiente inválido: use de 1 a 16 letras minúsculas ou números",
 		"err.envConfirmMismatch":      "confirmação não confere: digite %s",
 		"err.deployRolledBack":        "a nova versão não subiu e o deploy foi revertido; a versão anterior continua no ar (%s)",
-		"err.deployFailed":            "o deploy falhou e nada foi substituído; a versão anterior, se havia, continua no ar (%s)",
+		"err.deployFailed":            "a app não subiu (%s); nada estava no ar antes, então não há versão anterior para voltar",
+		"err.configStoredDown":        "a app já estava caída; o valor de %s ficou gravado e ela continua caída (%s)",
+		"err.domainInUse":             "o domínio %s já é usado por %s/%s",
+		"err.envConflict":             "o ambiente da query (%s) e o do corpo (%s) são diferentes",
+		"err.unknownField":            "campo desconhecido %s",
+		"note.configNotTried":         "a app está parada: o valor ficou gravado sem ser testado e vale no próximo start",
 		"err.caddyConfig":             "o Caddy recusou a configuração; a anterior continua valendo (%s)",
 		"err.networkInUse":            "a rede %s está em uso por %s",
 		"err.networkExists":           "a rede %s já existe",
@@ -523,6 +546,7 @@ var catalog = map[string]map[string]string{
 		"err.certMismatch":            "o certificado e a chave não combinam",
 		"err.certNotCovering":         "o certificado não cobre os domínios da app",
 		"err.certExpired":             "o certificado expirou",
+		"err.certNotYetValid":         "o certificado ainda não é válido",
 		"err.certDomains":             "o certificado próprio do ambiente não cobre este domínio; troque ou remova o certificado antes (dokk certs)",
 		"err.certParse":               "não foi possível ler o certificado ou a chave",
 		"err.certInQuery":             "envie o certificado e a chave no corpo da requisição, nunca na URL",

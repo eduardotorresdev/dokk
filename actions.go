@@ -11,9 +11,12 @@ import (
 // Action é a última ação disparada num ambiente de uma app (restart, stop,
 // config…).
 type Action struct {
-	Name       string    `json:"name"`
-	Running    bool      `json:"running"`
-	Error      string    `json:"error,omitempty"`
+	Name    string `json:"name"`
+	Running bool   `json:"running"`
+	Error   string `json:"error,omitempty"`
+	// Note é um aviso de uma ação que deu certo (ex.: variável gravada numa
+	// app parada, sem ser testada).
+	Note       string    `json:"note,omitempty"`
 	StartedAt  time.Time `json:"started-at"`
 	FinishedAt time.Time `json:"finished-at,omitzero"`
 }
@@ -76,6 +79,26 @@ func (l *actionLog) drop(app swarm.Ref) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.last, app)
+}
+
+// dropApp esquece as ações de todos os ambientes da app (removida ou
+// renomeada): outra app que venha a usar o nome não as herda.
+func (l *actionLog) dropApp(app string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for r := range l.last {
+		if r.App == app {
+			delete(l.last, r)
+		}
+	}
+}
+
+func (l *actionLog) note(app swarm.Ref, text string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.last[app]; a != nil {
+		a.Note = text
+	}
 }
 
 func (l *actionLog) get(app swarm.Ref) *Action {

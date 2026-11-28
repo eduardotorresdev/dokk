@@ -130,9 +130,25 @@ func (s *DetailSource) withService(sv service) *DetailSource {
 	cp := *s
 	cp.services = make([]service, len(s.services))
 	copy(cp.services, s.services)
+	found := false
 	for i := range cp.services {
 		if cp.services[i].ref() == sv.ref() {
-			cp.services[i] = sv
+			cp.services[i], found = sv, true
+		}
+	}
+	if !found {
+		cp.services = append(cp.services, sv)
+	}
+	return &cp
+}
+
+// without devolve uma cópia rasa sem os serviços dos ambientes em gone.
+func (s *DetailSource) without(gone map[Ref]bool) *DetailSource {
+	cp := *s
+	cp.services = nil
+	for _, sv := range s.services {
+		if !gone[sv.ref()] {
+			cp.services = append(cp.services, sv)
 		}
 	}
 	return &cp
@@ -181,7 +197,7 @@ func (c *Client) BuildDetail(src *DetailSource, r Ref) Detail {
 			d.UsedBy = append(d.UsedBy, Link{App: or.App, Env: or.Env, Vars: v})
 		}
 	}
-	d.Containers = parseDetailContainers(src.ps, src.stats, r.Service())
+	d.Containers = parseDetailContainers(src.ps, src.stats, r.Service(), s.ID)
 	d.Builds = buildsOf(c.deploys(r))
 	return d
 }
@@ -275,8 +291,9 @@ func parseStats(out string) map[string]containerStats {
 }
 
 // parseDetailContainers filtra os containers das tasks do serviço pelo
-// label com.docker.swarm.service.name (o nome do container não é lido).
-func parseDetailContainers(out string, stats map[string]containerStats, svc string) []Container {
+// label com.docker.swarm.service.name (o nome do container não é lido). Com
+// id, os de um serviço anterior de mesmo nome (ainda saindo) ficam de fora.
+func parseDetailContainers(out string, stats map[string]containerStats, svc, id string) []Container {
 	containers := []Container{}
 	for _, line := range strings.Split(out, "\n") {
 		var p struct{ Names, State, Status, Image, CreatedAt, Labels string }
@@ -288,6 +305,9 @@ func parseDetailContainers(out string, stats map[string]containerStats, svc stri
 			if label == "com.docker.swarm.service.name="+svc {
 				mine = true
 			}
+		}
+		if id != "" && strings.Contains(p.Labels, "com.docker.swarm.service.id=") && !strings.Contains(p.Labels, "com.docker.swarm.service.id="+id+",") && !strings.HasSuffix(p.Labels, "com.docker.swarm.service.id="+id) {
+			mine = false
 		}
 		if !mine {
 			continue

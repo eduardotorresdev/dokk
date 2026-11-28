@@ -269,8 +269,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			Env   map[string]string `json:"env"`
 		}
 		bad := func(key string, args ...any) { writeError(w, r, http.StatusBadRequest, key, args...) }
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-			bad("err.invalidBody")
+		if err := decodeBody(r, 1<<20, &body); err != nil {
+			badBody(w, r, err)
 			return
 		}
 		if !swarm.ValidAppName(body.Name) {
@@ -311,8 +311,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeErr(w, r, err)
 			return
 		}
-		// Um destroy recente com o mesmo nome a esconderia da lista.
+		// Um destroy recente com o mesmo nome a esconderia da lista, e a última
+		// ação da app antiga não é desta.
 		monitor.Added(ref)
+		actions.drop(ref)
 		// A app já existe: um erro daqui em diante não desfaz a criação.
 		if body.Port > 0 {
 			err = client.SetPort(c, ref, body.Port)
@@ -350,10 +352,16 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 
 	// Variáveis: no Swarm toda mudança recria as tasks, então é sempre ação
 	// acompanhada. Revertida, o cache relê o valor antigo.
-	config := func(w http.ResponseWriter, r *http.Request, ref swarm.Ref, fn func(context.Context) error) {
+	// App parada (ou sem deploy): o valor é gravado sem ser testado, e a ação
+	// termina dizendo isso (note).
+	config := func(w http.ResponseWriter, r *http.Request, app swarm.AppWithHistory, fn func(context.Context) error) {
+		ref, stopped, lang := app.Ref(), len(app.Processes) == 0, requestLang(r)
 		run(w, r, ref, "config", func(c context.Context) error {
 			err := fn(c)
 			monitor.RefreshConfig(c, ref)
+			if err == nil && stopped {
+				actions.note(ref, msgLang(lang, "note.configNotTried"))
+			}
 			return err
 		})
 	}
@@ -367,11 +375,15 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			Value string `json:"value"`
 		}
 		key := r.PathValue("key")
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || !swarm.ValidConfigKey(key) {
+		if err := decodeBody(r, 1<<20, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
+		if !swarm.ValidConfigKey(key) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidConfig")
 			return
 		}
-		config(w, r, app.Ref(), func(c context.Context) error { return client.SetConfig(c, app.Ref(), key, body.Value) })
+		config(w, r, app, func(c context.Context) error { return client.SetConfig(c, app.Ref(), key, body.Value) })
 	})
 
 	mux.HandleFunc("DELETE /api/apps/{name}/config/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +396,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeError(w, r, http.StatusBadRequest, "err.invalidConfig")
 			return
 		}
-		config(w, r, app.Ref(), func(c context.Context) error { return client.UnsetConfig(c, app.Ref(), key) })
+		config(w, r, app, func(c context.Context) error { return client.UnsetConfig(c, app.Ref(), key) })
 	})
 
 	mux.HandleFunc("GET /api/apps/{name}/versions", func(w http.ResponseWriter, r *http.Request) {
@@ -410,7 +422,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Version string `json:"version"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		// Confere antes de virar ação: id desconhecido é 404 na hora. Vale
 		// qualquer deploy do histórico (/versions e detail.builds).
 		if _, err := client.RollbackImage(app.Ref(), body.Version); err != nil {
@@ -434,8 +449,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Domains []string `json:"domains"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
-			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+		if err := decodeBody(r, 64<<10, &body); err != nil {
+			badBody(w, r, err)
 			return
 		}
 		if !slices.ContainsFunc(body.Domains, func(d string) bool { return !swarm.ValidDomain(d) }) {
@@ -460,7 +475,11 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Port int `json:"port"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil || body.Port < 1 || body.Port > 65535 {
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
+		if body.Port < 1 || body.Port > 65535 {
 			writeError(w, r, http.StatusBadRequest, "err.invalidPort")
 			return
 		}
@@ -511,7 +530,9 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			Cert string `json:"cert"`
 			Key  string `json:"key"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || body.Cert == "" || body.Key == "" {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil || body.Cert == "" || body.Key == "" {
 			status := http.StatusBadRequest
 			if tooBig := new(*http.MaxBytesError); errors.As(err, tooBig) {
 				status = http.StatusRequestEntityTooLarge
@@ -534,8 +555,8 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Mounts []swarm.Mount `json:"mounts"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
-			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
+		if err := decodeBody(r, 64<<10, &body); err != nil {
+			badBody(w, r, err)
 			return
 		}
 		// A regra completa é do swarm (SetMounts); aqui só o formato.
@@ -552,7 +573,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Name string `json:"name"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		if !swarm.ValidEnvName(body.Name) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidEnvName")
 			return
@@ -573,6 +597,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		monitor.Added(ref)
+		actions.drop(ref)
 		monitor.Refresh(c)
 		writeJSON(w, http.StatusCreated, map[string]string{"name": ref.App, "env": ref.Env})
 	})
@@ -595,7 +620,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Confirm string `json:"confirm"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		if body.Confirm != ref.Service() {
 			writeError(w, r, http.StatusBadRequest, "err.envConfirmMismatch", ref.Service())
 			return
@@ -605,6 +633,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			if err == nil {
 				// Some da lista na hora, antes de a ação terminar.
 				monitor.RemoveEnv(ref)
+				actions.drop(ref)
 			}
 			return err
 		})
@@ -623,7 +652,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Name string `json:"name"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		if err := client.CreateNetwork(r.Context(), body.Name); err != nil {
 			writeErr(w, r, err)
 			return
@@ -644,8 +676,18 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				App string `json:"app"`
 				Env string `json:"env"`
 			}
-			json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-			ref := swarm.Ref{App: body.App, Env: cmp.Or(body.Env, swarm.DefaultEnv)}
+			if err := decodeBody(r, 4096, &body); err != nil {
+				badBody(w, r, err)
+				return
+			}
+			// O ambiente vale pela query (como nas rotas de app) ou pelo corpo;
+			// os dois diferentes é pedido ambíguo, não "prod".
+			q := r.URL.Query().Get("env")
+			if q != "" && body.Env != "" && q != body.Env {
+				writeError(w, r, http.StatusBadRequest, "err.envConflict", q, body.Env)
+				return
+			}
+			ref := swarm.Ref{App: body.App, Env: cmp.Or(body.Env, q, swarm.DefaultEnv)}
 			if !ref.Valid() {
 				writeError(w, r, http.StatusBadRequest, "err.invalidBody")
 				return
@@ -697,7 +739,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Image string `json:"image"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		cur, ok1 := swarm.ParseImage(app.GitSHA)
 		next, ok2 := swarm.ParseImage(body.Image)
 		if !ok1 || !ok2 || app.DeploySource != "docker-image" || cur.Name() != next.Name() {
@@ -723,7 +768,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Image string `json:"image"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		if _, ok := swarm.ParseImage(body.Image); !ok {
 			writeError(w, r, http.StatusBadRequest, "err.invalidImage")
 			return
@@ -744,7 +792,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			To string `json:"to"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		if !swarm.ValidAppName(body.To) {
 			writeError(w, r, http.StatusBadRequest, "err.invalidAppName")
 			return
@@ -761,6 +812,9 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
 		}
+		// O que houver guardado no nome novo (rename anterior que falhou, app
+		// removida) não é desta app.
+		actions.dropApp(body.To)
 		run(w, r, app.Ref(), "rename", func(c context.Context) error {
 			// A ação segue para o nome novo: a UI acompanha por ele.
 			to := swarm.Ref{App: body.To, Env: app.Env}
@@ -768,7 +822,9 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			err := client.Rename(c, app.Name, body.To)
 			if err == nil {
 				actions.finish(to, nil)
-				actions.drop(app.Ref())
+				actions.dropApp(app.Name)
+				// O nome antigo some na hora (e o cache dele junto).
+				monitor.Remove(app.Name)
 			}
 			return err
 		})
@@ -798,7 +854,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		var body struct {
 			Confirm string `json:"confirm"`
 		}
-		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
 		if body.Confirm != app.Name {
 			writeError(w, r, http.StatusBadRequest, "err.confirmMismatch")
 			return
@@ -814,6 +873,7 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 				// Some da lista na hora (SSE inclusive), antes de a ação
 				// terminar: quem a consulta já não acha a app.
 				monitor.Remove(app.Name)
+				actions.dropApp(app.Name)
 			}
 			return err
 		})
@@ -952,6 +1012,26 @@ func uiHandler(ui fs.FS) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(index)
 	})
+}
+
+// decodeBody lê o corpo JSON recusando campo desconhecido: um "environment"
+// no lugar de "env" não pode cair em prod calado. Corpo vazio vale {}.
+func decodeBody(r *http.Request, limit int64, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && err != io.EOF {
+		return err
+	}
+	return nil
+}
+
+// badBody responde 400; campo desconhecido sai com o nome dele.
+func badBody(w http.ResponseWriter, r *http.Request, err error) {
+	text := msg(r, "err.invalidBody")
+	if f, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		text += ": " + msg(r, "err.unknownField", f)
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": text})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

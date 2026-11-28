@@ -1,15 +1,32 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
+	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
+
+	"dokk/client"
 )
 
 // Paridade CLI ↔ MCP: tudo que a CLI faz, um agente faz por uma tool (o MCP
-// pode ter mais). Os comandos saem da tabela real da CLI (commands); quem
-// criar um comando, subcomando ou flag sem tool correspondente quebra este
-// teste. Subir o painel (`dokk` sem comando) não é um comando da tabela.
+// pode ter mais). O que este teste confere, e de onde lê:
+//   - comandos: da tabela real da CLI (commands). Comando novo sem tool (nem
+//     exceção em cliOnly) quebra.
+//   - subcomandos: da tabela subcommands, a mesma que o despacho de cada
+//     comando consulta (knownSub); ela tem de bater com o texto de uso.
+//     Subcomando novo sem tool quebra; um case posto só num switch, fora da
+//     tabela, nunca é alcançado.
+//   - flags: do FlagSet real de cada handler (rodado com -h). Flag que não
+//     está no texto de uso quebra; e toda flag ou posicional do texto de uso
+//     precisa de tradução em cliArgParam e do parâmetro na tool.
+// O que NÃO confere: que a tool faça o mesmo que o comando (isso é dos testes
+// de cada tool), nem posicional lido pelo handler sem aparecer no texto de
+// uso. Subir o painel (`dokk` sem comando) não é um comando da tabela.
 
 // cliTools: "comando [subcomando]" → tool, com os parâmetros que a flag ou o
 // posicional da CLI não deixam deduzir.
@@ -27,9 +44,9 @@ var cliTools = map[string]struct {
 	"exec":               {"exec", nil},
 	"releases":           {"list_releases", nil},
 	"versions":           {"list_versions", nil},
-	"install":            {"install_release", []string{"dir"}},
-	"rollback":           {"rollback_release", []string{"version_id", "dir"}},
-	"release":            {"create_release", []string{"dir", "notes", "prerelease", "builder", "image", "platform", "skip_hooks"}},
+	"install":            {"install_release", nil},
+	"rollback":           {"rollback_release", []string{"version_id"}},
+	"release":            {"create_release", nil},
 	"env list":           {"list_envs", nil},
 	"env create":         {"create_env", nil},
 	"env remove":         {"remove_env", nil},
@@ -73,6 +90,7 @@ var cliArgParam = map[string]string{
 	"builder": "key", "[valor]": "value",
 	"-n": "lines", "--run": "mode", "--process": "process", "--no-hooks": "skip_hooks",
 	"--version": "version", "--bump": "bump", "--install": "install", "--yes": "confirm",
+	"--dir": "dir", "--notes": "notes", "--prerelease": "prerelease", "--image": "image", "--platform": "platform", "--builder": "builder",
 	"--cert": "cert_file", "--key": "key_file",
 	"--json": "", // formato de saída do terminal
 	"--data": "", // diretório de dados do servidor: só existe no modo local do dokk certs
@@ -141,7 +159,7 @@ func TestCLIParityWithMCP(t *testing.T) {
 			want = append(want, p)
 		}
 		for tok, p := range cliArgParam {
-			if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "<") && strings.Contains(use, tok) {
+			if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "<") && strings.Contains(" "+use, " "+tok) {
 				want = append(want, p)
 			}
 		}
@@ -154,6 +172,63 @@ func TestCLIParityWithMCP(t *testing.T) {
 	for cmd := range cliTools {
 		if uses[cmd] == "" {
 			t.Errorf("cliTools cita dokk %s, que não está na tabela da CLI", cmd)
+		}
+	}
+
+	// Subcomandos: a tabela do despacho e o texto de uso dizem o mesmo.
+	fromUse := map[string][]string{}
+	for use := range uses {
+		if cmd, sub, ok := strings.Cut(use, " "); ok {
+			fromUse[cmd] = append(fromUse[cmd], sub)
+		}
+	}
+	for cmd, subs := range subcommands {
+		got := fromUse[cmd]
+		sort.Strings(got)
+		want := append([]string{}, subs...)
+		sort.Strings(want)
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("dokk %s: o despacho aceita %v e o texto de uso lista %v", cmd, want, got)
+		}
+		delete(fromUse, cmd)
+	}
+	for cmd, subs := range fromUse {
+		t.Errorf("dokk %s tem subcomandos no texto de uso (%v) e não na tabela subcommands", cmd, subs)
+	}
+
+	// Flags: as que o handler registra de verdade estão no texto de uso (e
+	// por ele chegam à conferência dos parâmetros acima). --env é de todo
+	// comando e está na ajuda geral.
+	for _, cmd := range commands {
+		if cmd.run == nil {
+			continue
+		}
+		c := &cli{stdout: io.Discard, stderr: io.Discard, stdin: strings.NewReader("")}
+		cmd.run(c, context.Background(), []string{"-h"})
+		if c.fs == nil {
+			continue
+		}
+		c.fs.VisitAll(func(f *flag.Flag) {
+			tok := "--" + f.Name
+			if len(f.Name) == 1 {
+				tok = "-" + f.Name
+			}
+			if f.Name != "env" && !strings.Contains(cmd.args, tok) {
+				t.Errorf("dokk %s aceita %s, que não está no texto de uso (nem passa pela conferência com a tool)", cmd.name, tok)
+			}
+		})
+	}
+}
+
+// Subcomando fora da tabela é recusado antes de qualquer rede.
+func TestUnknownSubcommandRefused(t *testing.T) {
+	for cmd := range subcommands {
+		c := &cli{stdout: io.Discard, stderr: io.Discard, stdin: strings.NewReader(""), newClient: func() (*client.Client, error) {
+			t.Errorf("dokk %s nope chegou a montar o cliente", cmd)
+			return nil, errors.New("x")
+		}}
+		if code := c.main(context.Background(), []string{cmd, "nope", "a", "b"}); code != 2 {
+			t.Errorf("dokk %s nope = %d", cmd, code)
 		}
 	}
 }

@@ -102,12 +102,16 @@ dokk is a static binary and runs on any Linux. Docker is installed with the offi
 
 Every app has environments; `prod` is the default and the one shown when no environment is given. Each environment has its own env vars, domains, installed version, history/rollback, certificate and private network. Names match `^[a-z0-9]{1,16}$`: lowercase letters and digits, up to 16 characters, **no hyphen** (`qa`, `staging2`).
 
-In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. On the CLI:
+In the panel, pick the environment next to the app name (the URL becomes `/apps/web?env=qa`); create or remove one in the app's Settings tab. Removing the last environment removes the app. Removing an app or an environment keeps its named volumes on the server, with the data; delete them there with `docker volume rm <name>`.
+
+Editing a variable restarts the environment and waits for it. If it was running and does not come up with the new value, the value is not kept and the previous version comes back. If it was already down, the value is stored even if it stays down, so it can be fixed one variable at a time. If it is stopped, the value is stored without being tried.
+
+On the CLI:
 
 ```sh
 dokk env list web
 dokk env create web qa
-dokk env remove web qa [--yes]   # asks for confirmation
+dokk env remove web qa [--yes]   # asks for confirmation; named volumes stay (docker volume rm <name> on the server deletes them)
 ```
 
 Per-app CLI commands take `--env <env>` after the command (default `prod`), e.g. `dokk install web 1.4.0 --env qa`. There is no global form (`dokk --env qa …`).
@@ -141,6 +145,8 @@ dokk network create pgnet
 dokk network connect pgnet pg
 dokk network connect pgnet web     # web reaches it at pg-prod:5432
 ```
+
+dokk creates the host directory of a bind mount under its data directory (`/var/lib/dokk/storage/...`). Any other host path must already exist on the server (`mkdir -p` it first; Swarm refuses a bind mount whose source is missing), or use a named volume (`pgdata:/var/lib/postgresql/data`).
 
 Apps with a volume update **stop-first**: the old container stops before the new one starts, so two instances never write the same data. Expect a few seconds of downtime on each deploy of such an app; apps without volumes update start-first with no downtime.
 
@@ -260,12 +266,12 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 
 ## Building from source
 
-Requires Go 1.26 and Node (for UI checks only; the UI has no build step and is embedded as static files).
+Requires Go 1.26 and Node. The UI has no build step, but its one dependency is embedded in the binary from `ui/node_modules`, so a clean checkout needs `npm ci` in `ui/` before anything compiles (`make build`, `make run`, `make test` and `make vet` do it for you; with plain `go build`, run `npm ci --prefix ui` first).
 
 ```sh
 git clone https://github.com/eduardotorresdev/dokk
 cd dokk
-make build          # go build -o bin/dokk .
+make build          # npm ci --prefix ui (first time) + go build -o bin/dokk .
 sudo ./bin/dokk -addr 127.0.0.1:7070
 ```
 
@@ -359,9 +365,9 @@ The parser covers only this subset of YAML: maps (block and `{ a: b }`), strings
 | `FROM_VERSION`, `TO_VERSION` | their tags (for an image pinned by digest, the tag the registry resolves for it) |
 | `FROM_DIGEST`, `TO_DIGEST` | the digest, when the image is pinned as `repo@sha256:…` |
 
-`--no-hooks` skips them only after typing the app name (or with `--yes` in scripts); the MCP `skip_hooks` parameter is meant to be used only when the user asks.
+`--no-hooks` skips them only after typing the app name (or with `--yes` in scripts); the MCP `skip_hooks` parameter is meant to be used only when the user asks, and is refused without `confirm` set to the app name.
 
-**`config`** sets app variables before each install, so the new image already starts with them. Each change is a rollout the CLI waits for; a value the app rejects is rolled back and aborts the install. Placeholders: `{version}` (semver, e.g. `2.9.1`), `{tag}` (git tag, e.g. `back@2.9.1`), `{image}` and `{sha}` (the release commit).
+**`config`** sets app variables before each install, so the new image already starts with them. Each change is a rollout the CLI waits for. If the app was running and does not come up with the new value, the value is not kept, the previous version comes back and the install is aborted. If the app was already down, the value is stored even if it stays down (and the install is aborted with that message); if it is stopped, the value is stored without being tried. Placeholders: `{version}` (semver, e.g. `2.9.1`), `{tag}` (git tag, e.g. `back@2.9.1`), `{image}` and `{sha}` (the release commit).
 
 ### Builder
 

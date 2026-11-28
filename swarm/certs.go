@@ -22,18 +22,23 @@ func (c *Client) certPaths(r Ref) (crt, key string) {
 }
 
 // ValidateCertPair confere que a chave é do certificado, que ele cobre
-// todos os domínios e que não venceu.
+// todos os domínios, que já vale e que não venceu.
 func ValidateCertPair(certPEM, keyPEM []byte, domains []string, now time.Time) error {
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
+		// Sem Detail: o erro do pacote tls repete o tipo dos blocos PEM, que
+		// é texto de quem mandou.
 		if strings.Contains(err.Error(), "does not match") {
-			return &CertError{Reason: "mismatch", Detail: err.Error()}
+			return &CertError{Reason: "mismatch"}
 		}
-		return &CertError{Reason: "parse", Detail: err.Error()}
+		return &CertError{Reason: "parse"}
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
 		return &CertError{Reason: "parse", Detail: err.Error()}
+	}
+	if now.Before(leaf.NotBefore) {
+		return &CertError{Reason: "not-yet-valid", Detail: leaf.NotBefore.UTC().Format(time.RFC3339)}
 	}
 	if now.After(leaf.NotAfter) {
 		return &CertError{Reason: "expired", Detail: leaf.NotAfter.UTC().Format(time.RFC3339)}
@@ -115,15 +120,20 @@ func (c *Client) swapCert(ctx context.Context, r Ref, certPEM, keyPEM []byte) er
 		}
 		return writeFile(crt, cb)
 	}
-	if err := put(certPEM, keyPEM); err != nil {
-		return err
-	}
-	if err := c.syncProxyLocked(ctx, true); err != nil {
+	// restore: a chave nova nunca fica ao lado do cert antigo (ou sozinha).
+	restore := func() {
 		if errC == nil && errK == nil {
 			put(oldCrt, oldKey)
 		} else {
 			put(nil, nil)
 		}
+	}
+	if err := put(certPEM, keyPEM); err != nil {
+		restore()
+		return err
+	}
+	if err := c.syncProxyLocked(ctx, true); err != nil {
+		restore()
 		return err
 	}
 	return nil

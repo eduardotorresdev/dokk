@@ -18,6 +18,24 @@ func (e *ConfigSetError) Error() string {
 	return "config set " + strings.Join(e.Keys, " ") + " failed"
 }
 
+// ConfigStoredError: a app já estava caída antes da mudança de variável; o
+// valor ficou gravado e ela continua caída (Message é o erro da task).
+type ConfigStoredError struct {
+	Keys    []string
+	Message string
+}
+
+func (e *ConfigStoredError) Error() string {
+	return "config " + strings.Join(e.Keys, " ") + " stored; the app was already down and is still down: " + e.Message
+}
+
+// DomainInUseError: o domínio já é de outro ambiente.
+type DomainInUseError struct{ Domain, App, Env string }
+
+func (e *DomainInUseError) Error() string {
+	return "domain " + e.Domain + " is already used by " + e.App + "/" + e.Env
+}
+
 // RegistryStatusError: a API do registry respondeu com status diferente de 200.
 type RegistryStatusError struct {
 	Status string
@@ -62,7 +80,7 @@ type EnvExistsError struct{ App, Env string }
 func (e *EnvExistsError) Error() string { return "env " + e.Env + " already exists in app " + e.App }
 
 // DeployRolledBackError: o Swarm reverteu o update (task caiu ou o
-// HEALTHCHECK falhou); a versão anterior continua no ar.
+// HEALTHCHECK falhou) ou o dokk voltou a spec anterior (Client.revert).
 type DeployRolledBackError struct{ Service, Message string }
 
 func (e *DeployRolledBackError) Error() string {
@@ -106,7 +124,7 @@ type InvalidNameError struct{ Kind, Name string }
 func (e *InvalidNameError) Error() string { return "invalid " + e.Kind + " name: " + e.Name }
 
 // CertError: o par cert/chave foi recusado. Reason é "mismatch",
-// "not-covering", "expired", "parse" ou "domains-not-covered" (os domínios
+// "not-covering", "expired", "not-yet-valid", "parse" ou "domains-not-covered" (os domínios
 // novos do ambiente não cabem no cert próprio já instalado).
 type CertError struct{ Reason, Detail string }
 

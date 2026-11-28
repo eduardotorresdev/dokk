@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,7 +28,7 @@ func ValidAppName(n string) bool { return appName.MatchString(n) }
 const placeholderImage = "busybox:latest"
 
 // deployTimeout é quanto um deploy espera as tasks subirem.
-const deployTimeout = 5 * time.Minute
+var deployTimeout = 5 * time.Minute
 
 // Spec é o que o dokk define num serviço. Criar, renomear e criar ambiente
 // passam todos por createArgs.
@@ -123,9 +125,8 @@ func specOf(s service, nets map[string]string) Spec {
 			sp.Labels[k] = v
 		}
 	}
-	if sp.Labels[LabelImage] != "" {
-		sp.Image = s.Spec.TaskTemplate.ContainerSpec.Image
-	}
+	// A imagem como o usuário pediu (a do spec vem presa em tag@sha256:…).
+	sp.Image = sp.Labels[LabelImage]
 	for _, n := range s.Spec.TaskTemplate.Networks {
 		if name := nets[n.Target]; name != "" && name != sp.Ref.Network() {
 			sp.Networks = append(sp.Networks, name)
@@ -200,12 +201,17 @@ func (c *Client) Config(ctx context.Context, r Ref) (map[string]string, error) {
 // Swarm reverteu (task caiu, HEALTHCHECK falhou) vira DeployRolledBackError.
 // wait=false volta logo depois de agendar. A ação de falha e a ordem vão em
 // todo update: um serviço editado fora do dokk não fica sem rollback.
+// Se o Swarm dá o update por concluído e as tasks caem depois (ou o prazo do
+// deploy acaba), o dokk volta a spec anterior ele mesmo (revert).
 func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) error {
 	before, err := c.get(ctx, r)
 	if err != nil {
 		return err
 	}
-	argv := []string{"service", "update", "--with-registry-auth", "--update-failure-action", "rollback"}
+	argv := []string{"service", "update", "--with-registry-auth"}
+	if !contains(args, "--update-failure-action") {
+		argv = append(argv, "--update-failure-action", "rollback")
+	}
 	if !contains(args, "--update-order") {
 		order := updateOrder(len(before.Spec.TaskTemplate.ContainerSpec.Mounts))
 		argv = append(argv, "--update-order", order, "--rollback-order", order)
@@ -219,6 +225,7 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 		// aparece no status da app. Esperar aqui é trocar wait para true.
 		return c.rolledBack(ctx, r, before)
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, deployTimeout)
 	defer cancel()
 	old, running := c.tasks(ctx, r)
@@ -233,12 +240,30 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 	}
 	// --detach=false espera o Swarm convergir (ou reverter) e sai 0 nos dois.
 	if err := c.runUpdate(ctx, append(argv, "--detach=false", "--quiet", r.Service())); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+			// O Swarm aceitou a spec e não convergiu no prazo.
+			return c.revert(parent, r, "timeout")
+		}
 		return err
 	}
 	if err := c.rolledBack(ctx, r, before); err != nil {
 		return err
 	}
-	return c.waitRunning(ctx, r, nil)
+	err = c.waitRunning(ctx, r, old)
+	var df *DeployFailedError
+	if errors.As(err, &df) && parent.Err() == nil {
+		return c.revert(parent, r, df.Message)
+	}
+	return err
+}
+
+// revert volta a spec anterior de um serviço que estava no ar quando o Swarm
+// não reverteu sozinho. Vira o mesmo DeployRolledBackError do rollback do Swarm.
+func (c *Client) revert(ctx context.Context, r Ref, why string) error {
+	if _, err := c.Runner.Run(ctx, "docker", "service", "rollback", "--detach", r.Service()); err != nil {
+		return &DeployFailedError{Service: r.Service(), Message: why}
+	}
+	return &DeployRolledBackError{Service: r.Service(), Message: why}
 }
 
 // runUpdate repete o update que o Swarm recusa com "update out of sequence":
@@ -441,15 +466,25 @@ func (c *Client) UnsetConfig(ctx context.Context, r Ref, key string) error {
 	return c.config(ctx, r, []string{key}, "--env-rm", key)
 }
 
-// config aplica a mudança de variáveis e espera o rollout. Revertido pelo
-// Swarm, o valor recusado some junto (a spec anterior volta) e a tentativa
-// fica no histórico só com os nomes. Sem task rodando antes não há para
-// onde voltar: a spec nova fica, senão uma app caída nunca seria consertada
-// uma variável por vez.
+// config aplica a mudança de variáveis e espera o rollout. São três casos:
+//   - a app estava no ar: se não sobe com o valor novo, a spec anterior volta
+//     (pelo Swarm ou pelo revert do update), o valor recusado some junto e a
+//     tentativa fica no histórico só com os nomes;
+//   - a app já estava caída (réplicas pedidas, nenhuma task rodando): não há
+//     versão boa para voltar, então o Swarm não reverte (failure-action
+//     continue) e o valor fica gravado, senão uma app que precisa de duas
+//     variáveis nunca seria consertada uma por vez. Continuou caída:
+//     ConfigStoredError, e a tentativa vai para o histórico;
+//   - a app está parada (zero réplicas): o valor fica gravado sem ser testado.
 func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...string) error {
 	s, err := c.get(ctx, r)
 	if err != nil {
 		return err
+	}
+	_, up := c.tasks(ctx, r)
+	down := up == 0 && s.replicas() > 0
+	if down {
+		args = append(args, "--update-failure-action", "continue")
 	}
 	started := time.Now().UTC()
 	err = c.update(ctx, r, true, args...)
@@ -458,7 +493,11 @@ func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...strin
 	}
 	var rb *DeployRolledBackError
 	var df *DeployFailedError
-	if !errors.As(err, &rb) && !errors.As(err, &df) {
+	switch {
+	case errors.As(err, &df) && down:
+		err = &ConfigStoredError{Keys: keys, Message: df.Message}
+	case errors.As(err, &rb), errors.As(err, &df):
+	default:
 		// O stderr do docker repete os argumentos (o valor).
 		err = &ConfigSetError{Keys: keys}
 	}
@@ -484,14 +523,30 @@ func (c *Client) SetPort(ctx context.Context, r Ref, port int) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("porta inválida: %d", port)
 	}
-	if err := c.update(ctx, r, false, "--label-add", LabelPort+"="+strconv.Itoa(port)); err != nil {
+	s, err := c.get(ctx, r)
+	if err != nil {
 		return err
 	}
-	return c.SyncProxy(ctx)
+	old := s.Spec.Labels[LabelPort]
+	set := func(v string) error {
+		if v == "" {
+			return c.update(ctx, r, false, "--label-rm", LabelPort)
+		}
+		return c.update(ctx, r, false, "--label-add", LabelPort+"="+v)
+	}
+	if err := set(strconv.Itoa(port)); err != nil {
+		return err
+	}
+	if err := c.SyncProxy(ctx); err != nil {
+		set(old)
+		return err
+	}
+	return nil
 }
 
 // SetDomains troca os domínios do ambiente e regenera o Caddyfile. Se o
-// Caddy recusar a config, os domínios antigos voltam.
+// Caddy recusar a config, os domínios antigos voltam. Domínio que outro
+// ambiente já usa é recusado (DomainInUseError).
 func (c *Client) SetDomains(ctx context.Context, r Ref, domains []string) error {
 	for _, d := range domains {
 		if !ValidDomain(d) {
@@ -504,6 +559,19 @@ func (c *Client) SetDomains(ctx context.Context, r Ref, domains []string) error 
 	}
 	if err := c.certCovers(r, domains); err != nil {
 		return err
+	}
+	snap, err := c.services(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range snap.services {
+		if or := o.ref(); or != r && or.Valid() {
+			for _, d := range o.domains() {
+				if contains(domains, d) {
+					return &DomainInUseError{Domain: d, App: or.App, Env: or.Env}
+				}
+			}
+		}
 	}
 	old := s.Spec.Labels[LabelDomains]
 	set := func(v string) error {
@@ -530,12 +598,28 @@ func (c *Client) SetMounts(ctx context.Context, r Ref, mounts []Mount) error {
 		return err
 	}
 	args := []string{"--update-order", updateOrder(len(mounts)), "--rollback-order", updateOrder(len(mounts))}
+	// O docker aplica os --mount-add antes dos --mount-rm: tirar o destino que
+	// está sendo trocado deixaria o serviço SEM o volume (um banco subiria
+	// vazio). O --mount-add no mesmo destino já substitui o antigo.
+	keep := map[string]bool{}
+	for _, m := range mounts {
+		keep[m.Container] = true
+	}
 	for _, m := range s.Spec.TaskTemplate.ContainerSpec.Mounts {
-		args = append(args, "--mount-rm", m.Target)
+		if !keep[m.Target] {
+			args = append(args, "--mount-rm", m.Target)
+		}
 	}
 	for _, m := range mounts {
 		if !validMount(m) {
 			return fmt.Errorf("volume inválido: %q:%q", m.Host, m.Container)
+		}
+		// Bind dentro de <data>/storage: o dokk cria a pasta (o Swarm recusa
+		// bind com origem que não existe). Fora dali quem cria é o usuário.
+		if c.DataDir != "" && strings.HasPrefix(filepath.Clean(m.Host), filepath.Join(c.DataDir, "storage")+"/") {
+			if err := os.MkdirAll(filepath.Clean(m.Host), 0o755); err != nil {
+				return err
+			}
 		}
 		args = append(args, "--mount-add", mountArg(m))
 	}
@@ -551,18 +635,18 @@ func validMount(m Mount) bool {
 	return (volumeName.MatchString(m.Host) || absPath.MatchString(m.Host)) && absPath.MatchString(m.Container) && m.Container != "/"
 }
 
-// Destroy remove todos os ambientes da app.
+// Destroy remove todos os ambientes da app. Um ambiente que falha não
+// impede a remoção dos outros.
 func (c *Client) Destroy(ctx context.Context, app string) error {
 	envs, err := c.Envs(ctx, app)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, env := range envs {
-		if err := c.removeEnv(ctx, Ref{app, env}); err != nil {
-			return err
-		}
+		errs = append(errs, c.removeEnv(ctx, Ref{app, env}))
 	}
-	return c.SyncProxy(ctx)
+	return errors.Join(append(errs, c.SyncProxy(ctx))...)
 }
 
 // RemoveEnv remove um ambiente (o último leva a app junto).
@@ -576,13 +660,17 @@ func (c *Client) RemoveEnv(ctx context.Context, r Ref) error {
 	return c.SyncProxy(ctx)
 }
 
+// removeEnv tira o serviço e tudo que é dele (rede, histórico, cert). Só a
+// falha do `service rm` interrompe: com o serviço fora, a limpeza vai até o
+// fim mesmo que o proxy não sincronize (senão sobraria a rede de um ambiente
+// que já não existe), e quem chama sincroniza de novo no final.
 func (c *Client) removeEnv(ctx context.Context, r Ref) error {
 	if _, err := c.Runner.Run(ctx, "docker", "service", "rm", r.Service()); err != nil && !strings.Contains(err.Error(), "not found") {
 		return err
 	}
 	// O Caddy sai da rede antes de ela ser removida.
 	if err := c.SyncProxy(ctx); err != nil {
-		return err
+		c.Runner.Run(ctx, "docker", "network", "disconnect", "--force", r.Network(), CaddyContainer)
 	}
 	c.removeNetwork(ctx, r.Network())
 	c.dropHistory(r)
@@ -650,6 +738,10 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 		}
 		return err
 	}
+	// Sobras de um ambiente de mesmo nome removido por fora do dokk não
+	// passam para o novo (o cert valeria para os domínios dele).
+	c.dropHistory(r)
+	c.removeCertFiles(r)
 	if err := c.createNetwork(ctx, r); err != nil {
 		return err
 	}
@@ -662,7 +754,10 @@ func (c *Client) CreateApp(ctx context.Context, name string) error {
 }
 
 // Rename recria cada ambiente com o mesmo spec sob o nome novo (o Swarm
-// não renomeia serviços). Volumes nomeados são reaproveitados.
+// não renomeia serviços). Volumes nomeados são reaproveitados: com volume o
+// serviço antigo sai, e os containers dele param, ANTES de o novo subir (dois
+// processos no mesmo diretório de dados corrompem um banco); sem volume o
+// novo sobe primeiro.
 func (c *Client) Rename(ctx context.Context, app, to string) error {
 	if !ValidAppName(to) {
 		return fmt.Errorf("nome inválido: %q", to)
@@ -691,10 +786,21 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 	}
 	for i, env := range envs {
 		from, next, sp := Ref{app, env}, Ref{to, env}, specs[i]
+		stopFirst := len(sp.Mounts) > 0
+		if stopFirst {
+			if err := c.stopService(ctx, from); err != nil {
+				return err
+			}
+		}
 		if err := c.createNetwork(ctx, next); err != nil {
 			return err
 		}
 		if err := c.createService(ctx, sp); err != nil {
+			if stopFirst {
+				// O antigo já saiu: volta com o nome e o spec de antes.
+				sp.Ref = from
+				c.createService(ctx, sp)
+			}
 			return err
 		}
 		if sp.Image != "" && sp.Replicas > 0 {
@@ -707,8 +813,10 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		}
 		c.renameHistory(from, next)
 		c.renameCertFiles(from, next)
-		if _, err := c.Runner.Run(ctx, "docker", "service", "rm", from.Service()); err != nil {
-			return err
+		if !stopFirst {
+			if _, err := c.Runner.Run(ctx, "docker", "service", "rm", from.Service()); err != nil {
+				return err
+			}
 		}
 		if err := c.SyncProxy(ctx); err != nil {
 			return err
@@ -717,3 +825,31 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 	}
 	return nil
 }
+
+// stopService remove o serviço e só volta quando os containers dele pararam
+// (o `service rm` volta antes). shortcut: olha os containers deste nó, que é
+// o único; com mais nós, trocar por `docker service ps` antes do rm.
+func (c *Client) stopService(ctx context.Context, r Ref) error {
+	if _, err := c.Runner.Run(ctx, "docker", "service", "rm", r.Service()); err != nil {
+		return err
+	}
+	for i := 0; ; i++ {
+		out, err := c.Runner.Run(ctx, "docker", "ps", "--quiet", "--filter", "label=com.docker.swarm.service.name="+r.Service())
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(out) == "" {
+			return nil
+		}
+		if i == 60 {
+			return fmt.Errorf("os containers de %s não pararam", r.Service())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(stopPoll):
+		}
+	}
+}
+
+var stopPoll = time.Second

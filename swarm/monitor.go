@@ -1,9 +1,11 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,8 +50,10 @@ type ChecksWithHistory struct {
 }
 
 // Monitor consulta o Swarm periodicamente, guarda o último estado de cada
-// ambiente e o histórico dos últimos HistorySize status (em memória). As
-// chaves internas são o nome do serviço (<app>-<env>, ver Ref.Service).
+// ambiente e o histórico dos últimos HistorySize status (em memória). O que
+// é guardado de um serviço é conferido pelo ID dele no Swarm, nunca só pelo
+// nome (<app>-<env>): uma app removida e recriada (ou renomeada) reaproveita
+// o nome, e não pode herdar variáveis, histórico nem marcas da anterior.
 type Monitor struct {
 	Client   *Client
 	Interval time.Duration
@@ -67,7 +71,7 @@ type Monitor struct {
 	// removed guarda os ambientes tirados por Remove: uma coleta que começou
 	// antes do remove ainda os traria de volta. Ficam escondidos até o Swarm
 	// confirmar ou o prazo acabar.
-	removed map[string]time.Time
+	removed map[string]removedMark
 
 	// Cache da página interna, atualizado em segundo plano depois de cada
 	// coleta (ver DetailSource).
@@ -80,6 +84,14 @@ type Monitor struct {
 	// começou antes deles traria as variáveis antigas de volta.
 	patches []servicePatch
 }
+
+type removedMark struct {
+	at time.Time
+	id string // ID do serviço removido: outro serviço com o mesmo nome aparece
+}
+
+// histKey é a chave do histórico de status: o ID do serviço.
+func histKey(a App) string { return cmp.Or(a.ServiceID, a.Ref().Service()) }
 
 type servicePatch struct {
 	s  service
@@ -106,7 +118,7 @@ func (m *Monitor) storeDetailsLocked(src *DetailSource) {
 const DetailsEvery = 15 * time.Second
 
 func NewMonitor(c *Client, interval time.Duration) *Monitor {
-	return &Monitor{Client: c, Interval: interval, history: map[string][]string{}, busy: map[string]string{}, removed: map[string]time.Time{}, refreshed: make(chan struct{}), changed: make(chan struct{}), poke: make(chan struct{}, 1), detailsReady: make(chan struct{})}
+	return &Monitor{Client: c, Interval: interval, history: map[string][]string{}, busy: map[string]string{}, removed: map[string]removedMark{}, refreshed: make(chan struct{}), changed: make(chan struct{}), poke: make(chan struct{}, 1), detailsReady: make(chan struct{})}
 }
 
 // Run faz a primeira coleta e repete a cada Interval até o contexto acabar.
@@ -146,7 +158,7 @@ func (m *Monitor) refresh(ctx context.Context) {
 	apps = m.dropRemovedLocked(apps)
 	seen := map[string]bool{}
 	for _, a := range apps {
-		k := a.Ref().Service()
+		k := histKey(a)
 		seen[k] = true
 		h := append(m.history[k], a.Checks.Status)
 		if len(h) > HistorySize {
@@ -177,13 +189,13 @@ func (m *Monitor) dropRemovedLocked(apps []App) []App {
 	for _, a := range apps {
 		k := a.Ref().Service()
 		listed[k] = true
-		if at, ok := m.removed[k]; ok && time.Since(at) < RemovedTTL {
+		if r, ok := m.removed[k]; ok && time.Since(r.at) < RemovedTTL && r.id == a.ServiceID {
 			continue
 		}
 		out = append(out, a)
 	}
-	for name, at := range m.removed {
-		if !listed[name] || time.Since(at) >= RemovedTTL {
+	for name, r := range m.removed {
+		if !listed[name] || time.Since(r.at) >= RemovedTTL {
 			delete(m.removed, name)
 		}
 	}
@@ -210,24 +222,31 @@ func (m *Monitor) SetAction(r Ref, label string) {
 }
 
 // remove tira do snapshot, na hora, os ambientes para os quais drop
-// devolve true (depois de um remove bem sucedido) e avisa os assinantes.
+// devolve true (depois de um remove bem sucedido) e avisa os assinantes. O
+// cache dos detalhes (variáveis com valor) e os patches saem juntos.
 func (m *Monitor) remove(drop func(App) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	apps := make([]App, 0, len(m.apps))
+	gone := map[Ref]bool{}
 	for _, a := range m.apps {
 		if !drop(a) {
 			apps = append(apps, a)
 			continue
 		}
 		k := a.Ref().Service()
-		delete(m.history, k)
+		gone[a.Ref()] = true
+		delete(m.history, histKey(a))
 		delete(m.busy, k)
-		m.removed[k] = time.Now()
+		m.removed[k] = removedMark{time.Now(), a.ServiceID}
 	}
 	if m.apps != nil {
 		m.apps = apps
 	}
+	if m.details != nil {
+		m.details = m.details.without(gone)
+	}
+	m.patches = slices.DeleteFunc(m.patches, func(p servicePatch) bool { return gone[p.s.ref()] })
 	m.notifyLocked()
 }
 
@@ -308,7 +327,7 @@ func (m *Monitor) envs(ctx context.Context) ([]AppWithHistory, error) {
 		k := a.Ref().Service()
 		out[i] = AppWithHistory{App: a, Checks: ChecksWithHistory{
 			Checks:  a.Checks,
-			History: append([]string(nil), m.history[k]...),
+			History: append([]string(nil), m.history[histKey(a)]...),
 		}}
 		out[i].Action = m.busy[k]
 		if m.details != nil {
@@ -393,10 +412,34 @@ func (m *Monitor) Detail(ctx context.Context, r Ref) (Detail, error) {
 	case <-ctx.Done():
 		return Detail{}, ctx.Err()
 	}
+	return m.Client.BuildDetail(m.source(ctx, r), r), nil
+}
+
+// source devolve a coleta com o serviço que o ambiente tem AGORA. Se o
+// serviço guardado não é o que a home lista (outro ID: app removida e
+// recriada com o mesmo nome, ou renomeada), relê na hora: o cache nunca
+// responde com as variáveis de um serviço que já não existe.
+func (m *Monitor) source(ctx context.Context, r Ref) *DetailSource {
 	m.mu.RLock()
-	src := m.details
+	src, id := m.details, ""
+	for _, a := range m.apps {
+		if a.Ref() == r {
+			id = a.ServiceID
+		}
+	}
 	m.mu.RUnlock()
-	return m.Client.BuildDetail(src, r), nil
+	if s, ok := src.find(r); ok && s.ID == id {
+		return src
+	}
+	s, err := m.Client.get(ctx, r)
+	if err != nil {
+		return src.without(map[Ref]bool{r: true})
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.patches = append(m.patches, servicePatch{s, time.Now()})
+	m.details = m.details.withService(s)
+	return m.details
 }
 
 // RefreshConfig relê o serviço para o cache (depois de mudar variáveis),
@@ -421,9 +464,7 @@ func (m *Monitor) Config(ctx context.Context, r Ref) (map[string]string, error) 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	s, _ := m.details.find(r)
+	s, _ := m.source(ctx, r).find(r)
 	return s.env(), nil
 }
 

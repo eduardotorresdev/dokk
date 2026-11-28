@@ -71,12 +71,19 @@ func GenerateCaddyfile(sites []site, email string) string {
 // sites lê os blocos a partir dos serviços; nets são as redes privadas que
 // o Caddy precisa alcançar.
 func (c *Client) sites(services []service) (sites []site, nets []string) {
+	owners := domainOwners(services)
 	for _, s := range services {
 		r := s.ref()
-		if !r.Valid() || len(s.domains()) == 0 {
+		var domains []string
+		for _, d := range s.domains() {
+			if owners[d] == r.Service() {
+				domains = append(domains, d)
+			}
+		}
+		if !r.Valid() || len(domains) == 0 {
 			continue
 		}
-		st := site{Service: r.Service(), Domains: s.domains(), Port: s.Spec.Labels[LabelPort]}
+		st := site{Service: r.Service(), Domains: domains, Port: s.Spec.Labels[LabelPort]}
 		crt, key := c.certPaths(r)
 		if fileExists(crt) && fileExists(key) {
 			st.Cert, st.Key = "/certs/"+filepath.Base(crt), "/certs/"+filepath.Base(key)
@@ -85,6 +92,32 @@ func (c *Client) sites(services []service) (sites []site, nets []string) {
 		nets = append(nets, r.Network())
 	}
 	return sites, nets
+}
+
+// domainOwners resolve o domínio repetido em mais de um serviço (label
+// editado fora do dokk, rename em andamento): fica com o serviço mais antigo
+// (CreatedAt; no empate, o nome) e os outros o ignoram. Um label duplicado
+// não derruba o proxy de todo mundo ("ambiguous site definition").
+func domainOwners(services []service) map[string]string {
+	sorted := append([]service(nil), services...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if !sorted[i].CreatedAt.Equal(sorted[j].CreatedAt) {
+			return sorted[i].CreatedAt.Before(sorted[j].CreatedAt)
+		}
+		return sorted[i].ref().Service() < sorted[j].ref().Service()
+	})
+	owners := map[string]string{}
+	for _, s := range sorted {
+		if !s.ref().Valid() {
+			continue
+		}
+		for _, d := range s.domains() {
+			if _, taken := owners[d]; !taken {
+				owners[d] = s.ref().Service()
+			}
+		}
+	}
+	return owners
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -186,7 +219,9 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	}
 	for _, n := range want {
 		if !current[n] {
-			if _, err := c.Runner.Run(ctx, "docker", "network", "connect", n, CaddyContainer); err != nil && !strings.Contains(err.Error(), "already exists") {
+			// "not found": o ambiente foi removido depois da leitura dos
+			// serviços; a remoção dele sincroniza de novo.
+			if _, err := c.Runner.Run(ctx, "docker", "network", "connect", n, CaddyContainer); err != nil && !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "not found") {
 				return err
 			}
 		}
@@ -214,7 +249,13 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	}
 	if err != nil {
 		if oldErr == nil {
+			// O Caddy pode ter chegado a carregar a config recusada: além do
+			// arquivo, a config anterior volta para o Caddy que está no ar.
 			writeFile(cf, old)
+			if !force {
+				reload = append(reload, "--force")
+			}
+			c.Runner.Run(ctx, "docker", reload...)
 		}
 		return &CaddyConfigError{Output: caddyError(err.Error())}
 	}
@@ -230,21 +271,33 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	return nil
 }
 
-// caddyError fica com a última linha útil do stderr do caddy.
+// caddyError fica com a causa no stderr do caddy: a última linha de erro
+// (log JSON com level error, ou "Error: ..."). As linhas de info ("adapted
+// config to JSON") saem depois do erro em algumas versões e não são a causa.
 func caddyError(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
+	fallback := ""
 	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" {
-			// O validate escreve o erro como linha de log em JSON.
-			var j struct{ Msg string }
-			if json.Unmarshal([]byte(l), &j) == nil && j.Msg != "" {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		var j struct{ Level, Msg string }
+		if json.Unmarshal([]byte(l), &j) == nil && j.Msg != "" {
+			if j.Level == "error" || j.Level == "fatal" {
 				return j.Msg
 			}
-			if i := strings.Index(l, "Error: "); i >= 0 {
-				return l[i+len("Error: "):]
-			}
-			return l
+			continue
 		}
+		if i := strings.Index(l, "Error: "); i >= 0 {
+			return l[i+len("Error: "):]
+		}
+		if fallback == "" {
+			fallback = l
+		}
+	}
+	if fallback != "" {
+		return fallback
 	}
 	return s
 }

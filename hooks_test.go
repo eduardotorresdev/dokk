@@ -103,7 +103,7 @@ func TestMCPRollbackAndSkipHooks(t *testing.T) {
 	msgs := mcpRun(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rollback_release","arguments":`+string(args)+`}}`)
 	r := byID(msgs, 1)["result"].(map[string]any)
 	txt := r["content"].([]any)[0].(map[string]any)["text"].(string)
-	if r["isError"] == true || !strings.Contains(txt, "Rollback de web: v1.0.0 → ghcr.io/acme/web:v0.9.0") || f.installed != "ghcr.io/acme/web:v0.9.0" {
+	if r["isError"] == true || !strings.Contains(txt, "Rollback de web/prod: v1.0.0 → ghcr.io/acme/web:v0.9.0") || f.installed != "ghcr.io/acme/web:v0.9.0" {
 		t.Fatalf("txt %q installed %q", txt, f.installed)
 	}
 	if strings.Join(h.actions, ",") != "rollback" {
@@ -112,10 +112,26 @@ func TestMCPRollbackAndSkipHooks(t *testing.T) {
 
 	h2 := &recHooks{}
 	s = &mcpServer{client: &client.Client{URL: srv.URL, Token: "t"}, hooks: h2.run}
-	args, _ = json.Marshal(map[string]any{"app": "web", "tag": "v1.0.0", "dir": dir, "skip_hooks": true})
+	// skip_hooks sem confirm (ou com o confirm errado) não instala nada: é a
+	// mesma confirmação do --no-hooks da CLI.
+	for _, tool := range []string{"install_release", "rollback_release", "create_release"} {
+		for _, confirm := range []string{"", "sim"} {
+			f.installed = ""
+			args, _ = json.Marshal(map[string]any{"app": "web", "tag": "v1.0.0", "dir": dir, "skip_hooks": true, "confirm": confirm})
+			if tool != "install_release" {
+				args, _ = json.Marshal(map[string]any{"app": "web", "dir": dir, "skip_hooks": true, "confirm": confirm})
+			}
+			msgs = mcpRun(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`","arguments":`+string(args)+`}}`)
+			r := byID(msgs, 1)["result"].(map[string]any)
+			if txt := r["content"].([]any)[0].(map[string]any)["text"].(string); r["isError"] != true || !strings.Contains(txt, "confirm") || f.installed != "" || len(h2.cmds) != 0 {
+				t.Fatalf("%s com skip_hooks e confirm %q: %q installed %q", tool, confirm, txt, f.installed)
+			}
+		}
+	}
+	args, _ = json.Marshal(map[string]any{"app": "web", "tag": "v1.0.0", "dir": dir, "skip_hooks": true, "confirm": "web"})
 	msgs = mcpRun(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"install_release","arguments":`+string(args)+`}}`)
-	if r := byID(msgs, 1)["result"].(map[string]any); r["isError"] == true || len(h2.cmds) != 0 {
-		t.Fatalf("skip_hooks: %v %v", r, h2.cmds)
+	if r := byID(msgs, 1)["result"].(map[string]any); r["isError"] == true || len(h2.cmds) != 0 || f.installed == "" {
+		t.Fatalf("skip_hooks confirmado: %v %v", r, h2.cmds)
 	}
 
 	// A description manda nunca usar skip_hooks sem o usuário pedir.

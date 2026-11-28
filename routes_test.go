@@ -213,8 +213,12 @@ func TestEnvCreateRemove(t *testing.T) {
 			t.Errorf("DELETE %s %s = %d %s, quer %d", c.path, c.body, w.Code, w.Body, c.code)
 		}
 	}
-	if a := waitAction(t, actions, swarm.Ref{App: "web", Env: "qa"}); a.Error != "" {
-		t.Fatalf("remover qa: %s", a.Error)
+	// Removido, o ambiente não deixa ação guardada (um qa novo não a herda).
+	for i := 0; actions.get(swarm.Ref{App: "web", Env: "qa"}) != nil; i++ {
+		if a := actions.get(swarm.Ref{App: "web", Env: "qa"}); i > 500 || a != nil && a.Error != "" {
+			t.Fatalf("remover qa: %+v", a)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if len(run.called("docker service rm web-qa")) != 1 || len(run.called("service rm web-prod")) != 0 {
 		t.Errorf("service rm: %v", run.called("service rm"))
@@ -318,10 +322,10 @@ func TestRollbackRoute(t *testing.T) {
 	}
 }
 
-// Criar com ?env= cria só aquele ambiente; o "ssl" antigo do corpo é ignorado.
+// Criar com ?env= cria só aquele ambiente.
 func TestCreateAppEnv(t *testing.T) {
 	mux, run, _, _ := apiFixture(t)
-	if w := call(mux, "POST", "/api/apps?env=qa", `{"name":"api","ssl":true}`); w.Code != 201 {
+	if w := call(mux, "POST", "/api/apps?env=qa", `{"name":"api"}`); w.Code != 201 {
 		t.Fatalf("create = %d %s", w.Code, w.Body)
 	}
 	if len(run.called("docker service create", "api-qa")) != 1 || len(run.called("service create", "api-prod")) != 0 {

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ type cli struct {
 	hooks          client.HookRunner // nil = sh -c de verdade
 	env            string            // --env: ambiente da app ("" = prod)
 	swarmRunner    swarm.Runner      // dokk certs; nil = docker de verdade
+	fs             *flag.FlagSet     // o FlagSet do comando em execução (o teste de paridade lê as flags reais)
 }
 
 type command struct {
@@ -47,6 +49,21 @@ type command struct {
 }
 
 var commands []command
+
+// subcommands é a tabela dos subcomandos. O despacho de cada comando passa
+// por knownSub e o teste de paridade compara esta tabela com o texto de uso:
+// um case novo num switch que não entre aqui nunca é alcançado.
+var subcommands = map[string][]string{
+	"env":     {"list", "create", "remove"},
+	"network": {"list", "create", "remove", "connect", "disconnect"},
+	"domains": {"set"},
+	"port":    {"set"},
+	"mounts":  {"set"},
+	"certs":   {"set", "remove", "show"},
+	"config":  {"get", "set", "unset", "list"},
+}
+
+func knownSub(cmd, sub string) bool { return slices.Contains(subcommands[cmd], sub) }
 
 func init() {
 	commands = []command{
@@ -59,19 +76,19 @@ func init() {
 		{"start", "<app> [--env <amb>]", "inicia a app e espera ficar healthy", actionCmd("start")},
 		{"stop", "<app> [--env <amb>]", "para a app", actionCmd("stop")},
 		{"restart", "<app> [--env <amb>]", "reinicia a app e espera ficar healthy", actionCmd("restart")},
-		{"exec", "<app> [--env <amb>] [--run] [--process web] -- <cmd…>", "roda um comando dentro do container da app", (*cli).exec},
+		{"exec", "<app> [--env <amb>] [--run] [--process web] [--json] -- <cmd…>", "roda um comando dentro do container da app", (*cli).exec},
 		{"releases", "<app> [--env <amb>] [--json]", "releases do repositório da app (GitHub ou GitLab)", (*cli).releases},
 		{"versions", "<app> [--env <amb>] [--json]", "histórico de deploys do ambiente, com o id que o rollback --version recebe", (*cli).versions},
-		{"install", "<app> <tag> [--env <amb>] [--no-hooks] [--json]", "instala uma tag da imagem (com os hooks do dokk.yml) e espera ficar healthy", (*cli).install},
-		{"rollback", "<app> [versão] [--version <id>] [--env <amb>] [--no-hooks] [--json]", "volta para a versão pedida, para o deploy <id> do histórico (dokk versions) ou para a maior anterior à atual", (*cli).rollback},
-		{"release", "--app <app> [--env <amb>] [--bump …|--version …] [--install]", "build + push + tag e release no repositório (+ install); fora da main, versão por hash", (*cli).release},
-		{"env", "list <app> [--json] · create <app> <amb> · remove <app> <amb> [--yes]", "ambientes da app (prod é o padrão); remove apaga o ambiente e pede confirmação", (*cli).envCmd},
+		{"install", "<app> <tag> [--env <amb>] [--dir <repo>] [--no-hooks [--yes]] [--json]", "instala uma tag da imagem (com os hooks do dokk.yml) e espera ficar healthy", (*cli).install},
+		{"rollback", "<app> [versão] [--version <id>] [--env <amb>] [--dir <repo>] [--no-hooks [--yes]] [--json]", "volta para a versão pedida, para o deploy <id> do histórico (dokk versions) ou para a maior anterior à atual", (*cli).rollback},
+		{"release", "--app <app> [--env <amb>] [--bump …|--version …] [--install] [--dir <repo>] [--notes <txt>] [--prerelease] [--image <repo>] [--platform <p>] [--builder <b>] [--no-hooks [--yes]] [--json]", "build + push + tag e release no repositório (+ install); fora da main, versão por hash", (*cli).release},
+		{"env", "list <app> [--json] · create <app> <amb> · remove <app> <amb> [--yes]", "ambientes da app (prod é o padrão); remove apaga o ambiente (os volumes nomeados ficam) e pede confirmação", (*cli).envCmd},
 		{"network", "list [--json] · create|remove <rede> · connect|disconnect <rede> <app> [--env <amb>]", "redes entre apps: só se alcançam (pelo nome <app>-<amb>) as que estão na mesma rede", (*cli).network},
 		{"domains", "set <app> [domínio…] [--env <amb>]", "troca os domínios do ambiente (HTTPS automático pelo Caddy); sem domínio, tira todos", setCmd("domains")},
 		{"port", "set <app> <porta> [--env <amb>]", "porta do container que recebe o tráfego", setCmd("port")},
 		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos", setCmd("mounts")},
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
-		{"config", "get|set|unset builder [valor] · list", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
+		{"config", "get|set|unset builder [valor] · list [--json]", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
 		{"build-log", "<app> <id> [--env <amb>] [--json]", "log de um build", (*cli).buildLog},
 		{"mcp", "", "servidor MCP por stdio (para agentes)", nil},
 		{"version", "", "versão deste binário", (*cli).version},
@@ -149,6 +166,7 @@ func (c *cli) flags(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet("dokk "+name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&c.env, "env", "", "")
+	c.fs = fs
 	return fs
 }
 
@@ -774,7 +792,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 		return c.usage("env", err)
 	}
 	action, app := pos[0], pos[1]
-	if (action == "list") != (len(pos) == 2) || action != "list" && action != "create" && action != "remove" {
+	if (action == "list") != (len(pos) == 2) || !knownSub("env", action) {
 		return c.usage("env", nil)
 	}
 	cl, ok := c.connect()
@@ -802,7 +820,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 	}
 	// Mesma confirmação da API: o nome do serviço, <app>-<amb>.
 	if service := app + "-" + env; !*yes {
-		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis e histórico).\n Digite %s para confirmar: ",
+		fmt.Fprintf(c.stderr, "\n %s Isto apaga o ambiente %s de %s (container, variáveis e histórico).\n Os volumes nomeados ficam no servidor, com os dados; para apagar: docker volume rm <nome>, no servidor.\n Digite %s para confirmar: ",
 			c.err.bad("!"), c.err.bold(env), c.err.bold(app), service)
 		line, _ := bufio.NewReader(c.stdin).ReadString('\n')
 		if strings.TrimSpace(line) != service {
@@ -813,7 +831,7 @@ func (c *cli) envCmd(ctx context.Context, args []string) int {
 	if err := cl.RemoveEnv(ctx, app, env); err != nil {
 		return c.fail("Não consegui remover o ambiente "+env+" de "+app, err)
 	}
-	c.ui().Success("Remoção do ambiente %s de %s iniciada", c.err.accent(env), c.err.bold(app))
+	c.ui().Success("Remoção do ambiente %s de %s iniciada %s", c.err.accent(env), c.err.bold(app), c.err.muted("(os volumes nomeados ficam: docker volume rm <nome> no servidor)"))
 	return 0
 }
 
@@ -825,7 +843,7 @@ func (c *cli) network(ctx context.Context, args []string) int {
 		return c.usage("network", err)
 	}
 	want, known := map[string]int{"list": 1, "create": 2, "remove": 2, "connect": 3, "disconnect": 3}[pos[0]]
-	if !known || len(pos) != want {
+	if !known || !knownSub("network", pos[0]) || len(pos) != want {
 		return c.usage("network", nil)
 	}
 	cl, ok := c.connect()
@@ -903,7 +921,7 @@ func parseMount(s string) (swarm.Mount, error) {
 func setCmd(name string) func(*cli, context.Context, []string) int {
 	return func(c *cli, ctx context.Context, args []string) int {
 		pos, _, err := parse(c.flags(name), args, -1)
-		if err != nil || len(pos) < 2 || pos[0] != "set" {
+		if err != nil || len(pos) < 2 || !knownSub(name, pos[0]) {
 			return c.usage(name, err)
 		}
 		app, vals := pos[1], pos[2:]
@@ -960,7 +978,7 @@ func (c *cli) certs(ctx context.Context, args []string) int {
 	keyFile := fs.String("key", "", "")
 	asJSON := fs.Bool("json", false, "")
 	pos, _, err := parse(fs, args, 2)
-	if err != nil || len(pos) != 2 {
+	if err != nil || len(pos) != 2 || !knownSub("certs", pos[0]) {
 		return c.usage("certs", err)
 	}
 	ref := swarm.Ref{App: pos[1], Env: cmp.Or(c.env, swarm.DefaultEnv)}
@@ -1022,7 +1040,7 @@ func (c *cli) config(ctx context.Context, args []string) int {
 	fs := c.flags("config")
 	asJSON := fs.Bool("json", false, "")
 	pos, _, err := parse(fs, args, 3)
-	if err != nil || len(pos) == 0 {
+	if err != nil || len(pos) == 0 || !knownSub("config", pos[0]) {
 		return c.usage("config", err)
 	}
 	uc, err := client.LoadUserConfig()

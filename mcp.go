@@ -160,7 +160,9 @@ Conceitos:
 - Redes: apps só se alcançam quando estão numa mesma rede (list_networks, create_network, connect_network {network, app, env?}). Dentro da rede, o nome DNS de cada uma é <app>-<env>, ex. db-prod.
 - HTTPS: automático, pelo Caddy, para todo domínio da app (set_domains). Certificado próprio (wildcard, CA interna): set_cert {app, env?, cert_file, key_file} instala, show_cert mostra tipo, domínios, emissor e validade, remove_cert volta ao automático; é o mesmo que "dokk certs" rodado no servidor. O par é validado (chave do certificado, cobre os domínios do ambiente, não venceu) e a chave nunca é devolvida. Prefira cert_file/key_file (caminhos nesta máquina) a colar a chave na conversa.
 - Volumes: set_mounts {app, env?, mounts:["host:/caminho[:ro]"]} troca a lista inteira e recria o container.
-- Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: login/logout/whoami, version, help).
+- Variáveis: o painel espera o rollout de toda mudança. App no ar que não sobe com o valor novo: erro, o valor NÃO fica e a versão anterior volta. App que já estava caída: o valor fica gravado mesmo que ela continue caída (dá para consertar uma variável por vez). App parada: o valor fica gravado sem ser testado e vale no próximo start.
+- Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help).
+- Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
 
 Fluxo de release:
 1. list_apps / app_status para achar a app e ver a imagem atual.
@@ -170,8 +172,8 @@ Fluxo de release:
 
 Regras:
 - Não crie release, não instale, não mude domínios, porta, volumes, certificado, redes nem ambientes sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
-- remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>".
-- skip_hooks: NUNCA use sem o usuário pedir explicitamente. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
+- remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>". Os volumes nomeados FICAM no servidor (os dados não são apagados); para apagar: docker volume rm <nome>, no servidor.
+- skip_hooks: NUNCA use sem o usuário pedir explicitamente, e só vale com confirm igual ao nome da app. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
 - exec roda DENTRO do container da app, não no host. mode "run" sobe um container descartável.
 - Builder (docker buildx, podman ou auto) é desta máquina: config {action:get|set|unset, key:"builder"}. Login no registry é da máquina (docker login / podman login); o erro diz o comando.
 - Erros dizem o próximo passo; leia antes de tentar de novo.
@@ -191,13 +193,16 @@ func appSchema(extra map[string]any, required ...string) map[string]any {
 	return schema(props, append([]string{"app"}, required...)...)
 }
 
-var skipHooksProp = map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install)."}
+var skipHooksProp = map[string]any{"type": "boolean", "description": "NUNCA use sem o usuário pedir explicitamente: pula os hooks pre-install/post-install do dokk.yml (ex. o backup antes do install). Exige confirm com o nome da app."}
+
+// skipConfirmProp é a confirmação do skip_hooks (o --yes da CLI).
+var skipConfirmProp = str("só com skip_hooks: precisa ser exatamente o nome da app, depois de o usuário pedir para pular os hooks")
 
 var hooksDirProp = str("diretório do repositório, para achar o dokk.yml com os hooks (absoluto; padrão: o cwd do servidor MCP)")
 
 var mcpTools = []map[string]any{
 	{"name": "list_apps", "description": "Lista as apps com status dos checks.", "inputSchema": schema(map[string]any{})},
-	{"name": "create_app", "description": "Cria uma app (ambiente env, padrão prod). Com image o painel já dispara o primeiro deploy em segundo plano (acompanhe com app_status); sem image a app nasce parada. Nasce sem domínio (sem site no Caddy, Caddy fora da rede dela): para expor, chame set_domains depois; banco e worker ficam assim.", "inputSchema": schema(map[string]any{
+	{"name": "create_app", "description": "Cria uma app (ambiente env, padrão prod). Com image o painel já dispara o primeiro deploy em segundo plano (acompanhe com app_status); sem image a app nasce parada. As variáveis são gravadas antes do deploy, sem serem testadas. Nasce sem domínio (sem site no Caddy, Caddy fora da rede dela): para expor, chame set_domains depois; banco e worker ficam assim.", "inputSchema": schema(map[string]any{
 		"name":      str("nome da app: minúsculas, dígitos e hífen"),
 		"image":     str("imagem do primeiro deploy, ex. postgres:17 (opcional)"),
 		"port":      map[string]any{"type": "integer", "description": "porta do container (1 a 65535; opcional)"},
@@ -216,11 +221,12 @@ var mcpTools = []map[string]any{
 		"prerelease": map[string]any{"type": "boolean"},
 		"builder":    str("builder desta vez: docker, podman, auto ou caminho do binário (padrão: DOKK_BUILDER > config da máquina > auto)"),
 		"skip_hooks": skipHooksProp,
+		"confirm":    skipConfirmProp,
 		"image":      str("repositório da imagem, sem tag (padrão: o da imagem atual da app)"),
 		"platform":   str("plataforma do build (padrão linux/amd64)"),
 	}, "dir")},
-	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": appSchema(map[string]any{"tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": hooksDirProp, "skip_hooks": skipHooksProp}, "tag")},
-	{"name": "rollback_release", "description": "Volta o ambiente para uma versão anterior: version (tag do registry), version_id (um deploy do histórico, de list_versions) ou, sem nenhum dos dois, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": appSchema(map[string]any{"version": str("versão/tag de destino (opcional)"), "version_id": str("id de um deploy do histórico do ambiente, de list_versions (opcional; não combine com version)"), "dir": hooksDirProp, "skip_hooks": skipHooksProp})},
+	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": appSchema(map[string]any{"tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": hooksDirProp, "skip_hooks": skipHooksProp, "confirm": skipConfirmProp}, "tag")},
+	{"name": "rollback_release", "description": "Volta o ambiente para uma versão anterior: version (tag do registry), version_id (um deploy do histórico, de list_versions) ou, sem nenhum dos dois, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": appSchema(map[string]any{"version": str("versão/tag de destino (opcional)"), "version_id": str("id de um deploy do histórico do ambiente, de list_versions (opcional; não combine com version)"), "dir": hooksDirProp, "skip_hooks": skipHooksProp, "confirm": skipConfirmProp})},
 	{"name": "build_log", "description": "Log de um build/deploy da app.", "inputSchema": appSchema(map[string]any{"id": str("id do build")}, "id")},
 	{"name": "app_logs", "description": "Últimas linhas do log de runtime da app.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}})},
 	{"name": "start_app", "description": "Inicia a app e espera ficar healthy.", "inputSchema": appSchema(nil)},
@@ -234,17 +240,17 @@ var mcpTools = []map[string]any{
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
 	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
 	{"name": "set_mounts", "description": "Troca a lista de volumes do ambiente (lista vazia tira todos) e espera o container ser recriado. Cada item é host:/caminho/no/container[:ro]; host é um caminho absoluto no servidor ou o nome de um volume Docker.", "inputSchema": appSchema(map[string]any{"mounts": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os volumes do ambiente, ex. [\"pgdata:/var/lib/postgresql/data\", \"/srv/conf:/etc/app:ro\"]"}}, "mounts")},
-	{"name": "set_cert", "description": "Instala um certificado próprio no ambiente (no lugar do automático do Caddy). O painel recusa par trocado, certificado que não cobre os domínios do ambiente ou vencido. Passe os arquivos PEM desta máquina (cert_file, key_file) ou o conteúdo (cert, key); a chave vai só no corpo da requisição e nunca é devolvida.", "inputSchema": appSchema(map[string]any{
+	{"name": "set_cert", "description": "Instala um certificado próprio no ambiente (no lugar do automático do Caddy). O painel recusa par trocado, certificado que não cobre os domínios do ambiente, que ainda não vale ou vencido. Use cert_file e key_file (caminhos dos arquivos PEM nesta máquina): assim a chave privada não passa pela conversa. cert/key com o conteúdo existem só para quando não há arquivo, e a chave colada fica no histórico do agente. A chave vai só no corpo da requisição e nunca é devolvida.", "inputSchema": appSchema(map[string]any{
 		"cert_file": str("caminho absoluto do certificado PEM (cadeia completa) nesta máquina"),
 		"key_file":  str("caminho absoluto da chave privada PEM nesta máquina"),
 		"cert":      str("conteúdo PEM do certificado (em vez de cert_file)"),
-		"key":       str("conteúdo PEM da chave privada (em vez de key_file)"),
+		"key":       str("conteúdo PEM da chave privada (evite: prefira key_file, que não expõe a chave na conversa)"),
 	})},
 	{"name": "remove_cert", "description": "Remove o certificado próprio: o ambiente volta ao certificado automático do Caddy (o DNS dos domínios precisa apontar para o servidor).", "inputSchema": appSchema(nil)},
 	{"name": "show_cert", "description": "Certificado do ambiente: tipo (auto ou custom), domínios, emissor e validade. Nunca mostra a chave.", "inputSchema": appSchema(nil)},
 	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env; sem domínio: set_domains depois, se precisar).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
-	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis e histórico). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
+	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis e histórico). Os volumes nomeados ficam no servidor, com os dados; para apagar, docker volume rm <nome> no servidor. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
 	{"name": "list_networks", "description": "Lista as redes e os ambientes ligados a cada uma (como <app>-<env>, o nome DNS dentro da rede).", "inputSchema": schema(map[string]any{})},
 	{"name": "create_network", "description": "Cria uma rede para apps se alcançarem.", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
 	{"name": "remove_network", "description": "Remove uma rede sem apps ligadas (em uso, o erro diz quem está nela).", "inputSchema": schema(map[string]any{"network": str("nome da rede")}, "network")},
@@ -395,8 +401,8 @@ var plainTerm = term{}
 
 func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]any {
 	var p struct {
-		Name      string   `json:"name"`
-		Arguments toolArgs `json:"arguments"`
+		Name      string                     `json:"name"`
+		Arguments map[string]json.RawMessage `json:"arguments"`
 		Meta      struct {
 			ProgressToken json.RawMessage `json:"progressToken"`
 		} `json:"_meta"`
@@ -404,7 +410,26 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return toolText("Argumentos inválidos: "+err.Error()+".", true)
 	}
-	a := p.Arguments
+	// Parâmetro que a tool não tem é erro, nunca ignorado: "environment" no
+	// lugar de "env" mudaria prod calado.
+	if known := toolProps(p.Name); known != nil {
+		for k := range p.Arguments {
+			if _, ok := known[k]; !ok {
+				names := make([]string, 0, len(known))
+				for n := range known {
+					names = append(names, n)
+				}
+				sort.Strings(names)
+				return toolText(fmt.Sprintf("Parâmetro desconhecido em %s: %q. Nada foi feito. Parâmetros aceitos: %s.", p.Name, k, strings.Join(names, ", ")), true)
+			}
+		}
+	}
+	var a toolArgs
+	if b, _ := json.Marshal(p.Arguments); len(p.Arguments) > 0 {
+		if err := json.Unmarshal(b, &a); err != nil {
+			return toolText("Argumentos inválidos: "+err.Error()+".", true)
+		}
+	}
 	pw := &progressWriter{s: s, token: p.Meta.ProgressToken}
 	if p.Name == "login" {
 		return s.login(ctx, a.URL, pw)
@@ -432,6 +457,8 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 	}
 	// As tools de app falam com o ambiente pedido; c.WithEnv("") é a app.
 	c = c.WithEnv(a.Env)
+	// on é onde a tool agiu: toda resposta de escrita diz o ambiente.
+	on := a.App + "/" + cmp.Or(a.Env, swarm.DefaultEnv)
 	var b strings.Builder
 	switch p.Name {
 	case "list_apps":
@@ -494,6 +521,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if err != nil {
 			return toolErr("dokk.yml inválido", err)
 		}
+		if err := skipHooksConfirmed(a, cfg); err != nil {
+			return toolErr("", err)
+		}
 		res, err := c.Release(ctx, client.ReleaseOptions{
 			App: a.App, Bump: a.Bump, Version: a.Version, Dir: a.Dir, Notes: a.Notes,
 			Install: a.Install, Prerelease: a.Prerelease, Reporter: client.PlainReporter{W: pw}, Runner: s.runner,
@@ -504,7 +534,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		}
 		fmt.Fprintf(&b, "Release %s criada.\nimagem: %s\ncommit: %s\nurl: %s\n", res.Tag, res.Image, res.SHA, res.URL)
 		if res.Installed {
-			fmt.Fprintf(&b, "Instalada em %s e healthy.\n", a.App)
+			fmt.Fprintf(&b, "Instalada em %s e healthy.\n", on)
 		}
 		return toolText(b.String(), false)
 	case "install_release":
@@ -515,11 +545,14 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if err != nil {
 			return toolErr("dokk.yml inválido", err)
 		}
+		if err := skipHooksConfirmed(a, o.Config); err != nil {
+			return toolErr("", err)
+		}
 		r, err := c.InstallTag(ctx, a.Tag, o)
 		if err != nil {
-			return toolErr("install falhou", err)
+			return toolErr("install em "+on+" falhou", err)
 		}
-		return toolText(installText(r), false)
+		return toolText(installText(r, on), false)
 	case "rollback_release":
 		if r := need("app"); r != nil {
 			return r
@@ -527,6 +560,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		o, err := s.installOptions(a, pw)
 		if err != nil {
 			return toolErr("dokk.yml inválido", err)
+		}
+		if err := skipHooksConfirmed(a, o.Config); err != nil {
+			return toolErr("", err)
 		}
 		if a.Version != "" && a.VersionID != "" {
 			return toolText("Passe version ou version_id, não os dois.", true)
@@ -538,9 +574,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			r, err = c.Rollback(ctx, a.Version, o)
 		}
 		if err != nil {
-			return toolErr("rollback falhou", err)
+			return toolErr("rollback em "+on+" falhou", err)
 		}
-		return toolText(installText(r), false)
+		return toolText(installText(r, on), false)
 	case "build_log":
 		if r := need("app", "id"); r != nil {
 			return r
@@ -568,13 +604,13 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		}
 		action := strings.TrimSuffix(p.Name, "_app")
 		if err := c.AppAction(ctx, a.App, action, 0, pw.note); err != nil {
-			return toolErr(action+" de "+a.App+" falhou", err)
+			return toolErr(action+" de "+on+" falhou", err)
 		}
 		final := "healthy"
 		if action == "stop" {
 			final = "parada"
 		}
-		return toolText(fmt.Sprintf("%s de %s concluído (%s).", action, a.App, final), false)
+		return toolText(fmt.Sprintf("%s de %s concluído (%s).", action, on, final), false)
 	case "exec":
 		if r := need("app"); r != nil {
 			return r
@@ -585,9 +621,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		}
 		res, err := c.Exec(ctx, a.App, client.ExecRequest{Cmd: argv, Mode: a.Mode, Process: a.Process})
 		if err != nil {
-			return toolErr("exec em "+a.App+" falhou", err)
+			return toolErr("exec em "+on+" falhou", err)
 		}
-		return toolText(fmt.Sprintf("exit code %d\n%s", res.ExitCode, res.Output), false)
+		return toolText(fmt.Sprintf("%s: exit code %d\n%s", on, res.ExitCode, res.Output), false)
 	case "list_versions":
 		if r := need("app"); r != nil {
 			return r
@@ -610,9 +646,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			return toolText("Parâmetro obrigatório: domains.", true)
 		}
 		if err := c.SetDomains(ctx, a.App, *a.Domains); err != nil {
-			return toolErr("não consegui gravar os domínios de "+a.App, err)
+			return toolErr("não consegui gravar os domínios de "+on, err)
 		}
-		return toolText(fmt.Sprintf("Domínios de %s: %s.", a.App, cmp.Or(strings.Join(*a.Domains, ", "), "nenhum")), false)
+		return toolText(fmt.Sprintf("Domínios de %s: %s.", on, cmp.Or(strings.Join(*a.Domains, ", "), "nenhum")), false)
 	case "set_port":
 		if r := need("app"); r != nil {
 			return r
@@ -621,9 +657,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			return toolText("Parâmetro obrigatório: port (1 a 65535).", true)
 		}
 		if err := c.SetPort(ctx, a.App, a.Port); err != nil {
-			return toolErr("não consegui gravar a porta de "+a.App, err)
+			return toolErr("não consegui gravar a porta de "+on, err)
 		}
-		return toolText(fmt.Sprintf("Porta de %s: %d.", a.App, a.Port), false)
+		return toolText(fmt.Sprintf("Porta de %s: %d.", on, a.Port), false)
 	case "set_mounts":
 		if r := need("app"); r != nil {
 			return r
@@ -640,9 +676,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			mounts = append(mounts, m)
 		}
 		if err := c.SetMounts(ctx, a.App, mounts); err != nil {
-			return toolErr("não consegui gravar os volumes de "+a.App, err)
+			return toolErr("não consegui gravar os volumes de "+on, err)
 		}
-		return toolText(fmt.Sprintf("Volumes de %s: %s.", a.App, cmp.Or(strings.Join(*a.Mounts, ", "), "nenhum")), false)
+		return toolText(fmt.Sprintf("Volumes de %s: %s.", on, cmp.Or(strings.Join(*a.Mounts, ", "), "nenhum")), false)
 	case "set_cert", "remove_cert", "show_cert":
 		if r := need("app"); r != nil {
 			return r
@@ -674,7 +710,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			ssl, err = c.ShowCert(ctx, a.App)
 		}
 		if err != nil {
-			return toolErr(strings.TrimSuffix(p.Name, "_cert")+" do certificado de "+a.App+" falhou", err)
+			return toolErr(strings.TrimSuffix(p.Name, "_cert")+" do certificado de "+on+" falhou", err)
 		}
 		dash := func(v string) string { return cmp.Or(v, "—") }
 		return toolText(fmt.Sprintf("certificado de %s-%s\ntipo: %s\ndomínios: %s\nemissor: %s\nvence: %s\n", a.App, cmp.Or(a.Env, "prod"), ssl.Kind, dash(strings.Join(ssl.Hostnames, " ")), dash(ssl.Issuer), dash(ssl.ExpiresAt)), false)
@@ -705,7 +741,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if err := c.RemoveEnv(ctx, a.App, a.Env); err != nil {
 			return toolErr("não consegui remover o ambiente "+a.Env, err)
 		}
-		return toolText(fmt.Sprintf("Remoção do ambiente %s de %s iniciada.", a.Env, a.App), false)
+		return toolText(fmt.Sprintf("Remoção do ambiente %s de %s iniciada. Os volumes nomeados ficam no servidor (docker volume rm <nome> para apagar os dados).", a.Env, a.App), false)
 	case "list_networks":
 		l, err := c.Networks(ctx)
 		if err != nil {
@@ -734,7 +770,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		}
 		connect := p.Name == "connect_network"
 		if err := c.NetworkAttach(ctx, a.Network, a.App, connect); err != nil {
-			return toolErr(strings.TrimSuffix(p.Name, "_network")+" de "+a.App+" em "+a.Network+" falhou", err)
+			return toolErr(strings.TrimSuffix(p.Name, "_network")+" de "+on+" em "+a.Network+" falhou", err)
 		}
 		verb := "ligada à"
 		if !connect {
@@ -764,6 +800,26 @@ func (s *mcpServer) login(ctx context.Context, url string, pw *progressWriter) m
 	return toolText("Logado em "+c.URL+".", false)
 }
 
+// toolProps devolve os parâmetros do schema da tool (nil: tool desconhecida).
+func toolProps(name string) map[string]any {
+	for _, tl := range mcpTools {
+		if tl["name"] == name {
+			return tl["inputSchema"].(map[string]any)["properties"].(map[string]any)
+		}
+	}
+	return nil
+}
+
+// skipHooksConfirmed é a mesma regra do --no-hooks da CLI: pular hooks que
+// existem exige confirmação (aqui, confirm igual ao nome da app).
+func skipHooksConfirmed(a toolArgs, cfg *client.Config) error {
+	h := cfg.App(a.App).Hooks
+	if a.SkipHooks && (h.PreInstall != "" || h.PostInstall != "") && a.Confirm != a.App {
+		return fmt.Errorf("skip_hooks pularia os hooks de %s (pre-install: %q, post-install: %q): só com pedido explícito do usuário e confirm igual a %q", a.App, h.PreInstall, h.PostInstall, a.App)
+	}
+	return nil
+}
+
 // installOptions monta o install com os hooks do dokk.yml de a.Dir.
 func (s *mcpServer) installOptions(a toolArgs, pw *progressWriter) (client.InstallOptions, error) {
 	cfg, err := client.FindConfig(a.Dir)
@@ -773,12 +829,12 @@ func (s *mcpServer) installOptions(a toolArgs, pw *progressWriter) (client.Insta
 	}, err
 }
 
-func installText(r client.InstallResult) string {
+func installText(r client.InstallResult, on string) string {
 	from := r.FromVersion
 	if from == "" {
 		from = r.FromImage
 	}
-	t := fmt.Sprintf("%s: %s → %s, healthy.", r.App, from, r.Image)
+	t := fmt.Sprintf("%s: %s → %s, healthy.", on, from, r.Image)
 	if r.Action == "rollback" {
 		t = "Rollback de " + t
 	}

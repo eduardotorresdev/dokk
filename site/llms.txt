@@ -56,7 +56,9 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 ## Rules for agents
 
 - Do not create a release or install unless the user asked for it. Confirm the app and the version before installing in production.
-- Never pass `skip_hooks` (CLI `--no-hooks`) unless the user explicitly asks: hooks such as a database backup before install would be skipped.
+- Never pass `skip_hooks` (CLI `--no-hooks`) unless the user explicitly asks: hooks such as a database backup before install would be skipped. When the app has hooks, `skip_hooks` is refused without `confirm` set to the app name (the CLI asks for the app name or `--yes`).
+- Every tool refuses a parameter it does not have (for example `environment` instead of `env`) with an error naming it, and nothing is applied. The HTTP API does the same for unknown JSON fields on the app, environment and network routes (`400`). Tool answers that change something name the environment they acted on (`web/qa`).
+- Removing an app or an environment keeps its named volumes on the server, with the data. To delete them, run `docker volume rm <name>` on the server.
 - `exec` runs inside the app's container, never on the host. `mode: "enter"` (default) uses a running container; `mode: "run"` starts a throwaway one from the app's image.
 - Registry login belongs to the machine (`docker login ghcr.io`, `podman login registry.gitlab.com`). When a push is refused, the error names the command to run.
 - Errors say what to do next (for example "call the login tool with the panel url"). Read them before retrying.
@@ -71,14 +73,14 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 | `app_status` | `app`, `env?` | Image, version, commit, URL, processes, checks, running action |
 | `list_releases` | `app`, `env?` | Releases of the linked repo (GitHub or GitLab) |
 | `list_versions` | `app`, `env?` | Deploy history of the environment, with the ids `rollback_release` takes as `version_id` |
-| `create_release` | `app`, `dir`, `bump?`, `version?`, `notes?`, `install?`, `prerelease?`, `builder?`, `image?`, `platform?`, `skip_hooks?` | Version → commit on remote? → build + push (linux/amd64) → tag + release → optional install |
-| `install_release` | `app`, `tag`, `env?`, `dir?`, `skip_hooks?` | Install a tag of the app's image with hooks, wait until healthy |
-| `rollback_release` | `app`, `version?` (registry tag), `version_id?` (history id), `env?`, `dir?`, `skip_hooks?` | Install a previous version with hooks (`ACTION=rollback`) |
+| `create_release` | `app`, `dir`, `env?`, `bump?`, `version?`, `notes?`, `install?`, `prerelease?`, `builder?`, `image?`, `platform?`, `skip_hooks?` (+ `confirm`) | Version → commit on remote? → build + push (linux/amd64) → tag + release → optional install |
+| `install_release` | `app`, `tag`, `env?`, `dir?`, `skip_hooks?` (+ `confirm`) | Install a tag of the app's image with hooks, wait until healthy |
+| `rollback_release` | `app`, `version?` (registry tag), `version_id?` (history id), `env?`, `dir?`, `skip_hooks?` (+ `confirm`) | Install a previous version with hooks (`ACTION=rollback`) |
 | `build_log` | `app`, `id`, `env?` | Log of a build/deploy |
 | `app_logs` | `app`, `env?`, `lines?` | Last lines of the runtime log (default 200) |
 | `start_app` / `stop_app` / `restart_app` | `app`, `env?` | Run the action and wait (start/restart: until healthy) |
 | `exec` | `app`, `command` (string → `sh -c`, or argv list), `env?`, `mode?`, `process?` | Command inside the app's container |
-| `list_envs` / `create_env` / `remove_env` | `app` (+ the environment for create/remove) | Environments of an app; a new one has no domain |
+| `list_envs` / `create_env` / `remove_env` | `app` (+ `env` for create/remove; remove also requires `confirm` = `<app>-<env>`) | Environments of an app; a new one has no domain. Removing keeps named volumes on the server (`docker volume rm <name>` there deletes the data) |
 | `list_networks` / `create_network` / `remove_network` | (the network for create/remove) | Shared networks |
 | `connect_network` / `disconnect_network` | the network, `app`, `env?` | Put an app environment on a shared network, or take it off |
 | `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |
@@ -162,6 +164,8 @@ curl -fsS -X POST "$DOKK_URL/api/apps" -H "Authorization: Bearer $DOKK_TOKEN" -H
   -d '{"name":"pg","port":5432,"env":{"POSTGRES_PASSWORD":"…"}}'
 
 # 2. volume, before the first start
+# (dokk creates directories under /var/lib/dokk/storage; any other host path
+#    must exist already, `mkdir -p` it on the server, or use a named volume: pgdata:/var/lib/…)
 dokk mounts set pg /var/lib/dokk/storage/pg/data:/var/lib/postgresql/data
 
 # 3. first deploy
@@ -182,7 +186,7 @@ dokk domains set web web.apps.example.com
 ```
 
 - `POST /api/apps` body: `name`, `image?`, `port?`, `env?` (the variables). The app is created with no domain. With `image` it deploys right away; without it, deploy later with `POST /api/apps/{name}/deploy` `{"image":"repo:tag"}`. Creating without an image lets you set volumes and restore data before the first start.
-- One variable later: `PUT /api/apps/{name}/config/{key}` with `{"value":"…"}`; remove with `DELETE /api/apps/{name}/config/{key}`; read with `GET /api/apps/{name}/config`. Both writes answer `202` with an action: Swarm recreates the containers on every variable change, so poll `GET /api/apps/{name}` until `action.running` is false. If the new containers fail, Swarm rolls back, `action.error` says so, the old value stays and the failed attempt shows in the deploy history (kind `config`, variable name only). There is no "save without restart".
+- One variable later: `PUT /api/apps/{name}/config/{key}` with `{"value":"…"}`; remove with `DELETE /api/apps/{name}/config/{key}`; read with `GET /api/apps/{name}/config`. Both writes answer `202` with an action: Swarm recreates the containers on every variable change, so poll `GET /api/apps/{name}` until `action.running` is false. What happens next depends on the app's state before the change. (1) It was running and does not come up with the new value: `action.error` says so, the value is NOT kept, the previous version is running again, and the failed attempt shows in the deploy history (kind `config`, variable name only). (2) It was already down (replicas requested, no task running): the value is stored even if the app stays down, so an app that needs two variables can be fixed one at a time; if it is still down the action ends with an error saying the value was stored, and the attempt goes to the history; if it comes up the action succeeds. (3) It is stopped (or never deployed): the value is stored without being tried and `action.note` says so; a later start that fails reports that the app did not come up. There is no "save without restart".
 - Volumes over the API: `PUT /api/apps/{name}/mounts` with `{"mounts":[{"host":"/abs/path","container":"/abs/path","readonly":false}]}` (replaces the list). `host` is an absolute path on the server or a Docker volume name.
 - Use the same major version of the database image as the old service (`dokku <db>:info`).
 - Later versions of the image: `dokk install <app> <tag>`; history and going back: `dokk versions <app>`, `dokk rollback <app> --version <id>`.

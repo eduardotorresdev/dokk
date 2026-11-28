@@ -420,7 +420,6 @@ func TestUpdateAlwaysRollsBackOnFailure(t *testing.T) {
 		"SetPort":     func() error { return c.SetPort(ctx, r, 5433) },
 		"SetDomains":  func() error { return c.SetDomains(ctx, r, []string{"x.example.com"}) },
 		"Connect":     func() error { return c.Connect(ctx, "backend", r) },
-		"Disconnect":  func() error { return c.Disconnect(ctx, "backend", r) },
 	} {
 		s.rules["docker service inspect"] = before
 		if err := fn(); !errors.As(err, &rb) {

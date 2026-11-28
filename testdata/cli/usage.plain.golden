@@ -2,5 +2,5 @@
 # stderr
 
  ✗ Uso incorreto
-   uso: dokk install <app> <tag> [--env <amb>] [--no-hooks] [--json]
+   uso: dokk install <app> <tag> [--env <amb>] [--dir <repo>] [--no-hooks [--yes]] [--json]
 
