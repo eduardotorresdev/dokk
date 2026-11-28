@@ -32,7 +32,7 @@ dokk is one Go binary with the UI embedded. Run it on a server and you get:
 - **Deploy from Docker images.** Public images directly, private ones after a registry login (Docker Hub, GHCR, GitLab, self-hosted). Install any published tag from the Versions tab.
 - **Environments.** `prod` by default, plus `qa`, `staging`… each with its own vars, domains, version, history, certificate and network.
 - **Domains and HTTPS.** Caddy issues and renews Let's Encrypt certificates on its own. Custom certificates are set from the CLI, the API or the MCP; the panel has no screen for them.
-- **Users and permissions.** The first admin is created on first run and invites the others: admins, or members who only see the apps shared with them, to view or to operate (see [Users and permissions](#users-and-permissions)).
+- **Users and permissions.** The first admin is created on first run and invites the others: admins, or members who only see the apps shared with them, to view or to operate. Two-factor authentication is optional per user, and an admin can require it (see [Users and permissions](#users-and-permissions)).
 - **Three languages.** English, Español, Português (BR).
 
 Each app is a Swarm service on one node; there is no multi-node scheduling. Deploy methods other than Docker image (git push, Dockerfile, buildpacks) are coming soon.
@@ -236,13 +236,26 @@ An app that was not shared is invisible to the member: it is missing from the li
 - **Invite.** Settings → Users → Invite: choose the role and, for a member, the level per app. dokk shows a link once; send it yourself (dokk sends no email). The link works once and expires in 7 days; only its hash is stored.
 - **Edit or remove.** An admin changes the role and the per-app access, or removes the user; both take effect on the next request. The last admin cannot be removed or demoted.
 - **API tokens** belong to the user who created them and can do what that user can do right now. Removing the user or changing their password revokes their tokens and sessions at once.
-- **Password.** Everyone changes their own in Settings (the current password is required). Nobody can reset someone else's password through the panel, the API or the MCP. If a password is lost, on the server:
+- **Password.** Everyone changes their own in Settings (the current password is required). Nobody can reset someone else's password or two-factor authentication through the panel, the API or the MCP (an admin can still remove the user). If a password or a second factor is lost, on the server:
 
 ```bash
 dokk user reset-password ana@example.com [--data /var/lib/dokk]   # prints a temporary password
+dokk user reset-2fa ana@example.com [--data /var/lib/dokk]        # removes the authenticator app, security keys and recovery codes
 ```
 
-Run it as the same system user as the panel (the file it rewrites, `users.json`, must stay readable by the panel). The running panel picks the change up without a restart.
+Run them as the same system user as the panel (the file they rewrite, `users.json`, must stay readable by the panel). Both end the user's sessions and API tokens, and the running panel picks the change up without a restart: the two sides write the file under the same lock.
+
+### Two-factor authentication
+
+Each user can turn on a second factor in Settings → Two-factor authentication; it is optional unless an admin requires it.
+
+- **Authenticator app (TOTP).** dokk shows a QR code and the same key as text; 2FA is only on after you type a code the app shows. From then on a correct password does not sign you in: it only leads to a second step that asks for the 6-digit code. Codes are accepted for the current 30-second step and the one before or after it, and a code that was already used is refused.
+- **Recovery codes.** Turning 2FA on shows 10 codes once; keep them somewhere safe. Each one replaces the app code a single time. Only their hashes are stored. "Generate new codes" replaces all of them.
+- **Security keys (WebAuthn).** With 2FA on you can add security keys and use one instead of the code at sign-in. Browsers only allow this when the panel is opened over **HTTPS with a domain name, or on `localhost`** (an SSH tunnel to `http://localhost:7070` works); it is not available when you open the panel by IP address, and the panel says so instead of offering it. A key only works on the host where it was registered.
+- **Changing it.** Generating new codes, adding or removing a key and turning 2FA off ask for your current password and a code (from the app or a recovery code). Turning it off removes the app, the keys and the codes.
+- **Requiring it.** Settings → Users → "Require two-factor authentication for everyone" (the admin turning it on must already have 2FA). A user without it can still sign in with the password, but lands on the setup screen and can do nothing else until 2FA is on; their API tokens are refused until then.
+- **Limits.** Wrong codes count against the same limiter as wrong passwords, per IP and per user (8 failures every 15 minutes), and starting again from the password does not clear it.
+- **Lost everything?** `dokk user reset-2fa <email>` on the server, as above. There is no other way to reset another user's 2FA.
 
 Users live in `<data>/users.json` (mode `0600`). An installation from before multiple users is migrated on start: the superuser in `auth.json` becomes the first admin with the same password, open sessions and API tokens keep working, and the old file is kept as `auth.json.migrated`.
 
@@ -324,6 +337,7 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 - The default bind is `127.0.0.1:7070`. The recommended way in is an SSH tunnel (`ssh -L 7070:127.0.0.1:7070 root@SERVER`).
 - If you expose it, put it behind a reverse proxy with TLS (nginx, Caddy, or a dokk app) and restrict with a firewall. Session cookies are marked `Secure` when the request arrives over HTTPS (directly or via `X-Forwarded-Proto: https`).
 - The first admin can only be created once, on first run. Choose strong passwords; failed logins are limited to 8 attempts per IP every 15 minutes.
+- Turn on [two-factor authentication](#two-factor-authentication), and require it from everyone if more people have access. The TOTP secret, the recovery codes and the QR code never appear in a URL or in the logs; the QR image is served only to the user who is enrolling.
 - Give members the lowest level that works: `operate` lets them read the app's variable values and run commands inside its containers. Sessions and tokens are tied to the user's password: changing it, or removing the user, revokes them immediately.
 - Registry credentials stay on the server and are never sent back to the browser.
 - Certificate private keys go in only (`dokk certs set` on the server, `PUT /api/apps/{name}/cert`, the MCP tool `set_cert`): accepted in the request body, stored as a `0600` file, never logged and never returned by any endpoint or tool.
@@ -350,6 +364,18 @@ make build-linux    # static linux/amd64 binary in bin/
 ```
 
 `dokk version`, the MCP `serverInfo.version` and `GET /api/host` (`version`) say which build is running: a release tag, or `git describe` from `make build`, or, with a plain `go build` in a regular clone, `dev+<commit>` (`-dirty` with uncommitted changes). Go does not stamp the commit in a `git worktree`, so build there with `make build`.
+
+### Dependencies
+
+dokk keeps third-party code to a minimum; every module below is in the binary for a stated reason.
+
+| Module | Why |
+| --- | --- |
+| `golang.org/x/sync` | `errgroup`, to collect the state of the services in parallel |
+| `rsc.io/qr` | The QR code of the TOTP enrollment, generated on the server (no external service sees the secret) |
+| `github.com/go-webauthn/webauthn` | WebAuthn security keys as a second factor. Parsing CBOR, COSE keys and attestation statements by hand is not safe |
+
+TOTP itself (RFC 6238) uses only the standard library. The rest comes in through `go-webauthn/webauthn` (`go mod why -m <module>` shows the path): `github.com/fxamacker/cbor/v2` and its `github.com/x448/float16` (CBOR decoding), `github.com/go-webauthn/x` (ASN.1, secp256k1 and certificate revocation helpers), `github.com/go-viper/mapstructure/v2` (decoding extension and metadata maps), `github.com/golang-jwt/jwt/v5` (signed FIDO metadata and SafetyNet attestation), `github.com/google/go-tpm` with `golang.org/x/sys` (TPM attestation format), `github.com/google/uuid` (authenticator AAGUIDs), `github.com/tinylib/msgp` and its `github.com/philhofer/fwd` (serialization the library generates for its own types) and `golang.org/x/crypto` (OCSP). The other lines in `go.sum` are only needed by the tests of those modules and are not compiled in.
 
 ## CLI and MCP
 
@@ -386,10 +412,10 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (an API token, `dokk_...`) instead of log
 | `dokk mounts set <app> [host:container[:ro]…] [--env e]` | `set_mounts {app, mounts, env?}` | Replaces the environment's volumes (recreates the container) |
 | `dokk certs set <app> --cert <file> --key <file>` / `certs remove <app>` / `certs show <app>`, each with `[--env e] [--data <dir>]` | `set_cert {app, cert_file, key_file, env?}` / `remove_cert` / `show_cert` | Custom certificate (see [HTTPS](#https-and-certificates)). The CLI command runs on the server; the tools go through the API |
 | `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)); not the app's variables |
-| `dokk user reset-password <email> [--data <dir>]` | none, on purpose | On the server only: sets a temporary password and revokes the user's sessions and tokens (see [Users and permissions](#users-and-permissions)) |
+| `dokk user reset-password <email> [--data <dir>]` / `user reset-2fa <email> [--data <dir>]` | none, on purpose | On the server only: sets a temporary password, or removes the user's two-factor authentication; both revoke the user's sessions and tokens (see [Users and permissions](#users-and-permissions)) |
 | `dokk help` | `tools/list` | List of commands |
 
-Everything the CLI does has an MCP tool; the only commands without one are those about this machine (`logout`, `whoami`, `config list`, `version`, `help` and `mcp` itself) and `user reset-password`, which is a security boundary. The CLI and the MCP act with the permissions of the user who owns the token. Creating an app and editing its environment variables is done in the panel (or the HTTP API); neither the CLI nor the MCP has a command for them. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
+Everything the CLI does has an MCP tool; the only commands without one are those about this machine (`logout`, `whoami`, `config list`, `version`, `help` and `mcp` itself) and `user reset-password` / `user reset-2fa`, which are a security boundary. The CLI and the MCP act with the permissions of the user who owns the token. Creating an app and editing its environment variables is done in the panel (or the HTTP API); neither the CLI nor the MCP has a command for them. Per-app commands take `--env <env>` after the command (default `prod`); MCP app tools take an optional `env`. Everything that lists or shows something takes `--json` for scripts. On an interactive terminal the CLI uses colors, spinners and boxes; when piped, in CI (`CI=true`), with `NO_COLOR` or `TERM=dumb` it prints plain text with timestamps. The MCP server never prints colors: tool results are plain text, with ANSI stripped from logs and command output, and errors say what to do next.
 
 `dokk release` flags: `--app`, `--bump patch|minor|major`, `--version`, `--dir`, `--notes`, `--install`, `--prerelease`, `--image` (override the image repository), `--platform`, `--builder`, `--no-hooks`, `--json`. It needs `git` and a builder (docker buildx or podman, see [Builder](#builder)) logged in to the app's registry, an app that deploys from an image and is linked to a GitHub or GitLab repository (see [Git providers](#git-providers-github-and-gitlab)). A non-zero exit code means failure.
 

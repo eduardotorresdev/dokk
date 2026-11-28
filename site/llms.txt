@@ -78,11 +78,12 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 ## Users and permissions
 
 - The token you use (`dokk login`, `DOKK_TOKEN`) belongs to one user and can do exactly what that user can do now. Roles: `admin` (everything) or `member` with a per-app level, valid for all environments of the app: `view` (status, logs, build logs, versions, domains, networks, variable names) or `operate` (also variable values and edits, deploy/install/rollback, start/stop/restart, exec, domains, port).
-- `GET /api/session` answers `{id, name, email, role, apps}`; for a member `apps` maps each shared app to `view` or `operate`.
+- `GET /api/session` answers `{id, name, email, role, apps, twoFactor, factors, mustEnroll}`; for a member `apps` maps each shared app to `view` or `operate`. `twoFactor` says whether the user has two-factor authentication, `factors` lists `totp` and `webauthn`, and `mustEnroll` is true when an admin requires 2FA and the user has not set it up yet.
 - An app that is not shared with the user answers `404 app not found`, the same as an app that does not exist, and is absent from `list_apps`, links and networks. Do not conclude that an app is missing from the server: ask the user whether they have access.
 - `403` means the user sees the app but the level is not enough (`view` trying to change something), or the route is admin only. Admin only: create/rename/remove apps, environments, volumes (`set_mounts`), networks (create/remove/connect/disconnect), certificates, registries, GitHub/GitLab and repository link, language preference, onboarding, users and invitations. Do not retry: tell the user which permission is missing.
 - With `view`, `GET /api/apps/{name}/config` returns the variable names with `null` values.
-- Users, invitations and passwords are managed by people in the panel (Settings). There is no tool for them, and a lost password is reset only on the server with `dokk user reset-password <email>`. Changing a password or removing a user revokes that user's tokens: a `401` after that means sign in again.
+- Users, invitations, passwords and two-factor authentication are managed by people in the panel (Settings). There is no tool for them, and a lost password or second factor is reset only on the server with `dokk user reset-password <email>` or `dokk user reset-2fa <email>`. Changing a password, resetting 2FA or removing a user revokes that user's tokens: a `401` after that means sign in again.
+- Two-factor authentication (optional per user; an admin can require it): an authenticator app (TOTP), 10 single-use recovery codes and, over HTTPS with a domain name or on `localhost` (not by IP address), WebAuthn security keys. It only changes the browser sign-in: API tokens keep working without a second step. The exception is required 2FA: while the token's owner has not set 2FA up, the token is refused with `401`. Tell the user to sign in to the panel and finish the setup; do not retry.
 
 ## MCP tools
 
@@ -261,9 +262,7 @@ Keep the old apps stopped, not destroyed, until the user confirms. Removing them
 - Single node only: one server, no multi-node scheduling.
 - Apps with a volume update stop-first: a few seconds of downtime on each deploy (apps without a volume deploy without downtime).
 - Registry logins, the repository link of each app (GitHub/GitLab) and `dokk.yml` hooks that call `dokku` or assume the old service names: sign in again, link again in the app's Settings tab, review the hooks.
-- Users, API tokens and 2FA of the old installation: not covered by this guide yet. Assume the superuser and the API tokens (CI `DOKK_TOKEN`, saved `dokk login` credentials) must be created again on a new server.
-
-<!-- TODO(revisar após a Fase 3): usuários, tokens e 2FA na migração -->
+- Users, API tokens and 2FA are not migrated: on a new server create the first admin, invite the others, let each one turn on two-factor authentication again and create new API tokens (CI `DOKK_TOKEN`, saved `dokk login` credentials).
 
 ## More
 
