@@ -70,8 +70,13 @@ func TestDerivedNamesDoNotCollide(t *testing.T) {
 }
 
 func TestUpdateOrder(t *testing.T) {
-	if updateOrder(0) != "start-first" || updateOrder(1) != "stop-first" {
+	if updateOrder(0, 0) != "start-first" || updateOrder(1, 0) != "stop-first" || updateOrder(0, 1) != "stop-first" {
 		t.Fatal("ordem errada")
+	}
+	// Porta publicada no host: dois serviços não a dividem; start-first deixava a
+	// troca pendurada ("no suitable node"), então é stop-first.
+	if got := strings.Join(createArgs(Spec{Ref: Ref{"web", "prod"}, Image: "nginx:1", Ports: []string{"8080:80"}}), " "); !strings.Contains(got, "--update-order stop-first") || !strings.Contains(got, "--rollback-order stop-first") {
+		t.Errorf("porta no host: %s", got)
 	}
 	with := strings.Join(createArgs(Spec{Ref: Ref{"db", "prod"}, Image: "postgres:16", Mounts: []Mount{{Host: "pgdata", Container: "/var/lib/postgresql/data"}}}), " ")
 	without := strings.Join(createArgs(Spec{Ref: Ref{"web", "prod"}, Image: "nginx:1"}), " ")

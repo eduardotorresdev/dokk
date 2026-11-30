@@ -118,9 +118,11 @@ type Spec struct {
 }
 
 // updateOrder: com volume o container antigo para antes (dois processos no
-// mesmo diretório de dados corrompem um banco); sem volume, start-first.
-func updateOrder(mounts int) string {
-	if mounts > 0 {
+// mesmo diretório de dados corrompem um banco), e com porta publicada no host
+// também (a task nova não acha nó: a porta do host está com a antiga e a troca
+// ficava pendurada); sem nenhum dos dois, start-first.
+func updateOrder(mounts, ports int) string {
+	if mounts > 0 || ports > 0 {
 		return "stop-first"
 	}
 	return "start-first"
@@ -144,8 +146,8 @@ func createArgs(s Spec) []string {
 		"--label", LabelApp + "=" + s.Ref.App, "--label", LabelEnv + "=" + s.Ref.Env,
 		"--network", s.Ref.Network(),
 		"--replicas", strconv.Itoa(s.Replicas),
-		"--update-order", updateOrder(len(s.Mounts)), "--update-failure-action", "rollback", "--update-monitor", updateMonitor,
-		"--rollback-order", updateOrder(len(s.Mounts)),
+		"--update-order", updateOrder(len(s.Mounts), len(s.Ports)), "--update-failure-action", "rollback", "--update-monitor", updateMonitor,
+		"--rollback-order", updateOrder(len(s.Mounts), len(s.Ports)),
 	}
 	for _, k := range sortedKeys(s.Labels) {
 		args = append(args, "--label", k+"="+s.Labels[k])
@@ -336,7 +338,7 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 		argv = append(argv, "--update-failure-action", "rollback")
 	}
 	if !contains(args, "--update-order") {
-		order := updateOrder(len(before.Spec.TaskTemplate.ContainerSpec.Mounts))
+		order := updateOrder(len(before.Spec.TaskTemplate.ContainerSpec.Mounts), len(portsOf(before)))
 		argv = append(argv, "--update-order", order, "--rollback-order", order)
 	}
 	argv = append(argv, args...)
@@ -933,7 +935,7 @@ func (c *Client) SetMounts(ctx context.Context, r Ref, mounts []Mount) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"--update-order", updateOrder(len(mounts)), "--rollback-order", updateOrder(len(mounts))}
+	args := []string{"--update-order", updateOrder(len(mounts), len(portsOf(s))), "--rollback-order", updateOrder(len(mounts), len(portsOf(s)))}
 	// O docker aplica os --mount-add antes dos --mount-rm: tirar o destino que
 	// está sendo trocado deixaria o serviço SEM o volume (um banco subiria
 	// vazio). O --mount-add no mesmo destino já substitui o antigo.
@@ -1126,7 +1128,7 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 	}
 	for i, env := range envs {
 		from, next, sp := Ref{app, env}, Ref{to, env}, specs[i]
-		stopFirst := len(sp.Mounts) > 0
+		stopFirst := len(sp.Mounts) > 0 || len(sp.Ports) > 0 // porta do host: dois serviços não a dividem
 		if stopFirst {
 			if err := c.stopService(ctx, from); err != nil {
 				return err

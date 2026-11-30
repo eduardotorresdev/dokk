@@ -57,10 +57,11 @@ func (e *InterruptedError) Error() string {
 
 // candidateSpec aplica a before os argumentos de um `service update`. ok =
 // false quando não dá (ou não deve) haver candidato: volume (dois processos
-// no mesmo diretório de dados), zero réplicas ou um argumento desconhecido.
+// no mesmo diretório de dados), porta publicada no host (a do candidato e a do
+// serviço colidiriam), zero réplicas ou um argumento desconhecido.
 func candidateSpec(before service, nets map[string]string, args []string) (sp Spec, ok bool) {
-	if len(before.Spec.TaskTemplate.ContainerSpec.Mounts) > 0 {
-		return sp, false
+	if len(before.Spec.TaskTemplate.ContainerSpec.Mounts) > 0 || len(portsOf(before)) > 0 {
+		return sp, false // porta publicada no host: a troca é stop-first, sem candidato
 	}
 	sp = specOf(before, nets)
 	sp.Image = before.Spec.TaskTemplate.ContainerSpec.Image

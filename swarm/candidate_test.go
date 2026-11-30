@@ -186,6 +186,23 @@ func TestCandidateSpec(t *testing.T) {
 	if _, ok := candidateSpec(svc, nil, []string{"--replicas", "0"}); ok {
 		t.Fatal("parar não tem candidato")
 	}
+	hostPort := svc
+	hostPort.Spec.EndpointSpec = &struct {
+		Ports []struct {
+			Protocol      string
+			TargetPort    uint32
+			PublishedPort uint32
+			PublishMode   string
+		}
+	}{Ports: []struct {
+		Protocol      string
+		TargetPort    uint32
+		PublishedPort uint32
+		PublishMode   string
+	}{{"tcp", 80, 8080, "host"}}}
+	if _, ok := candidateSpec(hostPort, nil, []string{"--force"}); ok {
+		t.Fatal("porta publicada no host não tem candidato (a troca é stop-first)")
+	}
 	if _, ok := candidateSpec(svc, nil, []string{"--mount-add", "type=volume,source=v,target=/d"}); ok {
 		t.Fatal("volume não tem candidato")
 	}

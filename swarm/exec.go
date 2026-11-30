@@ -3,6 +3,8 @@ package swarm
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -49,6 +51,7 @@ func (c *Client) Exec(ctx context.Context, mode string, r Ref, process string, c
 	if len(cmd) == 0 {
 		return ExecResult{}, errors.New("comando vazio")
 	}
+	id := randomID()
 	if mode == "run" {
 		s, err := c.get(ctx, r)
 		if err != nil {
@@ -62,20 +65,39 @@ func (c *Client) Exec(ctx context.Context, mode string, r Ref, process string, c
 			return ExecResult{}, err
 		}
 		args, env := runArgs(specOf(s, nets), cmd)
-		return runCapped(ctx, env, "docker", args)
+		// Nome próprio: se o exec for cancelado, o container é removido (o
+		// docker run, sozinho, o deixaria rodando até o comando acabar).
+		name := "dokk-exec-" + id
+		args = append([]string{"run", "--name", name}, args[1:]...)
+		res, err := runCapped(ctx, env, "docker", args)
+		if ctx.Err() != nil {
+			c.Runner.Run(context.WithoutCancel(ctx), "docker", "rm", "-f", name)
+		}
+		return res, err
 	}
 	out, err := c.Runner.Run(ctx, "docker", "ps", "-q", "--filter", "label=com.docker.swarm.service.name="+r.Service(), "--filter", "status=running")
 	if err != nil {
 		return ExecResult{}, err
 	}
-	id, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	if id == "" {
+	cid, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	marker := id
+	if cid == "" {
 		if _, err := c.get(ctx, r); err != nil {
 			return ExecResult{}, err
 		}
 		return ExecResult{}, &DeployFailedError{Service: r.Service(), Message: "no running task"}
 	}
-	return runCapped(ctx, nil, "docker", append([]string{"exec", id}, cmd...))
+	res, err := runCapped(ctx, nil, "docker", append([]string{"exec", "-e", "DOKK_EXEC=" + marker, cid}, cmd...))
+	if ctx.Err() != nil {
+		killMarked(marker)
+	}
+	return res, err
+}
+
+func randomID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // runArgs monta o docker run de um comando avulso. As variáveis vão pelo

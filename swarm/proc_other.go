@@ -8,3 +8,5 @@ import "os/exec"
 func ownGroup(*exec.Cmd) {}
 
 func Flock(string) (func(), error) { return func() {}, nil }
+
+func killMarked(string) int { return 0 }
