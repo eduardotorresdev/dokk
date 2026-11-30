@@ -130,8 +130,17 @@ func errMsg(lang string, err error) string {
 		verNF  *swarm.VersionNotFoundError
 		logPol *swarm.InvalidLogPolicyError
 		logCur *swarm.InvalidLogCursorError
+		intr   *swarm.InterruptedError
+		closed *swarm.PortClosedError
 	)
 	switch {
+	case errors.As(err, &closed):
+		return msgLang(lang, "err.portNotOpen", closed.Port)
+	case errors.As(err, &intr):
+		if intr.Swapping {
+			return msgLang(lang, "err.interruptedSwap")
+		}
+		return msgLang(lang, "err.interrupted")
 	case errors.As(err, &stored):
 		return msgLang(lang, "err.configStoredDown", strings.Join(stored.Keys, " "), stored.Message)
 	case errors.As(err, &domUse):
@@ -206,7 +215,8 @@ func errStatus(err error) int {
 	for status, target := range map[int][]any{
 		http.StatusNotFound:            {new(*swarm.EnvNotFoundError), new(*swarm.NetworkNotFoundError), new(*swarm.VersionNotFoundError)},
 		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError), new(*swarm.DomainInUseError)},
-		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
+		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.PortClosedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
+		http.StatusServiceUnavailable:  {new(*swarm.InterruptedError)},
 		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
 	} {
 		for _, t := range target {
@@ -249,6 +259,13 @@ func hostReasonKey(code string) string {
 
 var catalog = map[string]map[string]string{
 	langEN: {
+		"err.portNotOpen":             "port %d is not open in the running app; the port was not changed",
+		"err.appBeingRemoved":         "an app with this name is being removed; try again in a few seconds",
+		"err.envBeingRemoved":         "an environment with this name is being removed; try again in a few seconds",
+		"err.shuttingDown":            "the panel is restarting; try again in a few seconds",
+		"err.interrupted":             "the panel shut down before the switch; the running version was not touched",
+		"err.interruptedSwap":         "the panel shut down during the switch; the Swarm finishes it and the history gets the result when the panel is back",
+		"note.shuttingDown":           "the panel is restarting",
 		"err.configSetFailed":         "could not save the variable(s) %s",
 		"err.registryStatus":          "the registry answered %s",
 		"err.registryLoginFailed":     "login to %s failed",
@@ -365,6 +382,13 @@ var catalog = map[string]map[string]string{
 		"joblog.done":                 "Configuration complete",
 	},
 	langES: {
+		"err.portNotOpen":             "el puerto %d no está abierto en la app en ejecución; el puerto no se cambió",
+		"err.appBeingRemoved":         "una app con ese nombre se está eliminando; inténtalo de nuevo en unos segundos",
+		"err.envBeingRemoved":         "un entorno con ese nombre se está eliminando; inténtalo de nuevo en unos segundos",
+		"err.shuttingDown":            "el panel se está reiniciando; inténtalo de nuevo en unos segundos",
+		"err.interrupted":             "el panel se apagó antes del cambio; la versión en ejecución no se tocó",
+		"err.interruptedSwap":         "el panel se apagó durante el cambio; el Swarm lo termina y el historial recibe el resultado cuando el panel vuelve",
+		"note.shuttingDown":           "el panel se está reiniciando",
 		"err.configSetFailed":         "no se pudieron guardar las variables %s",
 		"err.registryStatus":          "el registry respondió %s",
 		"err.registryLoginFailed":     "falló el inicio de sesión en %s",
@@ -481,6 +505,13 @@ var catalog = map[string]map[string]string{
 		"joblog.done":                 "Configuración completada",
 	},
 	langPT: {
+		"err.portNotOpen":             "a porta %d não está aberta na app no ar; a porta não foi trocada",
+		"err.appBeingRemoved":         "uma app com esse nome está sendo removida; tente de novo em alguns segundos",
+		"err.envBeingRemoved":         "um ambiente com esse nome está sendo removido; tente de novo em alguns segundos",
+		"err.shuttingDown":            "o painel está reiniciando; tente de novo em alguns segundos",
+		"err.interrupted":             "o painel desligou antes da troca; a versão no ar não foi tocada",
+		"err.interruptedSwap":         "o painel desligou durante a troca; o Swarm termina e o histórico recebe o resultado quando o painel volta",
+		"note.shuttingDown":           "o painel está reiniciando",
 		"err.configSetFailed":         "não foi possível salvar as variáveis %s",
 		"err.registryStatus":          "o registry respondeu %s",
 		"err.registryLoginFailed":     "o login em %s falhou",

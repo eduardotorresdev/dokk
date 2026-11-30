@@ -19,6 +19,7 @@ import (
 
 const (
 	execTimeout   = 5 * time.Minute
+	execGrace     = 8 * time.Second // < os 10s que o desligamento dá às requisições
 	maxExecArgs   = 256
 	maxExecBody   = 64 << 10
 	maxLogLines   = 10000
@@ -57,7 +58,9 @@ func (a *auth) who(r *http.Request) string {
 	return "sessão"
 }
 
-func execRoutes(mux *http.ServeMux, a *auth, lookup appLookup, run execFunc) {
+// stopping acaba quando o painel começa a desligar: o exec em curso tem
+// execGrace para terminar e depois é interrompido com um aviso.
+func execRoutes(stopping context.Context, mux *http.ServeMux, a *auth, lookup appLookup, run execFunc) {
 	mux.HandleFunc("POST /api/apps/{name}/exec", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)
 		if !ok {
@@ -95,11 +98,16 @@ func execRoutes(mux *http.ServeMux, a *auth, lookup appLookup, run execFunc) {
 		// Cancelado se o cliente desconectar (contexto da requisição).
 		ctx, cancel := context.WithTimeout(r.Context(), execTimeout)
 		defer cancel()
+		defer context.AfterFunc(stopping, func() { time.AfterFunc(execGrace, cancel) })()
 		start := time.Now()
 		log.Printf("exec: %s em %s (%s %s): %q", a.who(r), name, body.Mode, body.Process, cmd)
 		res, err := run(ctx, body.Mode, app.Ref(), body.Process, cmd)
 		if err != nil {
 			log.Printf("exec: %s em %s falhou após %v: %v", a.who(r), name, time.Since(start).Round(time.Millisecond), err)
+			if stopping.Err() != nil {
+				writeError(w, r, http.StatusServiceUnavailable, "err.shuttingDown")
+				return
+			}
 			if ctx.Err() == context.DeadlineExceeded {
 				writeError(w, r, http.StatusGatewayTimeout, "err.execTimeout")
 				return

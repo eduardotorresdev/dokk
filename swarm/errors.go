@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -89,6 +90,16 @@ type DeployRolledBackError struct {
 
 func (e *DeployRolledBackError) Error() string {
 	return "deploy of " + e.Service + " rolled back: " + e.Message
+}
+
+// PortClosedError: a porta pedida não está aberta na app no ar; nada mudou.
+type PortClosedError struct {
+	Service string
+	Port    int
+}
+
+func (e *PortClosedError) Error() string {
+	return fmt.Sprintf("port %d is not open in %s; the port was not changed", e.Port, e.Service)
 }
 
 // DeployFailedError: as tasks não subiram (sem versão anterior para voltar).

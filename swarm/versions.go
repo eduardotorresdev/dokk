@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -35,6 +36,9 @@ type Deploy struct {
 	FinishedAt time.Time `json:"finished-at"`
 	Log        string    `json:"log,omitempty"`
 	By         string    `json:"by,omitempty"` // quem pediu (WithActor)
+	// Pending: o painel desligou no meio da troca e o Swarm a terminou
+	// sozinho; ReconcileHistory grava o resultado real na subida seguinte.
+	Pending bool `json:"pending,omitempty"`
 }
 
 type actorKey struct{}
@@ -198,4 +202,85 @@ func (c *Client) BuildLog(r Ref, id string) (string, error) {
 		}
 	}
 	return "", os.ErrNotExist
+}
+
+// interrupted: a troca ficou com o Swarm quando o painel desligou.
+func interrupted(err error) bool {
+	var ie *InterruptedError
+	return errors.As(err, &ie) && ie.Swapping
+}
+
+// ReconcileHistory acerta, na subida, os registros de trocas que o painel
+// deixou com o Swarm ao desligar (Pending): espera cada rollout terminar e
+// grava o resultado real. Uma troca que deu certo some do histórico quando é
+// de um tipo que só registra falha (config, start, restart).
+func (c *Client) ReconcileHistory(ctx context.Context) {
+	if c.DataDir == "" {
+		return
+	}
+	c.histMu.Lock()
+	h, err := c.loadHistory()
+	c.histMu.Unlock()
+	if err != nil {
+		return
+	}
+	for svc, list := range h {
+		for _, d := range list {
+			if d.Pending {
+				go c.settlePending(ctx, svc, d)
+			}
+		}
+	}
+}
+
+func (c *Client) settlePending(ctx context.Context, svc string, d Deploy) {
+	ok, note := false, "the switch never reached the Swarm; nothing changed"
+	deadline := time.Now().Add(deployTimeout)
+	for {
+		s, found, err := c.inspect(ctx, svc)
+		if err == nil {
+			u := s.UpdateStatus
+			if !found {
+				note = "the environment no longer exists"
+				break
+			}
+			if u == nil || u.StartedAt == nil || u.StartedAt.Before(d.StartedAt) {
+				break
+			}
+			if u.State == "completed" {
+				ok = true
+				break
+			}
+			if u.State != "updating" && u.State != "rollback_started" {
+				note = "the Swarm rolled back: " + u.Message
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			note = "the Swarm had not finished the switch"
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(waitPoll):
+		}
+	}
+	c.editHistory(func(h map[string][]Deploy) {
+		list := h[svc]
+		for i := range list {
+			if list[i].ID != d.ID {
+				continue
+			}
+			switch {
+			case ok && (d.Kind == "config" || d.Kind == "start" || d.Kind == "restart"):
+				h[svc] = slices.Delete(list, i, i+1)
+			case ok:
+				list[i].Status, list[i].Log, list[i].Pending = "succeeded", "", false
+			default:
+				list[i].Log, list[i].Pending = list[i].Log+"; "+note, false
+			}
+			return
+		}
+	})
 }

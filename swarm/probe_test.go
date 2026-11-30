@@ -72,8 +72,9 @@ func TestInstallPassesWhenPortOpens(t *testing.T) {
 }
 
 // Sem domínio, sem porta configurada ou sem o Caddy na rede (domínio
-// ignorado por conflito): não sonda e nunca falha por causa da porta. Update
-// só de label (porta, domínios) não sonda.
+// ignorado por conflito): não sonda e nunca falha por causa da porta. A troca
+// de porta de uma app servida confere a porta nova antes (ver
+// TestSetPortRefusesClosedPort).
 func TestProbeOnlyWhenServed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		labels map[string]string
@@ -91,11 +92,12 @@ func TestProbeOnlyWhenServed(t *testing.T) {
 			t.Errorf("%s: sondou: %v", name, s.calls)
 		}
 	}
-	c, s, r := probeFixture(t, served, `{"dokk-web-prod":{}}`)
+	// Troca de porta sem domínio: nada para conferir.
+	c, s, r := probeFixture(t, map[string]string{LabelPort: "8080"}, `{"dokk-web-prod":{}}`)
 	s.rules["docker exec dokk-caddy caddy"] = ""
 	must(t, c.SetPort(context.Background(), r, 9090))
 	if s.called("docker exec dokk-caddy nc") {
-		t.Fatalf("update só de label sondou: %v", s.calls)
+		t.Fatalf("troca de porta sem domínio sondou: %v", s.calls)
 	}
 }
 
@@ -111,7 +113,8 @@ func TestFirstDeployPortNeverOpens(t *testing.T) {
 	}
 }
 
-func init() { stableFor = 0 }
+// Os testes da troca rodam sem candidato (candidate_test.go cobre ele).
+func init() { stableFor, candidates = 0, false }
 
 // Imagem boa instalada sobre um serviço em laço de queda: uma task passando
 // por "Running" não basta, o sucesso só sai quando o Swarm dá o rollout por

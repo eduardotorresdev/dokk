@@ -22,26 +22,88 @@ type Action struct {
 	Step       string    `json:"step,omitempty"`
 	StartedAt  time.Time `json:"started-at"`
 	FinishedAt time.Time `json:"finished-at,omitzero"`
+
+	cancel context.CancelFunc // o desligamento do painel interrompe por aqui
 }
 
 type actionLog struct {
-	mu   sync.Mutex
-	last map[swarm.Ref]*Action
+	mu     sync.Mutex
+	last   map[swarm.Ref]*Action
+	closed bool // painel desligando: nenhuma ação nova
 }
 
 func newActions() *actionLog { return &actionLog{last: map[swarm.Ref]*Action{}} }
 
 // start registra a ação e a devolve (para o finish); nil se já houver outra
 // rodando no mesmo ambiente.
-func (l *actionLog) start(app swarm.Ref, name string) *Action {
+func (l *actionLog) start(app swarm.Ref, name string, cancel context.CancelFunc) *Action {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if a := l.last[app]; a != nil && a.Running {
+	if a := l.last[app]; l.closed || a != nil && a.Running {
 		return nil
 	}
-	a := &Action{Name: name, Running: true, StartedAt: time.Now()}
+	a := &Action{Name: name, Running: true, StartedAt: time.Now(), cancel: cancel}
 	l.last[app] = a
 	return a
+}
+
+func (l *actionLog) closing() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
+}
+
+// removing diz se a app (ou, com env, o ambiente) está sendo removida.
+func (l *actionLog) removing(app, env string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for r, a := range l.last {
+		if r.App == app && (env == "" || r.Env == env) && a.Running && a.Name == "destroy" {
+			return true
+		}
+	}
+	return false
+}
+
+// drain é o desligamento: recusa ações novas, interrompe já as que ainda
+// testam o candidato (nada mudou nelas; o candidato sai), espera as outras
+// até wait e interrompe as que sobrarem, dando a elas grace para gravar o
+// histórico. Uma troca interrompida fica com o Swarm (ver ReconcileHistory).
+func (l *actionLog) drain(wait, grace time.Duration) {
+	l.mu.Lock()
+	l.closed = true
+	l.mu.Unlock()
+	l.cancelRunning(func(a *Action) bool { return a.Step == swarm.StepCandidate })
+	until := func(d time.Duration) {
+		for end := time.Now().Add(d); l.running() > 0 && time.Now().Before(end); {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	until(wait)
+	l.cancelRunning(func(*Action) bool { return true })
+	until(grace)
+}
+
+func (l *actionLog) cancelRunning(match func(*Action) bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, a := range l.last {
+		if a.Running && a.cancel != nil && match(a) {
+			a.cancel()
+		}
+	}
+}
+
+func (l *actionLog) running() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, a := range l.last {
+		if a.Running {
+			n++
+		}
+	}
+	return n
 }
 
 // busy diz se algum ambiente da app tem ação rodando.

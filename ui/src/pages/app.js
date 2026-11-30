@@ -12,6 +12,13 @@ register({ en, es, "pt-BR": ptBR })
 // Ambiente aberto na página (?env=). prod não vai na URL: mantém as chaves de cache.
 // shortcut: estado do módulo, vale porque só há uma página de app montada por vez.
 let ENV = "prod"
+// Etapa da ação em andamento (swarm.Step*), como a barra de ação mostra.
+const STEP_LABEL = {
+    candidate: () => tr("app.actions.step.candidate"),
+    swap: () => tr("app.actions.step.swap"),
+    port: () => tr("app.actions.step.port"),
+}
+
 const ENV_NAME = /^[a-z0-9]{1,16}$/
 // URL da API desta app no ambiente aberto: caminho e query montados num lugar só.
 const appApi = (name, path = "", query = {}) => {
@@ -82,7 +89,7 @@ function appActions(name, data) {
         if (!data.app) return [skeleton(t.button({ type: "button", className: "btn", textContent: () => tr("app.actions.restart.submit") }))]
         if (action?.running) {
             return [t.button({ type: "button", className: "btn", disabled: true },
-                t.span({ className: "spinner" }), t.span({ textContent: () => action.step === "port" ? tr("app.actions.step.port") : actionRunningLabel(action.name) }))]
+                t.span({ className: "spinner" }), t.span({ textContent: () => action.step && STEP_LABEL[action.step] ? STEP_LABEL[action.step]() : actionRunningLabel(action.name) }))]
         }
         const off = data.app.checks.status === "suspended"
         return [
@@ -872,6 +879,7 @@ function logsPanel(name, data) {
         })
         events.onmessage = (e) => pending.push(JSON.parse(e.data))
         events.addEventListener("failure", (e) => pending.push({ text: `[dokk] ${JSON.parse(e.data)}`, system: true }))
+        events.addEventListener("shutdown", () => pending.push({ text: `[dokk] ${tr("app.events.shutdown")}`, system: true }))
     }
     // Troca de idioma: refaz a janela visível e os textos imperativos.
     const langWatch = watch(() => i18n.lang, () => {

@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -91,6 +92,19 @@ func main() {
 
 	actions := newActions()
 	client := swarm.NewClient(swarm.LocalRunner{}, *dataDir)
+	// Um dokk que morreu no meio de um deploy deixa o candidato para trás e,
+	// se morreu na troca, o registro do histórico em aberto.
+	if err := client.CleanCandidates(ctx); err != nil {
+		log.Printf("candidatos: %v", err)
+	}
+	go client.ReconcileHistory(ctx)
+	// O Caddyfile gerado por uma versão anterior é refeito com o desta (ex.:
+	// as tentativas de novo durante a troca de versão).
+	go func() {
+		if err := client.SyncProxy(ctx); err != nil {
+			log.Printf("proxy: %v", err)
+		}
+	}()
 	monitor := swarm.NewMonitor(client, *interval)
 	go monitor.Run(ctx)
 	// Os logs das apps vão para o disco enquanto o dokk roda.
@@ -167,6 +181,11 @@ func main() {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-ctx.Done():
+				// Painel desligando: avisa e fecha (o EventSource reconecta).
+				fmt.Fprint(w, "event: shutdown\ndata: {}\n\n")
+				flusher.Flush()
+				return
 			case <-changed:
 			case <-ping.C:
 				fmt.Fprint(w, ": ping\n\n")
@@ -216,7 +235,7 @@ func main() {
 	manifestRoutes(mux, gh, a, "")
 	gitlabRoutes(mux, gl, a)
 	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, exists)
-	execRoutes(mux, a, lookupApp(monitor), client.Exec)
+	execRoutes(ctx, mux, a, lookupApp(monitor), client.Exec)
 	oauthRoutes(mux, a, uiHandler(ui))
 	mux.HandleFunc("POST /api/setup", a.setup)
 	mux.HandleFunc("POST /api/login", a.login)
@@ -224,17 +243,33 @@ func main() {
 	mux.HandleFunc("GET /api/session", a.session)
 
 	srv := &http.Server{Addr: *addr, Handler: withBasePath(basePath, sameOrigin(a.middleware(mux)))}
+	// Desligamento (SIGTERM/SIGINT), em até ~30s: para de aceitar conexões e
+	// dá 10s às requisições em curso (eventos e exec fecham com aviso), recusa
+	// ações novas, interrompe as que testam um candidato e espera as outras
+	// (ver actionLog.drain). O histórico e os logs já vão para o disco a cada
+	// gravação.
+	var down sync.WaitGroup
+	down.Add(1)
 	go func() {
+		defer down.Done()
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
+		log.Printf("desligando: esperando as requisições e as ações em curso")
+		down.Add(1)
+		go func() {
+			defer down.Done()
+			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			srv.Shutdown(shutdown)
+		}()
+		actions.drain(25*time.Second, 4*time.Second)
 	}()
 
 	log.Printf("dokk ouvindo em http://%s%s/", *addr, basePath)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+	down.Wait()
+	log.Printf("dokk desligado")
 }
 
 // appRoutes registra as rotas das apps, dos ambientes e das redes. ctx é o
@@ -261,14 +296,17 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	// outra ação rodando no ambiente.
 	// lang é o idioma de quem disparou: o erro guardado na ação sai traduzido.
 	start := func(lang string, ref swarm.Ref, label string, fn func(context.Context) error) (*Action, bool) {
-		act := actions.start(ref, label)
+		// O contexto da ação não acaba com o do processo: no desligamento quem
+		// decide o que interromper é o actions.drain.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
+		act := actions.start(ref, label, cancel)
 		if act == nil {
+			cancel()
 			return nil, false
 		}
 		monitor.SetAction(ref, label)
 		monitor.Poke()
 		go func() {
-			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 			defer cancel()
 			// A etapa (ex.: conferindo a porta) aparece na ação, na hora.
 			pctx := swarm.WithProgress(actx, func(step string) {
@@ -289,6 +327,10 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	}
 	run := func(w http.ResponseWriter, r *http.Request, app swarm.Ref, label string, fn func(context.Context) error) {
 		a, ok := start(requestLang(r), app, label, fn)
+		if !ok && actions.closing() {
+			writeError(w, r, http.StatusServiceUnavailable, "err.shuttingDown")
+			return
+		}
 		if !ok {
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
@@ -335,6 +377,12 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			bad("err.invalidEnvName")
 			return
 		}
+		// Um destroy desse nome ainda rodando (o serviço pode já ter saído e a
+		// limpeza não): criar agora misturaria as duas apps.
+		if actions.removing(body.Name, "") {
+			writeError(w, r, http.StatusConflict, "err.appBeingRemoved")
+			return
+		}
 		exists, err := appExists(r.Context(), monitor, body.Name)
 		if err != nil {
 			writeErr(w, r, err)
@@ -344,8 +392,6 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			writeError(w, r, http.StatusConflict, "err.appExists")
 			return
 		}
-		// Um destroy desse nome ainda rodando (o serviço já saiu, a limpeza
-		// não): criar agora misturaria as duas apps.
 		if actions.busy(body.Name) {
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
@@ -635,7 +681,15 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		ref := swarm.Ref{App: name, Env: body.Name}
-		// O ambiente com esse nome pode estar no meio da remoção.
+		// O ambiente com esse nome (ou a app) pode estar no meio da remoção.
+		if actions.removing(ref.App, ref.Env) {
+			writeError(w, r, http.StatusConflict, "err.envBeingRemoved")
+			return
+		}
+		if actions.removing(ref.App, "") {
+			writeError(w, r, http.StatusConflict, "err.appBeingRemoved")
+			return
+		}
 		if a := actions.get(ref); a != nil && a.Running {
 			writeError(w, r, http.StatusConflict, "err.actionRunning")
 			return
@@ -974,10 +1028,16 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			fmt.Fprintf(w, "%sdata: %s\n\n", event, data)
 			flusher.Flush()
 		}
-		err := client.FollowLogs(r.Context(), app.Ref(), defaultLogTop,
+		fctx, stopFollow := context.WithCancel(r.Context())
+		defer stopFollow()
+		defer context.AfterFunc(ctx, stopFollow)()
+		err := client.FollowLogs(fctx, app.Ref(), defaultLogTop,
 			func(v swarm.LogView) { send("event: history\n", v) },
 			func(l swarm.LogLine) { send("", l) })
-		if err != nil && r.Context().Err() == nil {
+		switch {
+		case ctx.Err() != nil && r.Context().Err() == nil:
+			send("event: shutdown\n", msgLang(requestLang(r), "note.shuttingDown"))
+		case err != nil && r.Context().Err() == nil:
 			send("event: failure\n", errMsg(requestLang(r), err))
 		}
 	})

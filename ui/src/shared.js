@@ -279,6 +279,8 @@ export function subscribeApps(data, onApps) {
         onApps(JSON.parse(e.data))
     })
     events.addEventListener("failure", (e) => data.error = JSON.parse(e.data).error)
+    // Painel reiniciando: o stream fecha e o EventSource reconecta sozinho.
+    events.addEventListener("shutdown", () => { data.live = false; toast(tr("app.events.shutdown"), { kind: "error" }) })
     return () => events.close()
 }
 

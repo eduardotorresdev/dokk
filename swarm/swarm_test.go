@@ -104,11 +104,17 @@ func TestGenerateCaddyfile(t *testing.T) {
 
 api-qa.example.com {
 	tls /certs/api-qa.crt /certs/api-qa.key
-	reverse_proxy api-qa:80
+	reverse_proxy api-qa:80 {
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
 }
 
 web.example.com, www.example.com {
-	reverse_proxy web-prod:8080
+	reverse_proxy web-prod:8080 {
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
 }
 `
 	if got != want {

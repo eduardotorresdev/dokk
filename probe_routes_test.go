@@ -4,6 +4,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"dokk/swarm"
 )
@@ -19,7 +20,7 @@ func TestPortProbeMessageAndStep(t *testing.T) {
 		}
 	}
 	l, ref := newActions(), swarm.Ref{App: "web", Env: "prod"}
-	act := l.start(ref, "install")
+	act := l.start(ref, "install", nil)
 	l.step(ref, swarm.StepPort)
 	if a := l.get(ref); a.Step != "port" {
 		t.Fatalf("etapa = %+v", a)
@@ -56,11 +57,12 @@ func TestVersionCarriesRevision(t *testing.T) {
 func TestRecreateWhileDestroyRuns(t *testing.T) {
 	mux, run, actions, _ := apiFixture(t)
 	novo, stg := swarm.Ref{App: "novo", Env: "prod"}, swarm.Ref{App: "web", Env: "stg"}
-	destroy, rmEnv := actions.start(novo, "destroy"), actions.start(stg, "destroy")
-	if w := call(mux, "POST", "/api/apps", `{"name":"novo"}`); w.Code != 409 {
+	destroy, rmEnv := actions.start(novo, "destroy", nil), actions.start(stg, "destroy", nil)
+	// O 409 diz que o nome está sendo removido (não "já existe").
+	if w := call(mux, "POST", "/api/apps", `{"name":"novo"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "being removed") {
 		t.Fatalf("criar durante o destroy = %d %s", w.Code, w.Body)
 	}
-	if w := call(mux, "POST", "/api/apps/web/envs", `{"name":"stg"}`); w.Code != 409 {
+	if w := call(mux, "POST", "/api/apps/web/envs", `{"name":"stg"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "being removed") {
 		t.Fatalf("criar ambiente durante a remoção = %d %s", w.Code, w.Body)
 	}
 	if w := call(mux, "POST", "/api/apps/web/rename", `{"to":"novo"}`); w.Code != 409 {
@@ -87,9 +89,37 @@ func TestRecreateWhileDestroyRuns(t *testing.T) {
 		}
 	}
 	// A ação antiga termina de novo (atrasada): a da app nova segue rodando.
-	fresh := actions.start(novo, "deploy")
+	fresh := actions.start(novo, "deploy", nil)
 	actions.finish(destroy, nil)
 	if a := actions.get(novo); a == nil || !a.Running || fresh == nil {
 		t.Fatalf("o fim da ação antiga encerrou a nova: %+v", a)
 	}
+}
+
+// Desligando: ação nova é recusada com 503; a que testa um candidato é
+// interrompida na hora; as outras têm até o prazo e depois são interrompidas.
+func TestDrainActions(t *testing.T) {
+	l := newActions()
+	var candCanceled, otherCanceled bool
+	cand := l.start(swarm.Ref{App: "a", Env: "prod"}, "install", func() { candCanceled = true })
+	l.step(swarm.Ref{App: "a", Env: "prod"}, swarm.StepCandidate)
+	other := l.start(swarm.Ref{App: "b", Env: "prod"}, "install", func() { otherCanceled = true })
+	done := make(chan struct{})
+	go func() { l.drain(200*time.Millisecond, 50*time.Millisecond); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	l.mu.Lock()
+	early := candCanceled && !otherCanceled
+	l.mu.Unlock()
+	if !early {
+		t.Fatalf("candidato interrompido = %v, outra = %v", candCanceled, otherCanceled)
+	}
+	if l.start(swarm.Ref{App: "c", Env: "prod"}, "install", nil) != nil || !l.closing() {
+		t.Fatal("aceitou ação nova desligando")
+	}
+	l.finish(cand, nil)
+	<-done
+	if !otherCanceled {
+		t.Fatal("a ação que passou do prazo não foi interrompida")
+	}
+	l.finish(other, nil)
 }

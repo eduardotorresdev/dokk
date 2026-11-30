@@ -63,7 +63,10 @@ func GenerateCaddyfile(sites []site, email string) string {
 		if s.Cert != "" {
 			fmt.Fprintf(&b, "\ttls %s %s\n", s.Cert, s.Key)
 		}
-		fmt.Fprintf(&b, "\treverse_proxy %s:%s\n}\n", s.Service, port)
+		// Na troca de versão a task nova entra no balanceamento ao subir,
+		// antes de abrir a porta, e a antiga sai: o Caddy tenta de novo em vez
+		// de responder 502. 30s é o prazo que a porta do candidato teve.
+		fmt.Fprintf(&b, "\treverse_proxy %s:%s {\n\t\tlb_try_duration 30s\n\t\tlb_try_interval 250ms\n\t}\n}\n", s.Service, port)
 	}
 	return b.String()
 }

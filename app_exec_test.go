@@ -37,7 +37,7 @@ func TestExecRoute(t *testing.T) {
 		}
 		return swarm.AppWithHistory{App: swarm.App{Name: "web", Env: cmp.Or(r.URL.Query().Get("env"), swarm.DefaultEnv)}}, true
 	}
-	execRoutes(mux, a, lookup, run)
+	execRoutes(context.Background(), mux, a, lookup, run)
 	post := func(path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(body)))

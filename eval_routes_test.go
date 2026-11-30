@@ -38,7 +38,7 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go mon.Run(ctx)
-	execRoutes(mux, a, lookupApp(mon), func(_ context.Context, _ string, r swarm.Ref, _ string, _ []string) (swarm.ExecResult, error) {
+	execRoutes(context.Background(), mux, a, lookupApp(mon), func(_ context.Context, _ string, r swarm.Ref, _ string, _ []string) (swarm.ExecResult, error) {
 		execOn = append(execOn, r)
 		return swarm.ExecResult{}, nil
 	})

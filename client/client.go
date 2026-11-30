@@ -353,7 +353,12 @@ func (c *Client) WaitAction(ctx context.Context, name string, every time.Duratio
 		state := s.App.Checks.Status
 		if running {
 			state = s.Action.Name + "…"
-			if s.Action.Step == "port" {
+			switch s.Action.Step {
+			case "candidate":
+				state = s.Action.Name + ": testando a versão nova ao lado da atual (uns 30 s)…"
+			case "swap":
+				state = s.Action.Name + ": trocando para a versão nova…"
+			case "port":
 				state = s.Action.Name + ": conferindo a porta (até 30 s)…"
 			}
 		}

@@ -1,0 +1,248 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+// candidateFixture: web-prod no ar (nginx:1, porta 8080, domínio servido,
+// Caddy na rede, variável SECRET) e o candidato respondendo com state.
+func candidateFixture(t *testing.T, state string) (*Client, *script, Ref) {
+	t.Helper()
+	candidates, candidateHold, waitPoll = true, 20*time.Millisecond, time.Millisecond
+	probeTimeout, probeEvery = 20*time.Millisecond, time.Millisecond
+	t.Cleanup(func() {
+		candidates, candidateHold, waitPoll = false, 30*time.Second, 2*time.Second
+		probeTimeout, probeEvery = 30*time.Second, time.Second
+	})
+	r := Ref{"web", "prod"}
+	svc := replicated(mkService(r, map[string]string{"SECRET": "s3cr3t"}), 1)
+	svc.Spec.TaskTemplate.ContainerSpec.Image = "nginx:1@sha256:old"
+	for k, v := range map[string]string{LabelImage: "nginx:1", LabelDomains: "web.example.com", LabelPort: "8080"} {
+		svc.Spec.Labels[k] = v
+	}
+	cand := mkService(Ref{}, nil)
+	cand.Spec.TaskTemplate.ContainerSpec.Image = "nginx:2@sha256:new"
+	s := &script{rules: map[string]string{
+		"docker service inspect":                                  "[" + mustJSON(t, svc) + "]",
+		"docker service inspect web-prod_candidate":               "[" + mustJSON(t, cand) + "]",
+		"docker service ps":                                       "t1 Running 1 minute ago\n",
+		"docker service ps web-prod --no-trunc --format {{.ID}}|": "t2|Running|Running 1 second ago|\n",
+		"docker service ps web-prod_candidate":                    state,
+		"docker service ls -q --filter label=dokk.candidate":      "c1\n",
+		"docker inspect -f {{json":                                `{"dokk-web-prod":{}}`,
+		"docker network ls":                                       "",
+	}}
+	c := NewClient(s, t.TempDir())
+	c.logFollow = func(_ context.Context, args []string, line func(string)) error {
+		if strings.Contains(strings.Join(args, " "), "web-prod_candidate") {
+			line("2026-11-29T10:00:00.000000001Z web-prod_candidate.1.cand1@node    | booting v2")
+		}
+		return nil
+	}
+	return c, s, r
+}
+
+// Aprovado: o candidato sobe com a spec nova (sem os labels do dokk, sem
+// portas), passa na porta e na janela, sai, e só então o serviço real troca,
+// com a imagem que o candidato rodou e a janela curta.
+func TestCandidateProvesThenSwaps(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+	var steps []string
+	ctx := WithProgress(context.Background(), func(step string) { steps = append(steps, step) })
+	must(t, c.Install(ctx, r, "nginx:2"))
+	create := s.calls[index(s.calls, "docker service create")]
+	for _, want := range []string{"--name web-prod_candidate", "--label dokk.candidate=web-prod", "--network dokk-web-prod", "--restart-condition none", "--env SECRET=s3cr3t", " nginx:2"} {
+		if !strings.Contains(create, want) {
+			t.Fatalf("candidato sem %q: %s", want, create)
+		}
+	}
+	if strings.Contains(create, LabelApp) || strings.Contains(create, "--publish") {
+		t.Fatalf("candidato visível ou com porta publicada: %s", create)
+	}
+	if !s.called("docker exec dokk-caddy nc -z -w 2 web-prod_candidate 8080") {
+		t.Fatalf("porta do candidato não conferida: %v", s.calls)
+	}
+	rm, up := index(s.calls, "docker service rm c1"), index(s.calls, "docker service update")
+	if rm < 0 || up < rm {
+		t.Fatalf("o candidato tem de sair antes da troca: %v", s.calls)
+	}
+	if u := s.calls[up]; !strings.Contains(u, "--image nginx:2@sha256:new") || !strings.Contains(u, "--update-monitor 5s") || !strings.Contains(u, "--label-add dokk.image=nginx:2") {
+		t.Fatalf("troca: %s", u)
+	}
+	if got := strings.Join(steps, ","); !strings.HasPrefix(got, StepCandidate+","+StepSwap) {
+		t.Fatalf("etapas = %s", got)
+	}
+	// O que o candidato escreveu fica no log do ambiente, marcado.
+	page, _, err := c.readLogs(r, "", 10)
+	must(t, err)
+	if len(page.Lines) != 1 || page.Lines[0].Slot != "candidate" || page.Lines[0].Text != "booting v2" || page.Lines[0].Image != "nginx:2" {
+		t.Fatalf("log = %+v", page.Lines)
+	}
+}
+
+// Reprovado (task morreu, imagem não existe, porta nunca abriu): o serviço
+// real nem é tocado, o deploy falha com o motivo e vai para o histórico.
+func TestCandidateRejectedLeavesServiceAlone(t *testing.T) {
+	for name, tc := range map[string]struct{ state, want string }{
+		"crash":    {"Shutdown|Failed 1 second ago|\"task: non-zero exit (1)\"\n", "non-zero exit (1)"},
+		"exit 0":   {"Shutdown|Complete 1 second ago|\n", "exited"},
+		"no image": {"Shutdown|Rejected 1 second ago|\"No such image: nginx:2\"\n", "No such image"},
+		"no port":  {"Running|Running 1 second ago|\n", "port 8080 never opened"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, s, r := candidateFixture(t, tc.state)
+			if name == "no port" {
+				s.rules["docker exec dokk-caddy nc -z"] = "ERR:exit status 1"
+			}
+			err := c.Install(context.Background(), r, "nginx:2")
+			var rb *DeployRolledBackError
+			if !errors.As(err, &rb) || !strings.Contains(rb.Message, tc.want) {
+				t.Fatalf("erro = %v", err)
+			}
+			if s.called("docker service update") || s.called("docker service rollback") {
+				t.Fatalf("o serviço real foi tocado: %v", s.calls)
+			}
+			if !s.called("docker service rm c1") {
+				t.Fatalf("candidato ficou: %v", s.calls)
+			}
+			if h := c.deploys(r); len(h) != 1 || h[0].Status != "failed" || !strings.Contains(h[0].Log, tc.want) {
+				t.Fatalf("histórico = %+v", h)
+			}
+		})
+	}
+}
+
+// Variável que quebra o boot: recusada sem gravar (o serviço real não muda),
+// e o histórico registra só o nome, nunca o valor.
+func TestCandidateRejectsBreakingConfig(t *testing.T) {
+	c, s, r := candidateFixture(t, "Shutdown|Failed 1 second ago|\"task: non-zero exit (1)\"\n")
+	err := c.SetConfig(context.Background(), r, "BREAK", "valor-quebrado")
+	var rb *DeployRolledBackError
+	if !errors.As(err, &rb) || s.called("docker service update") {
+		t.Fatalf("erro = %v, calls = %v", err, s.calls)
+	}
+	if !strings.Contains(s.calls[index(s.calls, "docker service create")], "--env BREAK=valor-quebrado") {
+		t.Fatal("candidato sem a variável nova")
+	}
+	if h := c.deploys(r); len(h) != 1 || h[0].Kind != "config" || h[0].Status != "failed" || strings.Contains(h[0].Log, "valor-quebrado") {
+		t.Fatalf("histórico = %+v", h)
+	}
+}
+
+// Painel desligando no meio da prova: o candidato sai, o serviço real não é
+// tocado e o erro diz que nada mudou.
+func TestCandidateInterrupted(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Starting 1 second ago|\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(30*time.Millisecond, cancel)
+	err := c.Install(ctx, r, "nginx:2")
+	var ie *InterruptedError
+	if !errors.As(err, &ie) || ie.Swapping || s.called("docker service update") || !s.called("docker service rm c1") {
+		t.Fatalf("erro = %v, calls = %v", err, s.calls)
+	}
+}
+
+// Com volume não há candidato (dois processos no mesmo diretório de dados):
+// a troca é direta, stop-first.
+func TestNoCandidateWithVolume(t *testing.T) {
+	c, s, r := candidateFixture(t, "")
+	svc := replicated(mkService(r, nil), 1)
+	svc.Spec.Labels[LabelImage] = "postgres:16"
+	svc.Spec.TaskTemplate.ContainerSpec.Mounts = append(svc.Spec.TaskTemplate.ContainerSpec.Mounts, struct {
+		Type, Source, Target string
+		ReadOnly             bool
+	}{"volume", "pgdata", "/data", false})
+	s.rules["docker service inspect"] = "[" + mustJSON(t, svc) + "]"
+	must(t, c.Install(context.Background(), r, "postgres:17"))
+	if s.called("docker service create") || !strings.Contains(s.calls[index(s.calls, "docker service update")], "--update-order stop-first") {
+		t.Fatalf("calls = %v", s.calls)
+	}
+}
+
+func TestCandidateSpec(t *testing.T) {
+	svc := replicated(mkService(Ref{"web", "prod"}, map[string]string{"A": "1", "B": "2"}, "n1"), 1)
+	svc.Spec.TaskTemplate.ContainerSpec.Image = "nginx:1@sha256:x"
+	sp, ok := candidateSpec(svc, map[string]string{"n1": "shared"}, []string{"--env-add", "C=3", "--env-rm", "A", "--network-rm", "shared", "--network-add", "other", "--force"})
+	if !ok || sp.Image != "nginx:1@sha256:x" || sp.Env["C"] != "3" || sp.Env["A"] != "" || sp.Env["B"] != "2" || strings.Join(sp.Networks, ",") != "other" {
+		t.Fatalf("spec = %+v ok=%v", sp, ok)
+	}
+	if _, ok := candidateSpec(svc, nil, []string{"--replicas", "0"}); ok {
+		t.Fatal("parar não tem candidato")
+	}
+	if _, ok := candidateSpec(svc, nil, []string{"--mount-add", "type=volume,source=v,target=/d"}); ok {
+		t.Fatal("volume não tem candidato")
+	}
+}
+
+// Na subida, os candidatos que sobraram são achados pelo label, não pelo nome.
+func TestCleanCandidates(t *testing.T) {
+	s := &script{rules: map[string]string{"docker service ls -q --filter label=dokk.candidate": "c1\nc2\n"}}
+	must(t, NewClient(s, t.TempDir()).CleanCandidates(context.Background()))
+	if !s.called("docker service ls -q --filter label=dokk.candidate") || !s.called("docker service rm c1 c2") {
+		t.Fatalf("calls = %v", s.calls)
+	}
+}
+
+// Painel desligado no meio da troca: na subida o histórico fica com o que o
+// Swarm fez de verdade.
+func TestReconcileHistory(t *testing.T) {
+	waitPoll = time.Millisecond
+	t.Cleanup(func() { waitPoll = 2 * time.Second })
+	t0 := time.Now().UTC().Add(-time.Minute)
+	later := t0.Add(10 * time.Second)
+	svc := func(r Ref, state string) string {
+		s := mkService(r, nil)
+		s.UpdateStatus = &struct {
+			State     string
+			StartedAt *time.Time
+			Message   string
+		}{state, &later, "update rolled back due to failure"}
+		return "[" + mustJSON(t, s) + "]"
+	}
+	a, b, cfg := Ref{"a", "prod"}, Ref{"b", "prod"}, Ref{"c", "prod"}
+	s := &script{rules: map[string]string{
+		"docker service inspect a-prod": svc(a, "completed"),
+		"docker service inspect b-prod": svc(b, "rollback_completed"),
+		"docker service inspect c-prod": svc(cfg, "completed"),
+	}}
+	c := NewClient(s, t.TempDir())
+	for _, r := range []Ref{a, b} {
+		c.record(r, Deploy{Image: "x:2", Kind: "install", Status: "failed", Log: "interrupted", StartedAt: t0, Pending: true})
+	}
+	c.record(cfg, Deploy{Image: "x:1", Kind: "config", Status: "failed", Log: "K: interrupted", StartedAt: t0, Pending: true})
+	c.ReconcileHistory(context.Background())
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (len(c.deploys(a)) == 0 || c.deploys(a)[0].Pending || c.deploys(b)[0].Pending || len(c.deploys(cfg)) != 0) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d := c.deploys(a); len(d) != 1 || d[0].Status != "succeeded" || d[0].Pending {
+		t.Fatalf("a = %+v", d)
+	}
+	if d := c.deploys(b); len(d) != 1 || d[0].Status != "failed" || d[0].Pending || !strings.Contains(d[0].Log, "rolled back") {
+		t.Fatalf("b = %+v", d)
+	}
+	if d := c.deploys(cfg); len(d) != 0 {
+		t.Fatalf("config que deu certo continua no histórico: %+v", d)
+	}
+}
+
+// Porta nova que a app no ar não escuta: recusada antes de o Caddy mandar o
+// tráfego para ela; nada muda.
+func TestSetPortRefusesClosedPort(t *testing.T) {
+	c, s, r := candidateFixture(t, "")
+	s.rules["docker exec dokk-caddy nc -z"] = "ERR:exit status 1"
+	err := c.SetPort(context.Background(), r, 9000)
+	var pc *PortClosedError
+	if !errors.As(err, &pc) || pc.Port != 9000 || s.called("docker service update") {
+		t.Fatalf("erro = %v, calls = %v", err, s.calls)
+	}
+	delete(s.rules, "docker exec dokk-caddy nc -z")
+	must(t, c.SetPort(context.Background(), r, 9000))
+	if !s.called("docker service update --with-registry-auth --update-monitor 30s") {
+		t.Fatalf("calls = %v", s.calls)
+	}
+}

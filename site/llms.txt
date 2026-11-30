@@ -42,6 +42,10 @@ CLI equivalent: `dokk release --app <app> --bump minor --install`, `dokk install
 - Creating an app: the panel, `POST /api/apps`, or the MCP tool `create_app {name, image?, port?, env?, variables?}`. There is no CLI command for it, and none (CLI or MCP) to change an app's environment variables afterwards: that is the panel or its HTTP API. `dokk config` is this machine's builder config, not the app's variables.
 - Every app and every environment is created with NO domain: no route in Caddy, and Caddy is not connected to its network. Adding a domain is a second, explicit step: `dokk domains set <app> <domain…>`, `set_domains`, `PUT /api/apps/{name}/domains`, or "Add domain" on the app page. Only then Caddy joins the network and serves it over HTTPS. The panel's global domain setting assigns nothing; it is only a prefilled suggestion (`<app>.<global domain>`) in the panel's domain field.
 - A database is an ordinary app with a volume and no domain (it is simply never given one), connected to a network shared with the app that uses it. Apps with a volume update stop-first (brief downtime).
+- Deploys without downtime: for a running environment with NO volume, every change that recreates the container (install, rollback, rebuild, restart, variable, network) first runs the new version as a temporary candidate service next to the current one (two instances for about 30 s). It must stay up 30 s and, with a domain, open its port. If it fails it is removed and the running version is never touched: the action fails with the reason, the history records it, and the candidate's lines are in the log with slot `candidate`. If it passes, the switch uses the same image and Caddy retries during it, so no request is lost. The candidate is never listed, has no domain and no route. The action step (`candidate`, `swap`, `port`) shows where it is.
+- Apps WITH a volume have no candidate: they update stop-first, with a few seconds of downtime on each deploy, restart or variable change.
+- Changing the port of a running, served environment is refused (nothing changes) if the app does not listen on the new port.
+- Restarting the panel (SIGTERM) takes up to about 30 s and never affects the apps: new actions get `503`, a deploy still testing its candidate is stopped without changing anything, one already switching is finished by Swarm and its history entry is corrected when the panel is back.
 
 ## Certificates
 
@@ -246,7 +250,7 @@ Keep the old apps stopped, not destroyed, until the user confirms. Removing them
 - Git-push, Dockerfile and buildpack deploys: the new dokk deploys Docker images only. Build elsewhere (`dokk release` on the client, or CI) and push to a registry.
 - Plugins and their features: database services, scheduled backups, cron, per-app nginx configuration, process scaling, resource limits, checks files. Recreate what you need by hand; anything without an equivalent above has none today.
 - Single node only: one server, no multi-node scheduling.
-- Apps with a volume update stop-first: a few seconds of downtime on each deploy.
+- Apps with a volume update stop-first: a few seconds of downtime on each deploy (apps without a volume deploy without downtime).
 - Registry logins, the repository link of each app (GitHub/GitLab) and `dokk.yml` hooks that call `dokku` or assume the old service names: sign in again, link again in the app's Settings tab, review the hooks.
 - Users, API tokens and 2FA of the old installation: not covered by this guide yet. Assume the superuser and the API tokens (CI `DOKK_TOKEN`, saved `dokk login` credentials) must be created again on a new server.
 

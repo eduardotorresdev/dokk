@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,12 +240,43 @@ func (c *Client) Config(ctx context.Context, r Ref) (map[string]string, error) {
 // todo update: um serviço editado fora do dokk não fica sem rollback.
 // Se o Swarm dá o update por concluído e as tasks caem depois (ou o prazo do
 // deploy acaba), o dokk volta a spec anterior ele mesmo (revert).
-func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) error {
+//
+// Com o ambiente no ar e sem volume, a spec nova prova antes num candidato
+// (proveCandidate): reprovado, o serviço real não é tocado. Aprovado, a troca
+// usa a mesma imagem (pelo digest) e uma janela curta do Swarm.
+func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (err error) {
 	before, err := c.settled(ctx, r)
 	if err != nil {
 		return err
 	}
-	argv := []string{"service", "update", "--with-registry-auth", "--update-monitor", updateMonitor}
+	parent, swapping := ctx, false
+	defer func() {
+		// Painel desligando (ver InterruptedError): antes da troca nada mudou.
+		var ie *InterruptedError
+		if err != nil && parent.Err() != nil && !errors.As(err, &ie) {
+			err = &InterruptedError{Swapping: swapping}
+		}
+	}()
+	monitor := updateMonitor
+	old, running := c.tasks(ctx, r)
+	if wait && running > 0 && candidates {
+		if sp, ok := c.candidateFor(ctx, before, args); ok {
+			image, err := c.proveCandidate(ctx, r, sp, c.servedPort(ctx, r, sp))
+			if err != nil {
+				return err
+			}
+			if contains(args, "--image") {
+				args = withImage(args, image)
+			}
+			monitor = swapMonitor
+			if parent.Err() != nil {
+				return &InterruptedError{}
+			}
+			progress(ctx, StepSwap)
+		}
+	}
+	swapping = true
+	argv := []string{"service", "update", "--with-registry-auth", "--update-monitor", monitor}
 	if !contains(args, "--update-failure-action") {
 		argv = append(argv, "--update-failure-action", "rollback")
 	}
@@ -261,10 +293,8 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 		// aparece no status da app. Esperar aqui é trocar wait para true.
 		return c.rolledBack(ctx, r, before)
 	}
-	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, deployTimeout)
 	defer cancel()
-	old, running := c.tasks(ctx, r)
 	if running == 0 {
 		// Sem task rodando (primeiro deploy, app parada ou caindo em laço)
 		// não há versão boa para o Swarm manter: se a task nova morre, o
@@ -297,6 +327,39 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) e
 		return c.revert(parent, r, df)
 	}
 	return err
+}
+
+// candidateFor: a spec do candidato, se a mudança tem um (ver candidateSpec).
+func (c *Client) candidateFor(ctx context.Context, before service, args []string) (Spec, bool) {
+	nets, err := c.networkNames(ctx)
+	if err != nil {
+		return Spec{}, false
+	}
+	return candidateSpec(before, nets, args)
+}
+
+// servedPort: a porta que o candidato precisa abrir, se o ambiente tem um
+// domínio servido pelo Caddy (é dele que a sondagem sai); 0 = sem sondagem.
+func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) int {
+	port, _ := strconv.Atoi(sp.Labels[LabelPort])
+	if port == 0 || len(strings.Fields(sp.Labels[LabelDomains])) == 0 {
+		return 0
+	}
+	if nets, err := c.caddyNetworks(ctx); err != nil || !nets[r.Network()] {
+		return 0
+	}
+	return port
+}
+
+// withImage troca o valor de --image em args pela imagem que o candidato rodou.
+func withImage(args []string, image string) []string {
+	out := slices.Clone(args)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == "--image" {
+			out[i+1] = image
+		}
+	}
+	return out
 }
 
 // settled lê o serviço depois que um rollback em curso no Swarm termina: um
@@ -534,7 +597,7 @@ func (c *Client) install(ctx context.Context, r Ref, image, kind string) error {
 	err := c.update(ctx, r, true, "--image", image, "--replicas", "1",
 		"--label-add", LabelImage+"="+image,
 		"--label-add", LabelDeployedAt+"="+started.Format(time.RFC3339))
-	c.record(r, Deploy{Image: image, Kind: kind, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
+	c.record(r, Deploy{Image: image, Kind: kind, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err), Pending: interrupted(err)})
 	// Num rollback o label volta junto com a imagem (mesmo update do spec).
 	return err
 }
@@ -561,7 +624,7 @@ func (c *Client) Rebuild(ctx context.Context, r Ref) error {
 	}
 	started := time.Now().UTC()
 	err = c.update(ctx, r, true, "--force", "--replicas", "1")
-	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err)})
+	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err), Pending: interrupted(err)})
 	return err
 }
 
@@ -628,7 +691,9 @@ func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...strin
 	}
 	var rb *DeployRolledBackError
 	var df *DeployFailedError
+	var ie *InterruptedError
 	switch {
+	case errors.As(err, &ie):
 	case errors.As(err, &df) && down:
 		// "Gravado" só se o Swarm não desfez: com failure-action continue ele
 		// não reverte, mas um rollback que já vinha em curso pode.
@@ -642,7 +707,7 @@ func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...strin
 		// O stderr do docker repete os argumentos (o valor).
 		err = &ConfigSetError{Keys: keys}
 	}
-	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "config", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: strings.Join(keys, " ") + ": " + err.Error()})
+	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "config", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: strings.Join(keys, " ") + ": " + err.Error(), Pending: interrupted(err)})
 	return err
 }
 
@@ -676,8 +741,9 @@ func (c *Client) PsAction(ctx context.Context, r Ref, action string) error {
 		// não: não é uma versão nova).
 		var rb *DeployRolledBackError
 		var df *DeployFailedError
-		if errors.As(err, &rb) || errors.As(err, &df) {
-			c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: action, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: "failed", Log: err.Error()})
+		var ie *InterruptedError
+		if errors.As(err, &rb) || errors.As(err, &df) || errors.As(err, &ie) {
+			c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: action, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: "failed", Log: err.Error(), Pending: interrupted(err)})
 		}
 		return err
 	case "stop":
@@ -694,6 +760,15 @@ func (c *Client) SetPort(ctx context.Context, r Ref, port int) error {
 	s, err := c.get(ctx, r)
 	if err != nil {
 		return err
+	}
+	// Ambiente no ar com domínio servido: a porta nova precisa estar aberta
+	// antes de o Caddy mandar o tráfego para ela (senão o domínio dá 502).
+	if len(s.domains()) > 0 && s.replicas() > 0 {
+		if nets, err := c.caddyNetworks(ctx); err == nil && nets[r.Network()] {
+			if _, up := c.tasks(ctx, r); up > 0 && !c.ProbePort(ctx, r.Service(), port, min(probeTimeout, 5*time.Second)) {
+				return &PortClosedError{Service: r.Service(), Port: port}
+			}
+		}
 	}
 	old := s.Spec.Labels[LabelPort]
 	set := func(v string) error {
