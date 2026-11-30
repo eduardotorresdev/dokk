@@ -5,7 +5,7 @@ import { withBase } from "../base.js"
 import en from "../locales/en/app.js"
 import es from "../locales/es/app.js"
 import ptBR from "../locales/pt-BR/app.js"
-import { appRepoCard } from "./settings.js"
+import { appRepoCard, githubConnectCard } from "./settings.js"
 
 register({ en, es, "pt-BR": ptBR })
 
@@ -587,6 +587,23 @@ function removing(name, data) {
     }
 }
 
+// O que o GitHub devolveu (?github=<resultado>&repo=): lido uma vez e tirado
+// da URL sem recarregar. A página pode ser montada mais de uma vez na mesma
+// entrada, então o valor fica por alguns segundos para a montagem seguinte.
+let githubOutcome = null
+function takeGithubOutcome(route) {
+    const kind = route.query?.github?.[0]
+    if (kind) {
+        githubOutcome = { kind, repo: route.query?.repo?.[0] || "", toasted: false }
+        setTimeout(() => githubOutcome = null, 5000)
+        const u = new URL(location.href)
+        u.searchParams.delete("github")
+        u.searchParams.delete("repo")
+        window.history.replaceState(window.history.state, "", u)
+    }
+    return githubOutcome
+}
+
 function settingsPanel(name, data, reload) {
     let detach = null
     const destroy = async () => {
@@ -656,7 +673,7 @@ function settingsPanel(name, data, reload) {
             t.p({ className: () => rn.error ? "form-error" : "muted", textContent: () => errText(rn.error) || tr("app.settings.rename.hint") }),
         ),
         routing,
-        ...(admin ? [envCard(name, data, destroy), networksCard(name), appRepoCard(name)] : []),
+        ...(admin ? [envCard(name, data, destroy), networksCard(name), appRepoCard(name, ENV, githubOutcome)] : [githubConnectCard(name, ENV, githubOutcome)]),
         t.section({ className: "danger-zone", hidden: !admin },
             t.h3({ textContent: () => tr("app.settings.danger.title") }),
             t.div({ className: "danger-row" },
@@ -1140,7 +1157,8 @@ function networksCard(name) {
 export function appDetail(route) {
     const name = route.params.name
     ENV = route.query?.env?.[0] || "prod"
-    const data = store({ apps: [], allApps: [], app: null, detail: null, error: "", live: false, logsLive: false, logsInfo: null, paused: false, tab: "history", action: null, versions: null, envs: [] })
+    const back = takeGithubOutcome(route)
+    const data = store({ apps: [], allApps: [], app: null, detail: null, error: "", live: false, logsLive: false, logsInfo: null, paused: false, tab: back && canOperate(name) ? "settings" : "history", action: null, versions: null, envs: [] })
 
     // SWR: o que veio do preload/visita anterior aparece na hora; a busca
     // nova só atualiza por cima (requisições simultâneas são compartilhadas).

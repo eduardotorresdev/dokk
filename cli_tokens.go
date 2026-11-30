@@ -121,3 +121,26 @@ func (c *cli) rateLimit(ctx context.Context, args []string) int {
 	}
 	return 0
 }
+
+// github link: vincula a app a um repo que a GitHub App enxerga (sem navegador).
+func (c *cli) github(ctx context.Context, args []string) int {
+	fs := c.flags("github")
+	asJSON := fs.Bool("json", false, "")
+	pos, _, err := parse(fs, args, 3)
+	if err != nil || len(pos) != 3 || !knownSub("github", pos[0]) {
+		return c.usage("github", err)
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	l, err := cl.LinkGitHub(ctx, pos[1], pos[2])
+	if err != nil {
+		return c.fail("Não consegui vincular "+pos[1]+" a "+pos[2], err)
+	}
+	if *asJSON {
+		return c.printJSON(l)
+	}
+	c.ui().Success("%s vinculada a %s", c.err.bold(pos[1]), c.err.bold(l.Repo))
+	return 0
+}

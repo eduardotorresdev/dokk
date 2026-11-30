@@ -136,10 +136,6 @@ func TestGitHubManifestFlow(t *testing.T) {
 	if st.Mode().Perm() != 0o600 || !strings.Contains(string(b), `"clientSecret":"sec"`) {
 		t.Errorf("github = %v %s", st.Mode(), b)
 	}
-	if l := loc(do("GET", "/github/installed?installation_id=1&setup_action=install", "", cookie)); l != "/settings?github=installed" {
-		t.Errorf("installed = %s", l)
-	}
-
 	// Repos de todas as instalações, sem repetição, em ordem.
 	w := do("GET", "/api/github/repos", "", cookie)
 	if w.Body.String() != `[{"fullName":"Acme/api","private":false},{"fullName":"acme/web","private":true},{"fullName":"me/blog","private":false}]`+"\n" {

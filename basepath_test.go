@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -124,7 +125,7 @@ func TestCookieAndRedirectsWithBasePath(t *testing.T) {
 	mux := http.NewServeMux()
 	gitlabRoutes(mux, gl, a)
 	gh, _ := newGitHub(t.TempDir(), "")
-	manifestRoutes(mux, gh, a, "")
+	connectRoutes(mux, manifestRoutes(mux, gh, a, ""), func(context.Context, string) (bool, error) { return false, nil })
 	h := withBasePath(basePath, mux)
 	for _, p := range []string{"/panel/gitlab/callback", "/panel/github/installed"} {
 		rec := httptest.NewRecorder()

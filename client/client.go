@@ -326,6 +326,17 @@ type RepoLink struct {
 	TagFormat string `json:"tagFormat"` // ex. v{version}, back@{version}
 }
 
+// LinkGitHub vincula a app a um repositório que a GitHub App já enxerga
+// (POST /api/apps/{name}/github/link): operar a app basta.
+func (c *Client) LinkGitHub(ctx context.Context, name, repo string) (RepoLink, error) {
+	var l RepoLink
+	data, err := c.Do(ctx, http.MethodPost, "/api/apps/"+url.PathEscape(name)+"/github/link", map[string]string{"repo": repo})
+	if err == nil {
+		err = json.Unmarshal(data, &l)
+	}
+	return l, err
+}
+
 // GithubLink é o nome antigo de RepoLink.
 type GithubLink = RepoLink
 

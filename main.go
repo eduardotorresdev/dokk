@@ -188,7 +188,9 @@ func main() {
 	}
 	go a.rate.run(ctx)
 	rateRoutes(mux, a.rate)
-	gh, err := newGitHub(*dataDir, "")
+	// DOKK_GITHUB_URL / DOKK_GITHUB_API_URL: GitHub Enterprise Server (ou o
+	// GitHub falso dos testes); sem eles, github.com e api.github.com.
+	gh, err := newGitHub(*dataDir, os.Getenv("DOKK_GITHUB_API_URL"))
 	if err != nil {
 		log.Fatalf("github: %v", err)
 	}
@@ -202,9 +204,10 @@ func main() {
 		log.Printf("AVISO: -gitlab-insecure-tls ligado: o certificado TLS de %s (e subdomínios) NÃO é verificado", gl.Host())
 	}
 	githubRoutes(mux, gh)
-	manifestRoutes(mux, gh, a, "")
+	flow := manifestRoutes(mux, gh, a, os.Getenv("DOKK_GITHUB_URL"))
 	gitlabRoutes(mux, gl, a)
 	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, exists)
+	connectRoutes(mux, flow, exists)
 	execRoutes(ctx, mux, a, lookupApp(monitor), client.Exec)
 	oauthRoutes(mux, a, uiHandler(ui))
 	mux.HandleFunc("POST /api/setup", a.setup)

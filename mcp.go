@@ -263,6 +263,7 @@ var mcpTools = []map[string]any{
 		"days":  map[string]any{"type": "integer", "enum": []int{7, 30, 90}, "description": "validade em dias: 7, 30 ou 90"},
 	}, "name", "scope", "days")},
 	{"name": "token_revoke", "description": "Revoga (apaga) um token de API do usuário pelo id (token_list). Vale na hora. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"id": str("id do token")}, "id")},
+	{"name": "github_link", "description": "Vincula a app a um repositório do GitHub (owner/repo) que a GitHub App já enxerga (basta operar a app). Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório: peça ao usuário para abri-lo (ou para usar o botão \"Conectar GitHub\" da app no painel) e tente de novo.", "inputSchema": appSchema(map[string]any{"repo": str("owner/repo")}, "repo")},
 	{"name": "rate_limit_show", "description": "Limite de requisições por minuto por token de API ou sessão do login (só admin; padrão 300). Acima dele a API responde 429 com Retry-After.", "inputSchema": schema(nil)},
 	{"name": "rate_limit_set", "description": "Troca o limite de requisições por minuto por token (só admin; de 10 a 100000). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"per_minute": map[string]any{"type": "integer", "description": "requisições por minuto por token"}}, "per_minute")},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
@@ -337,6 +338,7 @@ type toolArgs struct {
 	Apps      []string          `json:"apps"`
 	Days      int               `json:"days"`
 	PerMinute int               `json:"per_minute"`
+	Repo      string            `json:"repo"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -755,6 +757,15 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 			return toolErr("revogando o token", err)
 		}
 		return toolText("Token "+a.ID+" revogado.\n", false)
+	case "github_link":
+		if a.App == "" || a.Repo == "" {
+			return toolText("Parâmetros obrigatórios: app e repo.", true)
+		}
+		l, err := c.LinkGitHub(ctx, a.App, a.Repo)
+		if err != nil {
+			return toolErr("vinculando o repositório", err)
+		}
+		return toolText(fmt.Sprintf("%s vinculada a %s (GitHub).\n", a.App, l.Repo), false)
 	case "rate_limit_show", "rate_limit_set":
 		var n int
 		var err error

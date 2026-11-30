@@ -29,8 +29,9 @@ const manifestStateTTL = 10 * time.Minute
 var orgRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
 type manifestState struct {
-	session string // sha256 do cookie de sessão
-	exp     time.Time
+	session  string // sha256 do cookie de sessão
+	exp      time.Time
+	app, env string // de onde o usuário saiu (vazio: veio de Configurações)
 }
 
 type manifestFlow struct {
@@ -39,6 +40,7 @@ type manifestFlow struct {
 	webBase string // https://github.com
 	mu      sync.Mutex
 	states  map[string]manifestState
+	conn    connectState
 }
 
 func sessionHash(r *http.Request) string {
@@ -50,7 +52,7 @@ func sessionHash(r *http.Request) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (m *manifestFlow) newState(r *http.Request) string {
+func (m *manifestFlow) newState(r *http.Request, app, env string) string {
 	s := hex.EncodeToString(randomBytes(20))
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -60,17 +62,17 @@ func (m *manifestFlow) newState(r *http.Request) string {
 			delete(m.states, k)
 		}
 	}
-	m.states[s] = manifestState{sessionHash(r), now.Add(manifestStateTTL)}
+	m.states[s] = manifestState{sessionHash(r), now.Add(manifestStateTTL), app, env}
 	return s
 }
 
 // takeState consome o state (uso único) e confere sessão e validade.
-func (m *manifestFlow) takeState(r *http.Request, s string) bool {
+func (m *manifestFlow) takeState(r *http.Request, s string) (manifestState, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st, ok := m.states[s]
 	delete(m.states, s)
-	return ok && st.session != "" && st.session == sessionHash(r) && !m.g.now().After(st.exp)
+	return st, ok && st.session != "" && st.session == sessionHash(r) && !m.g.now().After(st.exp)
 }
 
 // appName: "dokk-<host>-<sufixo>", no máximo 34 caracteres (limite do GitHub).
@@ -210,7 +212,7 @@ func manifestRoutes(mux *http.ServeMux, g *github, a *auth, webBase string) *man
 	if webBase == "" {
 		webBase = "https://github.com"
 	}
-	m := &manifestFlow{g: g, a: a, webBase: strings.TrimRight(webBase, "/"), states: map[string]manifestState{}}
+	m := &manifestFlow{g: g, a: a, webBase: strings.TrimRight(webBase, "/"), states: map[string]manifestState{}, conn: newConnectState()}
 
 	// Devolve para onde o navegador deve postar o form e o manifest.
 	mux.HandleFunc("POST /api/github/manifest", func(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +237,7 @@ func manifestRoutes(mux *http.ServeMux, g *github, a *auth, webBase string) *man
 			action = m.webBase + "/organizations/" + org + "/settings/apps/new"
 		}
 		manifest, _ := json.Marshal(manifestFor(panelURL(r)))
-		writeJSON(w, http.StatusOK, map[string]string{"action": action + "?state=" + m.newState(r), "manifest": string(manifest)})
+		writeJSON(w, http.StatusOK, map[string]string{"action": action + "?state=" + m.newState(r, "", ""), "manifest": string(manifest)})
 	})
 
 	mux.HandleFunc("GET /github/callback", func(w http.ResponseWriter, r *http.Request) {
@@ -244,24 +246,22 @@ func manifestRoutes(mux *http.ServeMux, g *github, a *auth, webBase string) *man
 			return
 		}
 		q := r.URL.Query()
-		if !m.takeState(r, q.Get("state")) || q.Get("code") == "" {
+		st, ok := m.takeState(r, q.Get("state"))
+		if !ok || q.Get("code") == "" {
 			http.Redirect(w, r, panelPath("/settings?github=state"), http.StatusFound)
 			return
 		}
 		slug, err := m.convert(r.Context(), q.Get("code"))
 		if err != nil {
-			http.Redirect(w, r, panelPath("/settings?github=error"), http.StatusFound)
+			http.Redirect(w, r, m.returnTo(st.app, st.env, "error"), http.StatusFound)
+			return
+		}
+		// Veio de uma app: segue direto para instalar e volta para ela.
+		if st.app != "" {
+			http.Redirect(w, r, m.installURL(slug, m.conn.start(r, m.g.now(), st.app, st.env, nil)), http.StatusFound)
 			return
 		}
 		http.Redirect(w, r, m.webBase+"/apps/"+slug+"/installations/new", http.StatusFound)
-	})
-
-	mux.HandleFunc("GET /github/installed", func(w http.ResponseWriter, r *http.Request) {
-		if !a.cookieLoggedIn(r) {
-			http.Redirect(w, r, panelPath("/login"), http.StatusFound)
-			return
-		}
-		http.Redirect(w, r, panelPath("/settings?github=installed"), http.StatusFound)
 	})
 
 	mux.HandleFunc("GET /api/github/repos", func(w http.ResponseWriter, r *http.Request) {

@@ -1773,3 +1773,8 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .net { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .net .spacer { flex: 1; }
 .net-on .mono { color: var(--ok); }
+
+/* Conectar GitHub na app */
+.github-connect { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; margin-block: 8px }
+.github-choose { display: flex; flex-direction: column; gap: 6px; width: 100% }
+.github-choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--border, rgba(127, 127, 127, .25)) }

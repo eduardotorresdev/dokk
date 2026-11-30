@@ -103,6 +103,9 @@ var routePolicy = map[string]access{
 	"PUT /api/apps/{name}/port":             accAppOperate,
 	"POST /api/apps/{name}/repo/releases":   accAppOperate,
 	"POST /api/apps/{name}/github/releases": accAppOperate,
+	"GET /api/apps/{name}/github/connect":   accAppOperate,
+	"POST /api/apps/{name}/github/connect":  accAppOperate,
+	"POST /api/apps/{name}/github/link":     accAppOperate,
 
 	// Topologia e configuração da instalação: membro não mexe.
 	"POST /api/apps":                       accAdmin,
@@ -139,7 +142,7 @@ var routePolicy = map[string]access{
 	"POST /api/github/manifest":            accAdmin,
 	"GET /api/github/repos":                accAdmin,
 	"GET /github/callback":                 accAdmin,
-	"GET /github/installed":                accAdmin,
+	"GET /github/installed":                accAuth, // quem opera a app, conferido no handler
 	"GET /api/gitlab":                      accAdmin,
 	"PUT /api/gitlab":                      accAdmin,
 	"POST /api/gitlab/connect":             accAdmin,

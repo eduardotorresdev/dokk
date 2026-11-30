@@ -775,11 +775,82 @@ function nextVersion(versions) {
     return `${cur[0]}.${cur[1]}.${cur[2] + 1}`
 }
 
+
+// "Conectar GitHub" dentro da app: leva ao GitHub na mesma aba (criar a App,
+// se falta, e instalar) e, na volta (?github=<resultado> na URL da app), mostra
+// o que houve. outcome vem de lá: { kind, repo }. Quem opera a app vê o botão;
+// só o admin cria a App, e o membro sem ela é mandado a um admin.
+export function githubConnect(name, env, outcome, onLinked) {
+    const base = `/api/apps/${encodeURIComponent(name)}/github`
+    const ui = store({ loading: true, configured: false, canSetup: false, choices: [], busy: false, error: "", kind: outcome?.kind || "", repo: outcome?.repo || "" })
+    const load = () => getJSON(`${base}/connect`)
+        .then((c) => Object.assign(ui, { configured: c.configured, canSetup: c.canSetup, choices: c.choices || [] }))
+        .catch((e) => ui.error = e.message)
+        .finally(() => ui.loading = false)
+    load()
+    if (ui.kind === "linked") {
+        if (!outcome.toasted) { outcome.toasted = true; toast(tr("settings.connect.linked", { repo: ui.repo })) }
+        onLinked?.()
+    }
+    const connect = async () => {
+        if (ui.busy) return
+        ui.busy = true
+        ui.error = ""
+        try {
+            const out = await api("POST", `${base}/connect`, { env })
+            if (out.mode === "manifest") postManifest(out.action, out.manifest)
+            else location.assign(out.url)
+        } catch (err) {
+            ui.error = err.message
+            ui.busy = false
+        }
+    }
+    const choose = async (repo) => {
+        if (ui.busy) return
+        ui.busy = true
+        ui.error = ""
+        try {
+            await api("POST", `${base}/link`, { repo })
+            Object.assign(ui, { kind: "linked", repo, choices: [] })
+            toast(tr("settings.connect.linked", { repo }))
+            onLinked?.()
+        } catch (err) {
+            ui.error = err.message
+        } finally { ui.busy = false }
+    }
+    const NOTICE = { none: "settings.connect.none", pending: "settings.connect.pending", error: "settings.connect.error", state: "settings.connect.state" }
+    return t.div({ className: "github-connect" },
+        () => ui.loading ? null : !ui.configured && !ui.canSetup
+            ? t.p({ rid: "ask", className: "muted", textContent: () => tr("settings.connect.askAdmin") })
+            : t.button({ rid: "go", type: "button", className: "btn btn-primary", disabled: () => ui.busy, onclick: connect },
+                () => ui.busy ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("settings.connect.busy") })] : [t.span({ textContent: () => tr("settings.connect.button") })]),
+        () => NOTICE[ui.kind] ? t.p({ rid: "notice", className: ui.kind === "none" || ui.kind === "pending" ? "muted" : "form-error", role: "status", textContent: () => tr(NOTICE[ui.kind]) }) : null,
+        () => ui.kind === "linked" && ui.repo ? t.p({ rid: "linked", className: "muted", textContent: () => tr("settings.connect.linked", { repo: ui.repo }) }) : null,
+        () => ui.choices.length ? t.div({ rid: "choose", className: "github-choose" },
+            t.p({ className: "muted", textContent: () => tr("settings.connect.choose") }),
+            ...ui.choices.map((r) => t.div({ rid: r.fullName, className: "github-choice" },
+                t.span({ className: "mono", textContent: r.fullName }),
+                t.button({ type: "button", className: "btn", disabled: () => ui.busy, onclick: () => choose(r.fullName), textContent: () => tr("settings.connect.link") })))) : null,
+        t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
+    )
+}
+
+// Cartão enxuto da aba Configurações para quem opera a app mas não é admin
+// (o admin tem o appRepoCard completo).
+export function githubConnectCard(name, env, outcome) {
+    const ui = store({ repo: null })
+    getJSON(`/api/apps/${encodeURIComponent(name)}/github`).then((l) => ui.repo = l.repo).catch(() => {})
+    return t.section({ className: "settings-card" },
+        t.h3({ textContent: () => tr("settings.appRepo.title") }),
+        t.p({ className: "muted", textContent: () => ui.repo ? tr("settings.connect.current", { repo: ui.repo }) : tr("settings.appRepo.text") }),
+        githubConnect(name, env, outcome, () => getJSON(`/api/apps/${encodeURIComponent(name)}/github`).then((l) => ui.repo = l.repo).catch(() => {})))
+}
+
 const PROVIDERS = [{ key: "github", label: "GitHub" }, { key: "gitlab", label: "GitLab" }]
 
 // Cartão da aba Configurações da app: vincula a app a um repo do GitHub ou
 // do GitLab (rotas neutras /repo).
-export function appRepoCard(name) {
+export function appRepoCard(name, env, outcome) {
     const base = `/api/apps/${encodeURIComponent(name)}/repo`
     const ui = store({
         loading: true, provider: "github", linkedProvider: null, repo: null, installed: false, input: "", busy: false, error: "",
@@ -830,6 +901,7 @@ export function appRepoCard(name) {
     return t.section({ className: "settings-card" },
         t.h3({ textContent: () => tr("settings.appRepo.title") }),
         t.p({ className: "muted", textContent: () => tr("settings.appRepo.text") }),
+        githubConnect(name, env, outcome, () => getJSON(base).then(applyLink).catch(() => {})),
         t.form({ className: "rename-form", onsubmit: save },
             t.select({
                 className: "input repo-provider", "html-aria-label": () => tr("settings.appRepo.provider.label"), disabled: () => ui.loading || ui.busy,

@@ -66,6 +66,7 @@ func newPanel(t *testing.T) *panel {
 	gh, _ := newGitHub(client.DataDir, "")
 	gl, _ := newGitLab(client.DataDir)
 	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, func(ctx context.Context, name string) (bool, error) { return appExists(ctx, monitor, name) })
+	connectRoutes(mux, manifestRoutes(http.NewServeMux(), gh, a, ""), func(ctx context.Context, name string) (bool, error) { return appExists(ctx, monitor, name) })
 	proxyRoutes(mux, &proxyConfig{st: a.st}) // não zera a lista global
 	mux.HandleFunc("GET /api/session", a.session)
 	mux.HandleFunc("POST /api/login", a.login)
