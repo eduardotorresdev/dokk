@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"dokk/swarm"
 )
@@ -228,4 +231,64 @@ func (c *Client) bodyLimit(ctx context.Context, method, app string, body any) (s
 		return info, err
 	}
 	return info, json.Unmarshal(data, &info)
+}
+
+// SetAccessLog liga o log de acesso do ambiente (paths vazio = a app inteira).
+func (c *Client) SetAccessLog(ctx context.Context, app string, paths []string) (swarm.AccessLogInfo, error) {
+	if paths == nil {
+		paths = []string{}
+	}
+	return c.accessLog(ctx, http.MethodPut, app, map[string]any{"paths": paths})
+}
+
+// RemoveAccessLog desliga o log de acesso.
+func (c *Client) RemoveAccessLog(ctx context.Context, app string) (swarm.AccessLogInfo, error) {
+	return c.accessLog(ctx, http.MethodDelete, app, nil)
+}
+
+// ShowAccessLog devolve se o log está ligado e em quais caminhos.
+func (c *Client) ShowAccessLog(ctx context.Context, app string) (swarm.AccessLogInfo, error) {
+	return c.accessLog(ctx, http.MethodGet, app, nil)
+}
+
+func (c *Client) accessLog(ctx context.Context, method, app string, body any) (swarm.AccessLogInfo, error) {
+	var info swarm.AccessLogInfo
+	data, err := c.Do(ctx, method, appPath(app, "access-log"), body)
+	if err != nil {
+		return info, err
+	}
+	return info, json.Unmarshal(data, &info)
+}
+
+// AccessLogs lê as últimas linhas do log de acesso (paths: prefixos, vazio = todas).
+func (c *Client) AccessLogs(ctx context.Context, app string, paths []string, lines int, before string) (swarm.AccessView, error) {
+	q := url.Values{}
+	if lines > 0 {
+		q.Set("lines", strconv.Itoa(lines))
+	}
+	for _, p := range paths {
+		q.Add("path", p)
+	}
+	if before != "" {
+		q.Set("before", before)
+	}
+	var v swarm.AccessView
+	err := c.getJSON(ctx, appPath(app, "access-log", "lines")+"?"+q.Encode(), &v)
+	return v, err
+}
+
+// FormatAccess: uma linha por requisição.
+func FormatAccess(lines []swarm.AccessLine) string {
+	var b strings.Builder
+	for _, l := range lines {
+		fmt.Fprintf(&b, "%s %s %s %s %d %dms %dB", l.Time, l.IP, l.Method, l.Path, l.Status, l.Ms, l.Bytes)
+		if l.Verify != "" {
+			b.WriteString(" verify=" + l.Verify)
+		}
+		if l.Subject != "" {
+			b.WriteString(" subject=" + l.Subject)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }

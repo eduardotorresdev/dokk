@@ -84,6 +84,23 @@ var logsSchema = []string{
 		win TEXT NOT NULL,
 		PRIMARY KEY (env, task)
 	);`,
+	// v2: o log de acesso do proxy (accesslog.go)
+	`CREATE TABLE access (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		env INTEGER NOT NULL,
+		time TEXT NOT NULL,
+		ip TEXT NOT NULL,
+		method TEXT NOT NULL,
+		path TEXT NOT NULL,
+		status INTEGER NOT NULL,
+		ms INTEGER NOT NULL,
+		bytes INTEGER NOT NULL,
+		verify TEXT NOT NULL,
+		subject TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		at INTEGER NOT NULL
+	);
+	CREATE INDEX access_env ON access (env, id);`,
 }
 
 // LogLine é uma linha persistida. Task, Slot e Image dizem qual versão a
@@ -593,10 +610,10 @@ func (lr *logRef) resume(tasks map[string]logTask) (logResume, string, error) {
 
 // ---- limpeza ----
 
-// pruneEnv apaga as linhas mais velhas do ambiente enquanto forem mais
-// velhas que a idade máxima (pela gravação) ou o total passar do tamanho
-// máximo; passando do tamanho, corta até 90% dele (para não cortar uma
-// linha a cada lote). Devolve quantas linhas saíram.
+// pruneEnv apaga as linhas mais velhas do ambiente (as de log e as de acesso,
+// pela ordem de gravação) enquanto forem mais velhas que a idade máxima ou o
+// total passar do tamanho máximo; passando do tamanho, corta até 90% dele
+// (para não cortar uma linha a cada lote). Devolve quantas linhas saíram.
 func pruneEnv(tx *sql.Tx, env int64, pol LogPolicy, now time.Time) (int64, error) {
 	if pol == (LogPolicy{}) {
 		return 0, nil
@@ -610,45 +627,85 @@ func pruneEnv(tx *sql.Tx, env int64, pol LogPolicy, now time.Time) (int64, error
 	if bytes > pol.MaxSizeBytes {
 		target = pol.MaxSizeBytes - pol.MaxSizeBytes/10
 	}
-	var last, removed, n int64
-	var cut string
-	for after := int64(0); ; {
-		rows, err := tx.Query(`SELECT id, time, size, at FROM lines WHERE env = ? AND id > ? ORDER BY id LIMIT 4096`, env, after)
+	type cand struct {
+		id, size, at int64
+		ts           string
+	}
+	// Uma fila de candidatos por tabela, cada uma em ordem de id; sai primeiro
+	// o de gravação mais antiga entre as duas cabeças.
+	type feed struct {
+		table   string
+		buf     []cand
+		after   int64
+		done    bool
+		last, n int64
+		cut     string
+	}
+	fill := func(f *feed) error {
+		if len(f.buf) > 0 || f.done {
+			return nil
+		}
+		rows, err := tx.Query(`SELECT id, time, size, at FROM `+f.table+` WHERE env = ? AND id > ? ORDER BY id LIMIT 4096`, env, f.after)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		more, stop := false, false
+		defer rows.Close()
 		for rows.Next() {
-			var id, size, at int64
-			var ts string
-			if err := rows.Scan(&id, &ts, &size, &at); err != nil {
-				rows.Close()
-				return 0, err
+			var c cand
+			if err := rows.Scan(&c.id, &c.ts, &c.size, &c.at); err != nil {
+				return err
 			}
-			more, after = true, id
-			if at >= oldest && bytes-removed <= target {
-				stop = true
-				break
-			}
-			last, removed, n = id, removed+size, n+1
-			cut = max(cut, ts)
+			f.buf, f.after = append(f.buf, c), c.id
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+		if len(f.buf) == 0 {
+			f.done = true
+		}
+		return rows.Err()
+	}
+	lines, acc := &feed{table: "lines"}, &feed{table: "access"}
+	var removed int64
+	for {
+		if err := fill(lines); err != nil {
 			return 0, err
 		}
-		if stop || !more {
+		if err := fill(acc); err != nil {
+			return 0, err
+		}
+		var f *feed
+		switch {
+		case len(lines.buf) > 0 && (len(acc.buf) == 0 || lines.buf[0].at <= acc.buf[0].at):
+			f = lines
+		case len(acc.buf) > 0:
+			f = acc
+		}
+		if f == nil {
 			break
 		}
+		c := f.buf[0]
+		if c.at >= oldest && bytes-removed <= target {
+			break
+		}
+		f.buf = f.buf[1:]
+		f.last, f.n, removed = c.id, f.n+1, removed+c.size
+		if f == lines {
+			f.cut = max(f.cut, c.ts)
+		}
 	}
-	if n == 0 {
+	if lines.n+acc.n == 0 {
 		return 0, nil
 	}
-	if _, err := tx.Exec(`DELETE FROM lines WHERE env = ? AND id <= ?`, env, last); err != nil {
-		return 0, err
+	if lines.n > 0 {
+		if _, err := tx.Exec(`DELETE FROM lines WHERE env = ? AND id <= ?`, env, lines.last); err != nil {
+			return 0, err
+		}
 	}
-	_, err := tx.Exec(`UPDATE envs SET bytes = bytes - ?, cut = max(cut, ?) WHERE id = ?`, removed, cut, env)
-	return n, err
+	if acc.n > 0 {
+		if _, err := tx.Exec(`DELETE FROM access WHERE env = ? AND id <= ?`, env, acc.last); err != nil {
+			return 0, err
+		}
+	}
+	_, err := tx.Exec(`UPDATE envs SET bytes = bytes - ?, cut = max(cut, ?) WHERE id = ?`, removed, lines.cut, env)
+	return lines.n + acc.n, err
 }
 
 // PruneLogs relê a política (a CLI local pode tê-la mudado), aplica a todos
@@ -751,6 +808,7 @@ func (c *Client) dropLogs(r Ref) {
 	c.retire(r, func(tx *sql.Tx) error {
 		for _, q := range []string{
 			`DELETE FROM lines WHERE env = (SELECT id FROM envs WHERE app = ? AND env = ?)`,
+			`DELETE FROM access WHERE env = (SELECT id FROM envs WHERE app = ? AND env = ?)`,
 			`DELETE FROM marks WHERE env = (SELECT id FROM envs WHERE app = ? AND env = ?)`,
 			`DELETE FROM envs WHERE app = ? AND env = ?`,
 		} {
@@ -788,6 +846,7 @@ func (c *Client) renameLogs(from, to Ref) {
 		}
 		for _, q := range []string{
 			`UPDATE lines SET env = ?1 WHERE env = ?2`,
+			`UPDATE access SET env = ?1 WHERE env = ?2`,
 			`UPDATE OR REPLACE marks SET env = ?1 WHERE env = ?2`,
 			`UPDATE envs SET bytes = bytes + (SELECT bytes FROM envs WHERE id = ?2), cut = max(cut, (SELECT cut FROM envs WHERE id = ?2)) WHERE id = ?1`,
 		} {
@@ -1056,8 +1115,8 @@ func FormatLogAge(sec int64) string {
 }
 
 func FormatLogSize(b int64) string {
-	for i, u := range []string{"GB", "MB", "KB"} {
-		if n := int64(1) << (10 * uint(3-i)); b%n == 0 {
+	for i, u := range []string{"TB", "GB", "MB", "KB"} {
+		if n := int64(1) << (10 * uint(4-i)); b%n == 0 {
 			return strconv.FormatInt(b/n, 10) + u
 		}
 	}

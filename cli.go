@@ -64,7 +64,7 @@ var subcommands = map[string][]string{
 	"certs":      {"set", "remove", "show"},
 	"mtls":       {"set", "remove", "show"},
 	"user":       {"reset-password", "reset-2fa"},
-	"proxy":      {"show", "set", "body-limit"},
+	"proxy":      {"show", "set", "body-limit", "access-log"},
 	"github":     {"link"},
 	"token":      {"list", "revoke"},
 	"rate-limit": {"show", "set"},
@@ -81,7 +81,7 @@ func init() {
 		{"whoami", "[--json]", "mostra o painel e o usuário em uso", (*cli).whoami},
 		{"apps", "[--json]", "lista as apps com status, imagem e URL", (*cli).apps},
 		{"status", "<app> [--env <amb>] [--json]", "detalhe da app: imagem, versão, commit, processos, checks", (*cli).status},
-		{"logs", "<app> [--env <amb>] [-n N] [--before <cursor>] [--json]", "últimas linhas do log persistido da app (de todas as versões, com horário, imagem e task); --before <cursor> pagina para trás", (*cli).logs},
+		{"logs", "<app> [--env <amb>] [-n N] [--before <cursor>] [--access [--path <caminho>…]] [--json]", "últimas linhas do log persistido da app (de todas as versões, com horário, imagem e task); --before <cursor> pagina para trás; --access mostra o log de acesso do proxy (ver `dokk proxy access-log`), só dos --path dados", (*cli).logs},
 		{"logs policy", "show [app] [--json] · set [app] [--max-age <idade>] [--max-size <tamanho>] · reset [app]   [--env <amb>] [--data <dir>]", "retenção dos logs (padrão 14d e 200MB por ambiente, o que estourar primeiro); sem app, o padrão global. Roda NO SERVIDOR. De fora: GET/PUT/DELETE /api/logs/policy e /api/apps/<app>/logs/policy ou as tools logs_policy_show/set/reset do MCP", nil},
 		{"start", "<app> [--env <amb>]", "inicia a app e espera ficar healthy", actionCmd("start")},
 		{"stop", "<app> [--env <amb>]", "para a app", actionCmd("stop")},
@@ -100,7 +100,7 @@ func init() {
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
 		{"mtls", "set <app> --ca <arq> [--path <caminho>…] [--cn <nome> | --subject <dn>] · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "mTLS por caminho do ambiente (certificado de cliente opcional no site inteiro; os --path exigem um válido, com filtro opcional de CN exato ou de subject): sem certificado o acesso segue (X-Client-Verify: NONE); com um válido da CA, SUCCESS e o subject em X-Client-S-DN; certificado inválido derruba o handshake (FAILED nunca chega à app); caminho protegido sem certificado bom: 403 do proxy. A CA (PEM, uma ou mais, com cadeia) é validada inteira, sem \"verify depth\". Só admin; roda NO SERVIDOR. De fora: GET/PUT/DELETE /api/apps/<app>/mtls ou as tools set_mtls/remove_mtls/show_mtls do MCP", (*cli).mtls},
 		{"user", "reset-password|reset-2fa <email> [--data <dir>]", "reset-password redefine a senha de um usuário e mostra uma senha temporária; reset-2fa apaga o 2FA dele (TOTP, chaves de segurança e códigos de recuperação). Os dois encerram as sessões e os tokens do usuário e rodam NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existem pela API nem pelo MCP)", (*cli).user},
-		{"proxy", "show [--json] · set [ip|cidr…] · body-limit <app> <tamanho> | show <app> | remove <app> [--json] [--env <amb>]", "show/set: proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum. body-limit: limite do corpo das requisições de uma app (ex. 50MB, unidades binárias; precisa de operar a app): acima dele o proxy responde 413 e a app não recebe; sem limite configurado o Caddy não impõe nenhum; show mostra, remove volta ao padrão", (*cli).proxy},
+		{"proxy", "show [--json] · set [ip|cidr…] · body-limit <app> <tamanho> | show <app> | remove <app> [--json] [--env <amb>] · access-log <app> on [--path <caminho>…] | off | show [--json] [--env <amb>]", "show/set: proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum. body-limit: limite do corpo das requisições de uma app (ex. 50MB, unidades binárias; precisa de operar a app): acima dele o proxy responde 413 e a app não recebe; sem limite configurado o Caddy não impõe nenhum; show mostra, remove volta ao padrão. access-log: log de acesso do proxy da app (hora, IP, método, caminho sem query, status, duração, bytes, X-Client-Verify e subject; nunca corpo, cabeçalhos nem query), opcional e só dos --path dados (sem --path, a app toda); guardado no logs.db com a retenção dos logs; leitura com `dokk logs <app> --access`; precisa de operar a app", (*cli).proxy},
 		{"github", "link <app> <repo> [--force] [--json]", "vincula a app a um repositório (owner/repo) que a GitHub App já enxerga; precisa só de operar a app. Um repositório que já é de outra app é recusado (409); --force, só de admin, vincula mesmo assim. Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório. No navegador, o botão \"Conectar GitHub\" da app faz o caminho todo", (*cli).github},
 		{"token", "list [--json] · revoke <id>", "tokens de API para CI (use em DOKK_TOKEN): lista e revoga. Criar é só no painel, em Configurações → Tokens de API (sessão do navegador); `dokk token create` mostra o endereço", (*cli).token},
 		{"rate-limit", "show [--json] · set <n>", "requisições por minuto por token de API ou sessão do `dokk login` (só admin; padrão 300); acima, HTTP 429 com Retry-After", (*cli).rateLimit},
@@ -523,13 +523,19 @@ func (c *cli) logs(ctx context.Context, args []string) int {
 	n := fs.Int("n", 200, "")
 	before := fs.String("before", "", "")
 	asJSON := fs.Bool("json", false, "")
+	access := fs.Bool("access", false, "")
+	var paths []string
+	fs.Func("path", "", func(v string) error { paths = append(paths, v); return nil })
 	pos, _, err := parse(fs, args, 1)
-	if err != nil || len(pos) != 1 {
+	if err != nil || len(pos) != 1 || (len(paths) > 0 && !*access) {
 		return c.usage("logs", err)
 	}
 	cl, ok := c.connect()
 	if !ok {
 		return 1
+	}
+	if *access {
+		return c.accessLines(ctx, cl, pos[0], paths, *n, *before, *asJSON)
 	}
 	view, err := cl.Logs(ctx, pos[0], *n, *before)
 	if err != nil {
@@ -546,6 +552,25 @@ func (c *cli) logs(ctx context.Context, args []string) int {
 		fmt.Fprintf(c.stderr, "%s\n", c.err.muted("mais antigas: dokk logs "+pos[0]+" --before "+view.Before))
 	} else if view.Truncated != "" {
 		fmt.Fprintf(c.stderr, "%s\n", c.err.muted(logsTruncated(view.Truncated)))
+	}
+	return 0
+}
+
+// accessLines: `dokk logs <app> --access [--path P…]`.
+func (c *cli) accessLines(ctx context.Context, cl *client.Client, app string, paths []string, n int, before string, asJSON bool) int {
+	view, err := cl.AccessLogs(ctx, app, paths, n, before)
+	if err != nil {
+		return c.fail("Não consegui ler o log de acesso de "+app, err)
+	}
+	if asJSON {
+		return c.printJSON(struct {
+			App string `json:"app"`
+			swarm.AccessView
+		}{app, view})
+	}
+	fmt.Fprint(c.stdout, client.FormatAccess(view.Lines))
+	if view.Before != "" {
+		fmt.Fprintf(c.stderr, "%s\n", c.err.muted("mais antigas: dokk logs "+app+" --access --before "+view.Before))
 	}
 	return 0
 }
@@ -1291,12 +1316,20 @@ func (c *cli) user(_ context.Context, args []string) int {
 func (c *cli) proxy(ctx context.Context, args []string) int {
 	fs := c.flags("proxy")
 	asJSON := fs.Bool("json", false, "")
+	var paths []string
+	fs.Func("path", "", func(v string) error { paths = append(paths, v); return nil })
 	pos, _, err := parse(fs, args, -1)
 	if err != nil || len(pos) < 1 || !knownSub("proxy", pos[0]) || (pos[0] == "show" && len(pos) != 1) {
 		return c.usage("proxy", err)
 	}
 	if pos[0] == "body-limit" {
 		return c.bodyLimit(ctx, pos[1:], *asJSON)
+	}
+	if pos[0] == "access-log" {
+		return c.accessLogCmd(ctx, pos[1:], paths, *asJSON)
+	}
+	if len(paths) > 0 {
+		return c.usage("proxy", errors.New("--path só vale em access-log"))
 	}
 	cl, ok := c.connect()
 	if !ok {
@@ -1378,6 +1411,55 @@ func (c *cli) bodyLimit(ctx context.Context, pos []string, asJSON bool) int {
 		c.ui().Success("limite de corpo de %s: %s", c.err.bold(c.target(app)), c.err.accent(what))
 	}
 	return 0
+}
+
+// accessLogCmd: `dokk proxy access-log <app> on [--path P…] | off | show`.
+func (c *cli) accessLogCmd(ctx context.Context, pos, paths []string, asJSON bool) int {
+	if len(pos) != 2 || (pos[1] != "on" && pos[1] != "off" && pos[1] != "show") || (pos[1] != "on" && len(paths) > 0) {
+		return c.usage("proxy", errors.New("access-log <app> on [--path <caminho>…] | off | show"))
+	}
+	app, verb := pos[0], pos[1]
+	if !(swarm.Ref{App: app, Env: cmp.Or(c.env, swarm.DefaultEnv)}).Valid() {
+		return c.usage("proxy", errors.New("app ou ambiente inválido"))
+	}
+	for _, p := range paths {
+		if !swarm.ValidMTLSPath(p) {
+			return c.usage("proxy", fmt.Errorf("caminho inválido %q: comece com / (sem *, %%, espaço)", p))
+		}
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	var info swarm.AccessLogInfo
+	var err error
+	switch verb {
+	case "on":
+		info, err = cl.SetAccessLog(ctx, app, paths)
+	case "off":
+		info, err = cl.RemoveAccessLog(ctx, app)
+	default:
+		info, err = cl.ShowAccessLog(ctx, app)
+	}
+	if err != nil {
+		return c.fail("Não consegui mexer no log de acesso de "+c.target(app), err)
+	}
+	if asJSON {
+		return c.printJSON(info)
+	}
+	fmt.Fprintln(c.stdout, accessLogText(info))
+	return 0
+}
+
+// accessLogText: o estado do log de acesso em uma linha (CLI e MCP).
+func accessLogText(info swarm.AccessLogInfo) string {
+	switch {
+	case !info.Enabled:
+		return "log de acesso: desligado"
+	case len(info.Paths) == 0:
+		return "log de acesso: ligado (a app toda)"
+	}
+	return "log de acesso: ligado em " + strings.Join(info.Paths, " ")
 }
 
 // config lê e grava a config desta máquina. O builder efetivo segue

@@ -166,6 +166,7 @@ Conceitos:
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help; e "dokk user reset-password" e "dokk user reset-2fa", que só rodam no servidor).
 - Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
 - Proxy reverso: o painel só lê X-Forwarded-For/-Host/-Proto de requisições vindas de um proxy listado (proxy_show / proxy_set {trusted:[ip|cidr]}, só admin; é o mesmo que "dokk proxy"). Sem nenhum, usa o endereço da conexão e o Host. Liste só o proxy, nunca uma faixa de clientes, e só com pedido explícito do usuário.
+- Log de acesso do proxy (opcional, por ambiente): set_access_log {app, env?, paths?} (operar a app) liga, remove_access_log desliga, show_access_log mostra, app_access_log {app, env?, paths?, lines?, before?} lê (ver a app; também app_logs com access:true). Cada linha: hora do FIM da resposta, IP da conexão, método, caminho SEM query, status, ms, bytes, X-Client-Verify e subject (com mTLS); nunca corpo, cabeçalhos nem query. Os 403 do mTLS e os 413 do limite de corpo entram; handshake TLS que falha não. Entrega de melhor esforço (painel parado perde linhas); mesma retenção dos logs da app (muito acesso empurra as linhas de log da app para fora mais cedo). Só com pedido do usuário.
 - Limite de corpo (set_body_limit {app, env?, size}, show_body_limit, remove_body_limit; é o \"dokk proxy body-limit\"; precisa de operar a app): acima do limite o proxy responde 413. Só com pedido do usuário.\n- mTLS por caminho (certificado de cliente, só admin): set_mtls {app, env?, ca_file, paths?, cn?, subject?}, show_mtls, remove_mtls; é o mesmo que "dokk mtls" rodado no servidor. O ambiente passa a aceitar certificado de cliente de forma opcional; os paths exigem um válido da CA (e o CN ou subject dado), senão o proxy responde 403 e nada chega à app. A app recebe X-Client-Verify (SUCCESS ou NONE; FAILED nunca chega, porque um certificado inválido derruba o handshake) e X-Client-S-DN, só do proxy: em TODA app o proxy apaga esses cabeçalhos do cliente. Sem pedido do usuário, não ligue nem mude.
 - Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta. O token também tem um escopo (níveis read/operate/admin e apps), escolhido no login: o efetivo é escopo ∩ permissões do dono, com os mesmos 404/403. 429 = limite de requisições por minuto: espere o Retry-After. Uma linha AVISO no resultado (token antigo que vai expirar) deve ser repassada ao usuário, com a data. Tokens de API manuais (para CI) não podem ser criados por aqui nem pela CLI: só o usuário os cria no painel, em Configurações → Tokens de API (exceção de propósito à paridade); se ele pedir um, diga onde. Listar e revogar tokens vale pelas tools token_list/token_revoke. GET /api/session mostra o escopo e o papel já cortados por ele.
 
@@ -242,7 +243,7 @@ var mcpTools = []map[string]any{
 	{"name": "install_release", "description": "Instala uma tag da imagem da app e espera ficar healthy. Roda os hooks do dokk.yml (pre-install/post-install) nesta máquina; um pre-install com erro aborta sem tocar na app.", "inputSchema": appSchema(map[string]any{"tag": str("tag da release ou da imagem, ex. v1.4.0, back@1.17.1 ou 1.17.1"), "dir": hooksDirProp, "skip_hooks": skipHooksProp, "confirm": skipConfirmProp}, "tag")},
 	{"name": "rollback_release", "description": "Volta o ambiente para uma versão anterior: version (tag do registry), version_id (um deploy do histórico, de list_versions) ou, sem nenhum dos dois, a maior versão estável do registry menor que a atual. Passa pelos hooks do dokk.yml com ACTION=rollback.", "inputSchema": appSchema(map[string]any{"version": str("versão/tag de destino (opcional)"), "version_id": str("id de um deploy do histórico do ambiente, de list_versions (opcional; não combine com version)"), "dir": hooksDirProp, "skip_hooks": skipHooksProp, "confirm": skipConfirmProp})},
 	{"name": "build_log", "description": "Log de um build/deploy da app.", "inputSchema": appSchema(map[string]any{"id": str("id do build")}, "id")},
-	{"name": "app_logs", "description": "Últimas linhas do log de runtime do ambiente. O log é persistido pelo painel: inclui as versões anteriores da app (antes de um deploy, rollback, restart ou troca de variável). Cada linha traz horário, imagem e task ([imagem slot.task]) de quem a escreveu. Para ver mais para trás, repita com before = o cursor devolvido no fim.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}, "before": str("cursor devolvido pela chamada anterior: traz as linhas mais antigas que ele")})},
+	{"name": "app_logs", "description": "Últimas linhas do log de runtime do ambiente. O log é persistido pelo painel: inclui as versões anteriores da app (antes de um deploy, rollback, restart ou troca de variável). Cada linha traz horário, imagem e task ([imagem slot.task]) de quem a escreveu. Para ver mais para trás, repita com before = o cursor devolvido no fim.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200)"}, "before": str("cursor devolvido pela chamada anterior: traz as linhas mais antigas que ele"), "access": map[string]any{"type": "boolean", "description": "true: o log de ACESSO do proxy (uma linha por requisição) em vez do log da app; o mesmo que app_access_log"}, "paths": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "com access: só os caminhos que começam por um destes prefixos"}})},
 	{"name": "logs_policy_show", "description": "Política de retenção dos logs persistidos: idade e tamanho máximos por ambiente (o que estourar primeiro; padrão 14d e 200MB). Sem app, o padrão global; com app (+env), a política em vigor naquele ambiente.", "inputSchema": schema(logPolicyProps(nil))},
 	{"name": "logs_policy_set", "description": "Muda a retenção dos logs: sem app, o padrão global; com app (+env), só daquele ambiente. Passe max_age, max_size ou os dois; o que não vier fica como está. Linhas além do limite são apagadas na limpeza seguinte. Só com pedido explícito do usuário.", "inputSchema": schema(logPolicyProps(map[string]any{"max_age": str("idade máxima, ex. 14d, 36h, 90m (mínimo 1m)"), "max_size": str("tamanho máximo por ambiente, ex. 200MB, 1GB (mínimo 1MB)")}))},
 	{"name": "logs_policy_reset", "description": "Tira a política própria do ambiente (volta a seguir o padrão global) ou, sem app, volta o padrão global para 14d e 200MB. Só com pedido explícito do usuário.", "inputSchema": schema(logPolicyProps(nil))},
@@ -261,6 +262,10 @@ var mcpTools = []map[string]any{
 	{"name": "github_link", "description": "Vincula a app a um repositório do GitHub (owner/repo) que a GitHub App já enxerga (basta operar a app). Um repositório que já é de outra app dá 409 (só admin força, force:true). Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório: peça ao usuário para abri-lo (ou para usar o botão \"Conectar GitHub\" da app no painel) e tente de novo.", "inputSchema": appSchema(map[string]any{"repo": str("owner/repo"), "force": map[string]any{"type": "boolean", "description": "só admin: vincular mesmo que o repositório já seja de outra app (sem isso, 409)"}}, "repo")},
 	{"name": "rate_limit_show", "description": "Limite de requisições por minuto por token de API ou sessão do login (só admin; padrão 300). Acima dele a API responde 429 com Retry-After.", "inputSchema": schema(nil)},
 	{"name": "rate_limit_set", "description": "Troca o limite de requisições por minuto por token (só admin; de 10 a 100000). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"per_minute": map[string]any{"type": "integer", "description": "requisições por minuto por token"}}, "per_minute")},
+	{"name": "app_access_log", "description": "Log de ACESSO do proxy do ambiente (uma linha por requisição: hora do fim da resposta, IP da conexão, método, caminho sem query, status, duração, bytes da resposta, X-Client-Verify e subject do certificado de cliente). Só existe se foi ligado com set_access_log. Inclui os 403 do mTLS e os 413 do limite de corpo; não inclui handshake TLS que falhou (não há requisição HTTP). Para ver mais para trás, repita com before = o cursor devolvido no fim.", "inputSchema": appSchema(map[string]any{"lines": map[string]any{"type": "integer", "description": "quantas linhas (padrão 200, no máximo 1000)"}, "before": str("cursor devolvido pela chamada anterior"), "paths": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "só os caminhos que começam por um destes prefixos, ex. [\"/api/pagamentos/\"]"}})},
+	{"name": "set_access_log", "description": "Liga o log de acesso do proxy no ambiente (precisa de operar a app). Com paths, só registra os caminhos que começam por um deles; sem paths, a app toda. Nunca grava corpo, cabeçalhos (Authorization, Cookie…) nem a query string. Fica no logs.db com a mesma retenção dos logs (muito tráfego empurra as linhas de log da app para fora mais cedo). Entrega de melhor esforço: com o painel parado as linhas se perdem. Só com pedido do usuário.", "inputSchema": appSchema(map[string]any{"paths": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "prefixos de caminho a registrar (vazio: a app toda)"}})},
+	{"name": "show_access_log", "description": "Se o log de acesso do ambiente está ligado e em quais caminhos.", "inputSchema": appSchema(nil)},
+	{"name": "remove_access_log", "description": "Desliga o log de acesso (o Caddyfile deixa de ter a diretiva de log; as linhas já gravadas ficam até a retenção).", "inputSchema": appSchema(nil)},
 	{"name": "set_body_limit", "description": "Define o limite de corpo das requisições do ambiente (precisa de operar a app): acima dele o proxy responde 413 e, quando o tamanho vem no Content-Length, a app nem recebe o pedido (num envio em pedaços a app recebe os primeiros bytes antes do corte). Unidades binárias: 50MB = 52428800 bytes; de 1KB a 1TB. Sem limite configurado o Caddy não impõe nenhum. Não mude sem o usuário pedir.", "inputSchema": appSchema(map[string]any{"size": str("tamanho, ex. \"50MB\", \"512KB\", \"2GB\"")}, "size")},
 	{"name": "show_body_limit", "description": "Limite de corpo das requisições do ambiente (e o padrão sem configuração: nenhum limite).", "inputSchema": appSchema(nil)},
 	{"name": "remove_body_limit", "description": "Remove o limite de corpo do ambiente: volta ao padrão do Caddy (sem limite).", "inputSchema": appSchema(nil)},
@@ -338,6 +343,7 @@ type toolArgs struct {
 	CN         string          `json:"cn"`
 	Subject    string          `json:"subject"`
 	Size       string          `json:"size"`
+	Access     bool            `json:"access"`
 	KeyFile    string          `json:"key_file"`
 	Image      string          `json:"image"`
 	Platform   string          `json:"platform"`
@@ -654,6 +660,9 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 		if r := need("app"); r != nil {
 			return r
 		}
+		if a.Access {
+			return mcpAccessLog(ctx, c, a.App, a.Paths, a.Lines, a.Before)
+		}
 		view, err := c.Logs(ctx, a.App, a.Lines, a.Before)
 		if err != nil {
 			return toolErr("não consegui ler os logs de "+a.App, err)
@@ -668,6 +677,29 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 			text += "\n" + logsTruncated(view.Truncated) + "\n"
 		}
 		return toolText(text, false)
+	case "app_access_log":
+		if r := need("app"); r != nil {
+			return r
+		}
+		return mcpAccessLog(ctx, c, a.App, a.Paths, a.Lines, a.Before)
+	case "set_access_log", "show_access_log", "remove_access_log":
+		if r := need("app"); r != nil {
+			return r
+		}
+		var info swarm.AccessLogInfo
+		var err error
+		switch p.Name {
+		case "set_access_log":
+			info, err = c.SetAccessLog(ctx, a.App, a.Paths)
+		case "remove_access_log":
+			info, err = c.RemoveAccessLog(ctx, a.App)
+		default:
+			info, err = c.ShowAccessLog(ctx, a.App)
+		}
+		if err != nil {
+			return toolErr("log de acesso de "+on+" falhou", err)
+		}
+		return toolText(accessLogText(info)+"\n", false)
 	case "logs_policy_show", "logs_policy_set", "logs_policy_reset":
 		if a.App == "" && a.Env != "" {
 			return toolText("env só vale com app.", true)
@@ -1118,4 +1150,20 @@ func (s *mcpServer) config(ctx context.Context, a toolArgs) map[string]any {
 	}
 	p, _ := client.UserConfigPath()
 	return toolText(fmt.Sprintf("%s gravado em %s.", a.Key, p), false)
+}
+
+// mcpAccessLog devolve as linhas do log de acesso como texto.
+func mcpAccessLog(ctx context.Context, c *client.Client, app string, paths []string, lines int, before string) map[string]any {
+	view, err := c.AccessLogs(ctx, app, paths, lines, before)
+	if err != nil {
+		return toolErr("não consegui ler o log de acesso de "+app, err)
+	}
+	if len(view.Lines) == 0 {
+		return toolText("Sem linhas de log de acesso (o log está desligado, ou ainda não houve requisição).", false)
+	}
+	text := client.FormatAccess(view.Lines)
+	if view.Before != "" {
+		text += "\nHá linhas mais antigas: repita com before=" + view.Before + "\n"
+	}
+	return toolText(text, false)
 }

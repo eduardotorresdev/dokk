@@ -79,6 +79,16 @@ Behaviour, measured on the real Caddy:
 
 Without configuration Caddy limits nothing (a 300 MB POST reaches the app). To cap an environment (operate permission on the app is enough): MCP `set_body_limit {app, env?, size}`, `show_body_limit`, `remove_body_limit`; API `PUT /api/apps/{name}/body-limit[?env=]` with `{"size":"50MB"}`, `GET` and `DELETE` on the same path (answer `{enabled, size, bytes, default}`); CLI `dokk proxy body-limit <app> <size> [--env e]`, `dokk proxy body-limit show <app>`, `dokk proxy body-limit remove <app>`. Sizes `1KB` to `1TB`, binary units (`50MB` = 52428800 bytes). Above the limit the proxy answers 413; with a Content-Length the app never sees the request; a chunked body (no length) reaches the app up to the limit before being cut, and the client still gets 413. Measured with 50 MB: 49 MB passes, 51 MB gets 413. Do not set one unless the user asked.
 
+## Access log
+
+An optional per-environment access log of the proxy (off by default; with it off nothing is in the Caddyfile). Turn it on or off with operate permission, read it with view permission: MCP `set_access_log {app, env?, paths?}`, `show_access_log`, `remove_access_log`, `app_access_log {app, env?, paths?, lines?, before?}` (also `app_logs` with `access: true`); API `PUT /api/apps/{name}/access-log` with `{"paths":["/api/pagamentos/"]}`, `GET`/`DELETE` on the same path, `GET /api/apps/{name}/access-log/lines?path=&lines=&before=`; CLI `dokk proxy access-log <app> on [--path <prefix>…]|off|show [--env e]` and `dokk logs <app> --access [--path <prefix>…] [-n N] [--before <cursor>]`.
+
+- Per request: time (END of the response), client IP (the connection's: behind another proxy it is that proxy's address), method, path WITHOUT the query string (dropped whole), status, duration in ms, response bytes, and with mTLS `X-Client-Verify` and the certificate subject. NEVER the body, Authorization, cookies, other headers or the query string.
+- `paths` are text prefixes (same rules as mTLS paths); without them, the whole app. The filter is applied by Caddy.
+- The 403 of an mTLS path and the 413 of the body limit ARE logged. A failed TLS handshake (a certificate from another CA) is NOT: there is no HTTP request.
+- Best effort: while the panel is stopped, lines are lost (Caddy never slows a request), and the first line after it returns can be lost too.
+- Same retention account as the app's log: access lines and app lines are counted together, oldest first; heavy access traffic pushes the app's own log lines out sooner. Do not turn it on unless the user asked.
+
 ## Logs
 
 - dokk stores each environment's log on the server (`<data>/logs.db`, SQLite, `0600`). The lines of a version stay readable after a new deploy, a rollback, a restart or a variable change. New lines are written in batches, so they appear within about a second.
@@ -145,6 +155,7 @@ Without configuration Caddy limits nothing (a 300 MB POST reaches the app). To c
 | `proxy_show` / `proxy_set` | `trusted` (list of IP or CIDR, for set; empty = none) | Admin only. Reverse proxies whose `X-Forwarded-*` headers the panel trusts |
 | `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |
 | `set_mounts` | `app`, `env?`, `mounts` (list of `host:/container/path[:ro]`; empty list removes all) | Replace the environment's volumes and wait for the container to be recreated |
+| `set_access_log` / `show_access_log` / `remove_access_log` / `app_access_log` | `app`, `env?` (+ `paths?` for set and read, `lines?` and `before?` for read) | Per-environment proxy access log (see Access log); operate to switch, view to read |
 | `set_body_limit` / `show_body_limit` / `remove_body_limit` | `app`, `env?` (+ `size` for set) | Request body limit of an environment (see Request body limit); operate permission |
 | `set_mtls` / `show_mtls` / `remove_mtls` | `app`, `env?` (+ `ca_file` or `ca`, `paths?`, `cn?`, `subject?` for set) | Client certificate (mTLS) by path (see Client certificates); admin only; the CA is public, a key in the file is refused |
 | `set_cert` / `show_cert` / `remove_cert` | `app`, `env?` (+ `cert_file` and `key_file`, or `cert` and `key`, for set) | Custom certificate of an environment (see Certificates); the key is never returned |
@@ -298,6 +309,10 @@ The ONE difference to explain to the user: with nginx `optional`, a client that 
 ### 5c. Body size (`client_max_body_size` in `nginx.conf.sigil`)
 
 Dokku's nginx limits the request body to `1m` unless the app sets `client_max_body_size` (in `nginx.conf.sigil`, or `dokku nginx:set <app> client-max-body-size 50m`). On dokk the default is the opposite: NO limit. Carry the old value with `dokk proxy body-limit <app> <size> [--env e]` (or `set_body_limit {app, size, env?}`): nginx's `50m` is `50MB` (binary units, the same bytes). Without the setting, an app that relied on nginx's 1 MB default now accepts any size: set a limit if the old one mattered. Above it the proxy answers `413` like nginx did. Difference: with `Transfer-Encoding: chunked` the app sees the first bytes before the cut; with a `Content-Length` it sees nothing. `client_max_body_size 0` (unlimited) is dokk's default: nothing to set.
+
+### 5d. Access log (`access_log` in `nginx.conf.sigil`)
+
+Dokku keeps nginx's access log for every app (`dokku nginx:access-logs <app>`), and an app that needs the bank's webhook calls on record often has an `access_log` for one `location`. On dokk there is no access log unless you turn it on: `dokk proxy access-log <app> on --path /api/pagamentos/` (or `set_access_log {app, paths}`), read with `dokk logs <app> --access` (or `app_access_log`). Differences to say out loud: the query string is never kept; the time is when the response ended; the client IP is the connection's (nginx's `$remote_addr` or `X-Forwarded-For` choice is not reproduced); a TLS handshake that fails writes no line (nginx's `ssl_verify_client` failure shows as an error log, here there is nothing); and delivery is best effort. Old access logs are not imported.
 
 ### 6. Cutover
 

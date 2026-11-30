@@ -178,9 +178,11 @@ func (c *Client) copyBodyLimit(from, to Ref) {
 func (c *Client) copyProxyConf(from, to Ref) {
 	c.copyMTLS(from, to)
 	c.copyBodyLimit(from, to)
+	c.copyAccessLog(from, to)
 }
 
 func (c *Client) dropProxyConf(r Ref) {
 	c.dropMTLS(r)
 	c.dropBodyLimit(r)
+	c.dropAccessLog(r)
 }

@@ -32,9 +32,10 @@ type site struct {
 	Service   string
 	Domains   []string
 	Port      string
-	Cert, Key string // caminhos dentro do container; vazio = ACME
-	MTLS      *MTLS  // mTLS por caminho do ambiente (nil = sem)
-	BodyLimit int64  // bytes; 0 = sem limite (padrão do Caddy)
+	Cert, Key string           // caminhos dentro do container; vazio = ACME
+	MTLS      *MTLS            // mTLS por caminho do ambiente (nil = sem)
+	BodyLimit int64            // bytes; 0 = sem limite (padrão do Caddy)
+	AccessLog *AccessLogConfig // log de acesso do ambiente (nil = desligado)
 }
 
 // GenerateCaddyfile monta o Caddyfile. Os labels podem ter sido editados
@@ -79,12 +80,17 @@ func GenerateCaddyfile(sites []site, email string) string {
 		// ordena as diretivas iguais por matcher, e o apagar dos cabeçalhos
 		// viria depois de defini-los). Os cabeçalhos que só o proxy define
 		// saem de toda requisição, em todo site, antes de qualquer outra coisa.
+		if s.AccessLog != nil {
+			b.WriteString(accessLogBlock(s.Service))
+		}
 		b.WriteString("\troute {\n")
 		for _, h := range proxyHeaders {
 			fmt.Fprintf(&b, "\t\trequest_header -%s\n", h)
 		}
 		if s.MTLS != nil {
-			writeMTLSRules(&b, s.MTLS)
+			writeMTLSRules(&b, s.MTLS, s.AccessLog)
+		} else if s.AccessLog != nil {
+			b.WriteString(accessLogRules(s.AccessLog, false))
 		}
 		// Sem o arquivo de rota (ou vazio) o destino viraria ":80", o próprio
 		// Caddy, que responde 200 vazio ou 308: um webhook acharia que entregou.
@@ -117,6 +123,10 @@ func (c *Client) sites(services []service) (sites []site, nets []string, err err
 	if err != nil {
 		return nil, nil, err
 	}
+	access, err := docMap[AccessLogConfig](c, "access-log")
+	if err != nil {
+		return nil, nil, err
+	}
 	owners := domainOwners(services)
 	for _, s := range services {
 		r := s.ref()
@@ -138,6 +148,9 @@ func (c *Client) sites(services []service) (sites []site, nets []string, err err
 			st.MTLS = &m
 		}
 		st.BodyLimit = limits[mtlsKey(r)]
+		if a, ok := access[accessKey(r)]; ok {
+			st.AccessLog = &a
+		}
 		sites = append(sites, st)
 		nets = append(nets, r.Network())
 	}

@@ -386,11 +386,15 @@ func caddyPathPattern(p string) string { return p + "*" }
 const rawPathRe = `(?i)^[^?]*(;|%3b|\\\\|%5c)|^([^?]*/)?(\\.|%2e)(\\.|%2e)?(/|\\?|$)`
 
 // writeMTLSRules escreve, dentro do route, o que o proxy define e exige.
-func writeMTLSRules(b *strings.Builder, m *MTLS) {
+func writeMTLSRules(b *strings.Builder, m *MTLS, acc *AccessLogConfig) {
 	// O certificado só existe se o Caddy o validou na CA do ambiente (um
 	// inválido derruba o handshake): certificado presente = SUCCESS.
 	b.WriteString("\t\tmap {http.request.tls.client.certificate_der_base64} {dokk_verify} {\n\t\t\t~^$ NONE\n\t\t\tdefault SUCCESS\n\t\t}\n")
 	b.WriteString("\t\trequest_header X-Client-Verify {dokk_verify}\n")
+	if acc != nil {
+		// Antes de qualquer resposta: o 403 e o 413 também entram no log.
+		b.WriteString(accessLogRules(acc, true))
+	}
 	b.WriteString("\t\t@dokk_cert vars {dokk_verify} SUCCESS\n")
 	b.WriteString("\t\trequest_header @dokk_cert X-Client-S-DN {http.request.tls.client.subject}\n")
 	if len(m.Paths) == 0 {

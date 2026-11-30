@@ -268,7 +268,29 @@ dokk proxy body-limit remove web [--env qa]       # back to Caddy's default: no 
 # MCP: set_body_limit {app, env?, size}, show_body_limit, remove_body_limit
 ```
 
-Sizes run from `1KB` to `1TB` and use binary units like nginx's `50m`: `50MB` is 52,428,800 bytes. Above the limit the proxy answers `413` and the app does not receive the request when the size is known up front (a `Content-Length`). A body sent in chunks (`Transfer-Encoding: chunked`, no length) is only discovered to be too big while it is read: the app receives the request and its first N bytes, then the connection is cut and the client gets `413`. Measured with a 50 MB limit: 49 MB passes and 51 MB gets `413` both ways (the app never saw the 51 MB one with a `Content-Length`); other apps are unaffected. The limit is kept in `dokk.db` (document `body-limit`), follows a rename and goes away with the environment.
+Sizes run from `1KB` to `1TB` and use binary units like nginx's `50m`: `50MB` is 52,428,800 bytes. Above the limit the proxy answers `413` and the app does not receive the request when the size is known up front (a `Content-Length`). A body sent in chunks (`Transfer-Encoding: chunked`, no length) is only discovered to be too big while it is read: the app receives the request and its first N bytes, then the connection is cut: the app's read of the body fails with an error (`unexpected EOF`), never a complete-looking truncated body, and the client gets `413`. Measured with a 50 MB limit: 49 MB passes and 51 MB gets `413` both ways (the app never saw the 51 MB one with a `Content-Length`); other apps are unaffected. The limit is kept in `dokk.db` (document `body-limit`), follows a rename and goes away with the environment.
+
+### Access log
+
+The proxy can keep an access log per environment, optional and off by default (nothing is added to the Caddyfile and nothing is collected while it is off). It is meant for cases like a payment webhook: *did the bank call, and what did the proxy answer?* Turn it on (operate permission on the app is enough), read it with permission to view the app:
+
+```sh
+dokk proxy access-log seletivos on --path /api/pagamentos/ [--path /hook] [--env prod]   # no --path: the whole app
+dokk proxy access-log seletivos show | off [--env prod]
+dokk logs seletivos --access [--path /api/pagamentos/] [-n 200] [--before <cursor>] [--json]
+# API: PUT|GET|DELETE /api/apps/seletivos/access-log {"paths":["/api/pagamentos/"]}; GET /api/apps/seletivos/access-log/lines?path=&lines=&before=
+# MCP: set_access_log {app, env?, paths?}, show_access_log, remove_access_log, app_access_log {app, env?, paths?, lines?, before?} (or app_logs with access: true)
+```
+
+What is recorded, per request: the time, the client IP, the method, the path, the status, the duration in ms, the response bytes, and, on an environment with [mTLS](#client-certificates-mtls-by-path), `X-Client-Verify` and the certificate subject as the proxy set them. **Never** the body, `Authorization`, cookies, any other header or response header, and **never the query string**: it is dropped whole (not masked), because tokens in queries are common and masking is fragile. The paths filter is applied by Caddy itself (`--path` is a text prefix, same rules as mTLS paths), so requests outside it are not even produced. The `403` of an mTLS path and the `413` of the body limit are in the log (that is the point of it); a TLS handshake that fails (a certificate from another CA) is **not**, because no HTTP request ever exists.
+
+How it works and what to expect:
+
+- Caddy sends one JSON line per request to a unix socket (`<data>/caddy/data/access.sock`, a folder the Caddy container already mounts) that the panel listens on, and the panel stores it in `logs.db` (table `access`). No file, no rotation. The Caddy directive uses `soft_start`, so Caddy still starts if the panel is down.
+- **Best effort.** While the panel is stopped Caddy does not slow any request (measured: 4 ms) but the lines of that period are lost, and the first line after the panel is back can be lost too.
+- The **time** is the end of the response, not the start. The **IP** is the connection's: behind another proxy in front of dokk it is that proxy's address (dokk does not configure Caddy's trusted proxies; Docker's published ports also show the bridge address `172.17.0.1` for clients that arrive through them).
+- **Retention is the same account as the app's log** (`dokk logs policy`, default 14d and 200MB per environment): access lines and app lines are counted together and the oldest of either go first, so a lot of access traffic pushes the app's own log lines out sooner. Measured with a 1MB policy: 15,000 requests took the environment to 943 KB and the app's 6,091 older log lines were deleted. Rename carries the lines and the setting; removing the environment deletes them.
+- No screen in the panel for now.
 
 ## Users and permissions
 
@@ -427,7 +449,7 @@ API tokens created before scoped tokens existed stop working 7 days after the up
 
 ### Migrating from the Dokku-based dokk
 
-Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. An nginx `client_max_body_size` becomes `dokk proxy body-limit` and an `ssl_verify_client` (a client certificate required on some paths) becomes `dokk mtls`; the guide has the mapping and the one behaviour that differs (`FAILED` never reaches the app). The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
+Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. An nginx `access_log` for one location becomes `dokk proxy access-log`, an nginx `client_max_body_size` becomes `dokk proxy body-limit` and an `ssl_verify_client` (a client certificate required on some paths) becomes `dokk mtls`; the guide has the mapping and the one behaviour that differs (`FAILED` never reaches the app). The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
 
 ## Uninstall
 
@@ -527,6 +549,7 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (a manual API token, `dokk_...`, with a s
 | `dokk token list` / `token revoke <id>` | `token_list` / `token_revoke {id}` | Manual API tokens (see [Sessions and API tokens](#sessions-and-api-tokens)). Creating one is only possible in the panel (Settings → API tokens), by design |
 | `dokk github link <app> <repo> [--force]` | `github_link {app, repo, force?}` | Links the app to a GitHub repository the GitHub App already sees (operate permission is enough); a repository already linked to another app is refused with `409` (admin only: `--force`); the error carries the install address when the App does not see it |
 | `dokk proxy body-limit <app> <size>` / `proxy body-limit show <app>` / `proxy body-limit remove <app>`, each with `[--env e]` | `set_body_limit {app, size, env?}` / `show_body_limit` / `remove_body_limit` | Request body limit of the environment (see [Request body limit](#request-body-limit)); operate permission |
+| `dokk proxy access-log <app> on [--path <p>…]` / `off` / `show`, each with `[--env e]`; `dokk logs <app> --access [--path <p>…]` | `set_access_log {app, paths?, env?}` / `remove_access_log` / `show_access_log`; `app_access_log {app, paths?, lines?, before?}` | Per-environment proxy access log (see [Access log](#access-log)); operate to turn it on or off, view to read |
 | `dokk rate-limit show` / `rate-limit set <n>` | `rate_limit_show` / `rate_limit_set {per_minute}` | Requests per minute per token (admin) |
 | `dokk user reset-password <email> [--data <dir>]` / `user reset-2fa <email> [--data <dir>]` | none, on purpose | On the server only: sets a temporary password, or removes the user's two-factor authentication; both revoke the user's sessions and tokens (see [Users and permissions](#users-and-permissions)) |
 | `dokk help` | `tools/list` | List of commands |

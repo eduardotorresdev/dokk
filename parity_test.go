@@ -75,6 +75,7 @@ var cliTools = map[string]struct {
 	"proxy show":         {"proxy_show", nil},
 	"proxy set":          {"proxy_set", nil},
 	"proxy body-limit":   {"set_body_limit", nil},
+	"proxy access-log":   {"set_access_log", nil},
 	"token list":         {"token_list", nil},
 	"token revoke":       {"token_revoke", nil},
 	"github link":        {"github_link", nil},
@@ -107,7 +108,7 @@ var cliArgParam = map[string]string{
 	"--version": "version", "--bump": "bump", "--install": "install", "--yes": "confirm",
 	"--dir": "dir", "--notes": "notes", "--prerelease": "prerelease", "--image": "image", "--platform": "platform", "--builder": "builder",
 	"<tamanho>": "size", "--cert": "cert_file", "--key": "key_file",
-	"--ca": "ca_file", "--path": "paths", "--cn": "cn", "--subject": "subject",
+	"--ca": "ca_file", "--path": "paths", "--access": "access", "--cn": "cn", "--subject": "subject",
 	"[app]": "app", "--before": "before", "--max-age": "max_age", "--max-size": "max_size",
 	"<nome>": "name", "<repo>": "repo", "--force": "force", "<n>": "per_minute",
 	"--json": "", // formato de saída do terminal

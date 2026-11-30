@@ -104,6 +104,9 @@ func main() {
 		log.Printf("candidatos: %v", err)
 	}
 	go client.ReconcileHistory(ctx)
+	// O socket do log de acesso do proxy antes do primeiro sync: o Caddy o abre
+	// ao carregar a config.
+	client.StartAccessCollectorIfUsed()
 	// O Caddyfile gerado por uma versão anterior é refeito com o desta (ex.:
 	// as tentativas de novo durante a troca de versão).
 	go func() {
@@ -706,6 +709,80 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 		})
 	})
 	mux.HandleFunc("DELETE /api/apps/{name}/cert", func(w http.ResponseWriter, r *http.Request) { cert(w, r, client.RemoveCert) })
+
+	// Log de acesso do proxy (operar a app liga e desliga; ver a app lê).
+	mux.HandleFunc("GET /api/apps/{name}/access-log", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		info, err := client.ShowAccessLog(r.Context(), app.Ref())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+	})
+	mux.HandleFunc("PUT /api/apps/{name}/access-log", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Paths []string `json:"paths"`
+		}
+		if err := decodeBody(r, 16<<10, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
+		info, err := client.SetAccessLog(r.Context(), app.Ref(), body.Paths)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		monitor.Poke()
+		writeJSON(w, http.StatusOK, info)
+	})
+	mux.HandleFunc("DELETE /api/apps/{name}/access-log", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		info, err := client.RemoveAccessLog(r.Context(), app.Ref())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		monitor.Poke()
+		writeJSON(w, http.StatusOK, info)
+	})
+	mux.HandleFunc("GET /api/apps/{name}/access-log/lines", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		q := r.URL.Query()
+		n := 200
+		if v := q.Get("lines"); v != "" {
+			if n, _ = strconv.Atoi(v); n < 1 {
+				n = 200
+			}
+		}
+		n = min(n, 1000)
+		paths := q["path"]
+		for _, p := range paths {
+			if !swarm.ValidMTLSPath(p) {
+				writeErr(w, r, &swarm.MTLSError{Reason: "path", Detail: p})
+				return
+			}
+		}
+		view, err := client.AccessView(app.Ref(), paths, q.Get("before"), n)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
 
 	// Limite de corpo do ambiente (operar a app): 413 do proxy acima dele.
 	bodyLimit := func(w http.ResponseWriter, r *http.Request, do func(context.Context, swarm.Ref) (swarm.BodyLimitInfo, error)) {

@@ -19,7 +19,7 @@ func TestParseBodySize(t *testing.T) {
 			t.Errorf("%q devia ser recusado: %v", in, err)
 		}
 	}
-	if FormatLogSize(50<<20) != "50MB" {
+	if FormatLogSize(50<<20) != "50MB" || FormatLogSize(1<<40) != "1TB" || FormatLogSize(1536<<30) != "1536GB" {
 		t.Fatal("formato")
 	}
 }
