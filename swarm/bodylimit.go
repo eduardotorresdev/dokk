@@ -1,11 +1,17 @@
 package swarm
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
+	"encoding/json"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"dokk/store"
 )
 
 // Limite de corpo por ambiente: `request_body { max_size N }` no site do
@@ -161,28 +167,100 @@ func (c *Client) swapBodyLimit(ctx context.Context, r Ref, n int64) (BodyLimitIn
 	return bodyLimitInfo(n), nil
 }
 
-func (c *Client) dropBodyLimit(r Ref) {
-	editDocMap(c, "body-limit", func(all map[string]int64) { delete(all, mtlsKey(r)) })
+// proxyDocs são os docs de config de proxy por ambiente, editados juntos: uma
+// transação do dokk.db (fsync e checkpoint) por rename ou remoção, e só o que
+// mudou é gravado.
+type proxyDocs struct {
+	MTLS   map[string]MTLS
+	Limits map[string]int64
+	Access map[string]AccessLogConfig
 }
 
-func (c *Client) copyBodyLimit(from, to Ref) {
-	editDocMap(c, "body-limit", func(all map[string]int64) {
-		if n, ok := all[mtlsKey(from)]; ok {
-			all[mtlsKey(to)] = n
+func (c *Client) editProxyDocs(fn func(*proxyDocs)) error {
+	db, err := c.data()
+	if err != nil {
+		return err
+	}
+	return db.Tx(func(tx *sql.Tx) error {
+		var d proxyDocs
+		var before [3][]byte
+		read := func(i int, name string, v any) error {
+			b, _, err := store.TxDoc(tx, name)
+			if err != nil {
+				return err
+			}
+			if b != nil {
+				if err := json.Unmarshal(b, v); err != nil {
+					return err
+				}
+			}
+			before[i], _ = json.Marshal(v)
+			return nil
 		}
+		if err := read(0, "mtls", &d.MTLS); err != nil {
+			return err
+		}
+		if err := read(1, "body-limit", &d.Limits); err != nil {
+			return err
+		}
+		if err := read(2, "access-log", &d.Access); err != nil {
+			return err
+		}
+		if d.MTLS == nil {
+			d.MTLS = map[string]MTLS{}
+		}
+		if d.Limits == nil {
+			d.Limits = map[string]int64{}
+		}
+		if d.Access == nil {
+			d.Access = map[string]AccessLogConfig{}
+		}
+		fn(&d)
+		for i, w := range []struct {
+			name string
+			v    any
+		}{{"mtls", d.MTLS}, {"body-limit", d.Limits}, {"access-log", d.Access}} {
+			out, err := json.Marshal(w.v)
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(out, before[i]) {
+				continue
+			}
+			if err := store.PutDoc(tx, w.name, out); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
 // copyProxyConf e dropProxyConf: a config de proxy do ambiente (mTLS, limite
-// de corpo) acompanha o rename e some com o ambiente.
+// de corpo, log de acesso) acompanha o rename e some com o ambiente.
 func (c *Client) copyProxyConf(from, to Ref) {
-	c.copyMTLS(from, to)
-	c.copyBodyLimit(from, to)
-	c.copyAccessLog(from, to)
+	c.editProxyDocs(func(d *proxyDocs) {
+		k, t := mtlsKey(from), mtlsKey(to)
+		if v, ok := d.MTLS[k]; ok {
+			d.MTLS[t] = v
+		}
+		if v, ok := d.Limits[k]; ok {
+			d.Limits[t] = v
+		}
+		if v, ok := d.Access[k]; ok {
+			d.Access[t] = v
+		}
+	})
+	c.accessCache.Store(nil)
 }
 
 func (c *Client) dropProxyConf(r Ref) {
-	c.dropMTLS(r)
-	c.dropBodyLimit(r)
-	c.dropAccessLog(r)
+	k := mtlsKey(r)
+	c.editProxyDocs(func(d *proxyDocs) {
+		delete(d.MTLS, k)
+		delete(d.Limits, k)
+		delete(d.Access, k)
+	})
+	os.Remove(c.mtlsCAPath(r))
+	os.RemoveAll(c.accessDir(r))
+	c.accessCache.Store(nil)
 }

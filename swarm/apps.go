@@ -3,7 +3,6 @@ package swarm
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -123,8 +122,9 @@ type Client struct {
 
 	// Log de acesso do proxy (accesslog.go).
 	accessMu    sync.Mutex
-	accessLn    net.Listener
+	accessStop  chan struct{} // nil = leitura parada
 	accessIn    chan accessItem
+	accessPoke  chan chan struct{}
 	accessCache atomic.Pointer[map[string]AccessLogConfig]
 	// logFollow roda o `docker service logs -f` (testes trocam).
 	logFollow func(ctx context.Context, args []string, line func(string)) error

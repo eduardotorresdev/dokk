@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,15 +16,19 @@ import (
 	"dokk/swarm"
 )
 
-// sendCaddyLine escreve uma linha no socket do coletor, como o Caddy faz.
+// sendCaddyLine acrescenta uma linha ao arquivo do log de acesso, como o Caddy.
 func sendCaddyLine(t *testing.T, sc *swarm.Client, svc, method, uri string, status int, extra string) {
 	t.Helper()
-	conn, err := net.Dial("unix", filepath.Join(sc.DataDir, "caddy", "data", "access.sock"))
+	dir := filepath.Join(sc.DataDir, "caddy", "data", "access", svc)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "access.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	fmt.Fprintf(conn, `{"level":"info","ts":%f,"logger":"http.log.access.dokk_acc_%s","msg":"handled request","request":{"remote_ip":"10.9.8.7","method":%q,"uri":%q},"duration":0.002,"size":99,"status":%d%s}`+"\n",
+	defer f.Close()
+	fmt.Fprintf(f, `{"level":"info","ts":%f,"logger":"http.log.access.dokk_acc_%s","msg":"handled request","request":{"remote_ip":"10.9.8.7","method":%q,"uri":%q},"duration":0.002,"size":99,"status":%d%s}`+"\n",
 		float64(time.Now().UnixNano())/1e9, svc, method, uri, status, extra)
 }
 
@@ -50,7 +54,6 @@ func TestAccessLogAPIPolicyAndRead(t *testing.T) {
 	sendCaddyLine(t, sc, "web-prod", "POST", "/api/pagamentos/x?token=SEGREDO", 403, `,"verify":"NONE"`)
 	sendCaddyLine(t, sc, "web-prod", "GET", "/hook", 200, ``)
 	sendCaddyLine(t, sc, "web-qa", "GET", "/qa", 200, ``) // outro ambiente, log desligado nele: ignorada
-	time.Sleep(200 * time.Millisecond)
 	sc.AccessSync()
 	w := call(mux, "GET", "/api/apps/web/access-log/lines", "")
 	var view swarm.AccessView
@@ -85,7 +88,6 @@ func TestAccessLogAPIPolicyAndRead(t *testing.T) {
 	}
 	// Desligado: o que já estava gravado continua legível; o novo não entra.
 	sendCaddyLine(t, sc, "web-prod", "GET", "/depois", 200, ``)
-	time.Sleep(200 * time.Millisecond)
 	sc.AccessSync()
 	if w = call(mux, "GET", "/api/apps/web/access-log/lines", ""); json.Unmarshal(w.Body.Bytes(), &f) != nil || len(f.Lines) != 2 {
 		t.Errorf("depois de desligar: %s", w.Body)
@@ -115,8 +117,6 @@ func TestAccessLogCLIAndMCP(t *testing.T) {
 	}
 	sendCaddyLine(t, sc, "web-qa", "POST", "/api/pagamentos/1", 413, `,"verify":"SUCCESS","subject":"CN=api.webhook.bb.com.br"`)
 	sendCaddyLine(t, sc, "web-qa", "GET", "/hook/2", 200, ``)
-	sc.AccessSync()
-	time.Sleep(100 * time.Millisecond)
 	sc.AccessSync()
 	if r := run("logs", "web", "--access", "--env", "qa"); r.code != 0 || !strings.Contains(r.stdout, "POST /api/pagamentos/1 413") || !strings.Contains(r.stdout, "verify=SUCCESS") || !strings.Contains(r.stdout, "subject=CN=api.webhook.bb.com.br") || !strings.Contains(r.stdout, "10.9.8.7") {
 		t.Errorf("logs --access: %+v", r)

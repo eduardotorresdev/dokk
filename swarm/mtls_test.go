@@ -266,11 +266,11 @@ func TestMTLSFollowsEnvLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := Ref{"web2", "prod"}
-	c.copyMTLS(r, to)
+	c.copyProxyConf(r, to)
 	if all, _ := c.mtlsAll(); len(all) != 2 {
 		t.Fatalf("copia: %v", all)
 	}
-	c.dropMTLS(r)
+	c.dropProxyConf(r)
 	all, _ := c.mtlsAll()
 	if _, ok := all["web/prod"]; ok || len(all) != 1 || fileExists(c.mtlsCAPath(r)) {
 		t.Fatalf("drop: %v", all)

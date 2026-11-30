@@ -1,7 +1,7 @@
 package swarm
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,17 +18,23 @@ import (
 )
 
 // Log de acesso do proxy, por ambiente e opcional. O Caddy de cada site com
-// log ligado escreve uma linha JSON por requisição num socket unix
-// (<data>/caddy/data/access.sock, a pasta que o container já monta em /data):
-// sem arquivo, sem rotação. O painel escuta nesse socket, filtra o que importa
-// e grava na tabela access do logs.db, na mesma conta de retenção das linhas
-// de log do ambiente (envs.bytes; a limpeza apaga as mais velhas das duas).
+// log ligado escreve uma linha JSON por requisição num ARQUIVO
+// (<data>/caddy/data/access/<serviço>/access.log, na pasta que o container já
+// monta em /data; rotação do próprio Caddy: 10MiB, 2 antigos). O painel lê
+// os arquivos (tail a cada segundo, seguindo a rotação), filtra o que importa e
+// grava na tabela access do logs.db, na mesma conta de retenção das linhas de
+// log do ambiente (envs.bytes; a limpeza apaga as mais velhas das duas).
+//
+// Arquivo, e não um socket: escrever num socket cujo leitor está vivo e parado
+// (SIGSTOP, depurador, VM migrando) prende CADA requisição do site na escrita
+// do log. Num arquivo o Caddy nunca espera o painel: parado ou morto, as linhas
+// ficam no arquivo e são lidas quando ele volta (as que a rotação já apagou
+// se perdem).
 //
 // Nunca entram: corpo, cabeçalhos (Authorization, Cookie, os personalizados),
-// query string (o Caddy a apaga do caminho antes de escrever; aqui se corta
-// de novo) e cabeçalhos da resposta. Entrega de melhor esforço: com o painel
-// parado o Caddy não trava nenhuma requisição e as linhas do período se
-// perdem; a primeira depois da volta também pode cair.
+// query string, esquema, usuário e senha de uma URI em forma absoluta (o Caddy
+// os apaga do caminho antes de escrever; aqui se corta de novo) e cabeçalhos
+// da resposta.
 
 // AccessLogConfig: os prefixos de caminho que são registrados (vazio = todos).
 type AccessLogConfig struct {
@@ -80,7 +86,11 @@ func accessKey(r Ref) string { return r.App + "/" + r.Env }
 // accessLoggerName: o nome do logger do Caddy do site.
 func accessLoggerName(service string) string { return "dokk_acc_" + service }
 
-func (c *Client) accessSock() string { return filepath.Join(c.caddyDir(), "data", "access.sock") }
+func (c *Client) accessDir(r Ref) string {
+	return filepath.Join(c.caddyDir(), "data", "access", r.Service())
+}
+
+func (c *Client) accessFile(r Ref) string { return filepath.Join(c.accessDir(r), "access.log") }
 
 // ---- config ----
 
@@ -103,7 +113,6 @@ func (c *Client) SetAccessLog(ctx context.Context, r Ref, paths []string) (Acces
 			ps = append(ps, p)
 		}
 	}
-	// O socket antes do reload: o Caddy o abre ao carregar a config.
 	c.StartAccessCollector()
 	cfg := AccessLogConfig{Paths: ps}
 	return c.swapAccessLog(ctx, r, &cfg)
@@ -168,18 +177,22 @@ func (c *Client) swapAccessLog(ctx context.Context, r Ref, cfg *AccessLogConfig)
 	return accessLogInfo(cfg), nil
 }
 
-func (c *Client) dropAccessLog(r Ref) {
-	editDocMap(c, "access-log", func(all map[string]AccessLogConfig) { delete(all, accessKey(r)) })
-	c.accessCache.Store(nil)
-}
-
-func (c *Client) copyAccessLog(from, to Ref) {
-	editDocMap(c, "access-log", func(all map[string]AccessLogConfig) {
-		if v, ok := all[accessKey(from)]; ok {
-			all[accessKey(to)] = v
+// cleanAccessFiles apaga a pasta do log de quem deixou de ter o log ligado (ou
+// de existir): o arquivo não é recolhido por mais ninguém.
+func (c *Client) cleanAccessFiles(sites []site) {
+	want := map[string]bool{}
+	for _, s := range sites {
+		if s.AccessLog != nil {
+			want[s.Service] = true
 		}
-	})
-	c.accessCache.Store(nil)
+	}
+	root := filepath.Join(c.caddyDir(), "data", "access")
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if e.IsDir() && !want[e.Name()] {
+			os.RemoveAll(filepath.Join(root, e.Name()))
+		}
+	}
 }
 
 // accessConf: a config por ambiente, em cache até uma mudança (só o painel a
@@ -198,27 +211,34 @@ func (c *Client) accessConf() map[string]AccessLogConfig {
 
 // ---- Caddyfile ----
 
-// accessLogBlock: o `log` do site (fora do route). soft_start: o Caddy sobe
-// mesmo sem o painel (as linhas se perdem), em vez de recusar a config inteira. A query sai do caminho, e
-// cabeçalhos, TLS e cabeçalhos da resposta são apagados antes de escrever.
+// accessLogBlock: o `log` do site (fora do route). O caminho perde query,
+// esquema, usuário e host de uma URI em forma absoluta; cabeçalhos, TLS e
+// cabeçalhos da resposta são apagados antes de escrever.
 func accessLogBlock(service string) string {
 	return "\tlog " + accessLoggerName(service) + " {\n" +
-		"\t\toutput net unix//data/access.sock {\n\t\t\tdial_timeout 1s\n\t\t\tsoft_start\n\t\t}\n" +
+		"\t\toutput file /data/access/" + service + "/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_keep 2\n\t\t}\n" +
 		"\t\tformat filter {\n\t\t\twrap json\n\t\t\tfields {\n" +
-		"\t\t\t\trequest>headers delete\n\t\t\t\trequest>tls delete\n\t\t\t\trequest>uri regexp \\?.* \"\"\n\t\t\t\tresp_headers delete\n" +
+		"\t\t\t\trequest>headers delete\n\t\t\t\trequest>tls delete\n\t\t\t\trequest>uri regexp (\\?.*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) \"\"\n\t\t\t\tresp_headers delete\n" +
 		"\t\t\t}\n\t\t}\n\t}\n"
 }
 
 // accessLogRules: dentro do route, depois do mapa que define {dokk_verify}
 // (com mTLS) e antes de qualquer resposta (o 403 e o 413 também entram no log).
-func accessLogRules(cfg *AccessLogConfig, mtls bool) string {
+// raw: o site tem caminhos de mTLS; o log_skip usa o caminho normalizado, e as
+// tentativas de contorno (";", "..", "\\") que o mTLS recusa não casam com o
+// prefixo, então entram no log também.
+func accessLogRules(cfg *AccessLogConfig, mtls, raw bool) string {
 	var b strings.Builder
 	if len(cfg.Paths) > 0 {
 		var pats []string
 		for _, p := range cfg.Paths {
 			pats = append(pats, caddyPathPattern(p))
 		}
-		b.WriteString("\t\t@dokk_nolog not path " + strings.Join(pats, " ") + "\n\t\tlog_skip @dokk_nolog\n")
+		b.WriteString("\t\t@dokk_nolog {\n\t\t\tnot path " + strings.Join(pats, " ") + "\n")
+		if raw {
+			b.WriteString("\t\t\tnot expression `{http.request.uri}.matches('" + rawPathRe + "')`\n")
+		}
+		b.WriteString("\t\t}\n\t\tlog_skip @dokk_nolog\n")
 	}
 	if mtls {
 		b.WriteString("\t\tlog_append verify {dokk_verify}\n\t\tlog_append subject {http.request.tls.client.subject}\n")
@@ -238,57 +258,71 @@ type accessItem struct {
 var (
 	accessMethodRe = regexp.MustCompile(`^[A-Z]{1,16}$`)
 	accessVerifyRe = regexp.MustCompile(`^(SUCCESS|NONE)$`)
+	accessSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 )
 
-// StartAccessCollector abre o socket e começa a gravar (idempotente). Sem a
-// pasta de dados do Caddy, não faz nada.
+const (
+	accessPollEvery = time.Second
+	accessReadMax   = 8 << 20   // bytes lidos de um arquivo por volta
+	accessLineMax   = 256 << 10 // uma linha maior que isto é descartada
+)
+
+// accessTail é até onde o arquivo de um ambiente já foi lido.
+type accessTail struct {
+	info    os.FileInfo // o arquivo lido (para notar a rotação)
+	off     int64
+	carry   []byte // fim de linha ainda incompleto
+	cut     string // na primeira passada, o que já está gravado (horário) não entra de novo
+	initial bool
+}
+
+// StartAccessCollector começa a ler os arquivos do log de acesso (idempotente).
 func (c *Client) StartAccessCollector() {
 	if c.DataDir == "" {
 		return
 	}
 	c.accessMu.Lock()
 	defer c.accessMu.Unlock()
-	if c.accessLn != nil {
+	if c.accessStop != nil {
 		return
 	}
-	sock := c.accessSock()
-	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
-		log.Printf("access-log: %v", err)
-		return
-	}
-	os.Remove(sock)
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		log.Printf("access-log: %v", err)
-		return
-	}
-	os.Chmod(sock, 0o600)
-	c.accessLn = ln
-	c.accessIn = make(chan accessItem, 20000)
-	go c.accessWrite(c.accessIn)
+	stop := make(chan struct{})
+	in := make(chan accessItem, 20000)
+	poke := make(chan chan struct{})
+	c.accessStop, c.accessIn, c.accessPoke = stop, in, poke
+	go c.accessWrite(in, stop)
 	go func() {
+		tails := map[Ref]*accessTail{}
+		t := time.NewTicker(accessPollEvery)
+		defer t.Stop()
 		for {
-			conn, err := ln.Accept()
-			if err != nil {
+			select {
+			case <-stop:
 				return
+			case <-t.C:
+				c.accessPoll(tails, in)
+			case ack := <-poke:
+				c.accessPoll(tails, in)
+				done := make(chan struct{})
+				in <- accessItem{done: done}
+				<-done
+				close(ack)
 			}
-			go c.accessConn(conn, c.accessIn)
 		}
 	}()
 }
 
-// StopAccessCollector fecha o socket (testes e desligamento).
+// StopAccessCollector para a leitura (testes e desligamento).
 func (c *Client) StopAccessCollector() {
 	c.accessMu.Lock()
 	defer c.accessMu.Unlock()
-	if c.accessLn != nil {
-		c.accessLn.Close()
-		os.Remove(c.accessSock())
-		c.accessLn = nil
+	if c.accessStop != nil {
+		close(c.accessStop)
+		c.accessStop, c.accessIn, c.accessPoke = nil, nil, nil
 	}
 }
 
-// StartAccessCollectorIfUsed liga o socket na subida do painel quando algum
+// StartAccessCollectorIfUsed liga a leitura na subida do painel quando algum
 // ambiente já tem o log ligado.
 func (c *Client) StartAccessCollectorIfUsed() {
 	if len(c.accessConf()) > 0 {
@@ -296,18 +330,156 @@ func (c *Client) StartAccessCollectorIfUsed() {
 	}
 }
 
-func (c *Client) accessConn(conn net.Conn, in chan<- accessItem) {
-	defer conn.Close()
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 64<<10), 256<<10)
-	for sc.Scan() {
-		if it, ok := c.parseAccess(sc.Bytes()); ok {
-			select {
-			case in <- it:
-			default: // fila cheia: melhor esforço, descarta
-			}
+// AccessSync lê o que já está nos arquivos e espera o escritor gravar (testes
+// e leituras que querem ver o que acabou de entrar).
+func (c *Client) AccessSync() {
+	c.accessMu.Lock()
+	poke := c.accessPoke
+	c.accessMu.Unlock()
+	if poke == nil {
+		return
+	}
+	ack := make(chan struct{})
+	select {
+	case poke <- ack:
+		<-ack
+	case <-time.After(10 * time.Second):
+	}
+}
+
+// accessPoll lê o que cresceu nos arquivos dos ambientes com o log ligado.
+func (c *Client) accessPoll(tails map[Ref]*accessTail, in chan<- accessItem) {
+	conf := c.accessConf()
+	on := map[Ref]bool{}
+	for key := range conf {
+		app, env, ok := strings.Cut(key, "/")
+		if r := (Ref{App: app, Env: env}); ok && r.Valid() {
+			on[r] = true
 		}
 	}
+	for r := range tails {
+		if !on[r] {
+			delete(tails, r)
+		}
+	}
+	for r := range on {
+		t := tails[r]
+		if t == nil {
+			t = &accessTail{initial: true, cut: c.accessLastTime(r)}
+			tails[r] = t
+		}
+		c.accessTailOnce(r, t, in)
+	}
+}
+
+// accessLastTime: o horário da linha mais nova já gravada do ambiente.
+func (c *Client) accessLastTime(r Ref) string {
+	db, err := c.logsDB()
+	if err != nil {
+		return ""
+	}
+	var ts string
+	db.R.QueryRow(`SELECT coalesce(max(a.time), '') FROM access a JOIN envs e ON e.id = a.env WHERE e.app = ? AND e.env = ?`, r.App, r.Env).Scan(&ts)
+	return ts
+}
+
+func (c *Client) accessTailOnce(r Ref, t *accessTail, in chan<- accessItem) {
+	f, err := os.Open(c.accessFile(r))
+	if err != nil {
+		return // o Caddy ainda não criou
+	}
+	defer f.Close()
+	cur, err := f.Stat()
+	if err != nil {
+		return
+	}
+	if t.info != nil && !os.SameFile(t.info, cur) {
+		// Rotação: o arquivo lido virou um dos antigos (mesmo arquivo, outro
+		// nome). Termina de ler o que faltava nele e começa o novo.
+		if entries, err := os.ReadDir(c.accessDir(r)); err == nil {
+			for _, e := range entries {
+				if old, err := os.Open(filepath.Join(c.accessDir(r), e.Name())); err == nil {
+					if oi, err := old.Stat(); err == nil && os.SameFile(t.info, oi) {
+						c.accessRead(r, t, old, in)
+					}
+					old.Close()
+				}
+			}
+		}
+		t.off, t.carry = 0, nil
+	}
+	if cur.Size() < t.off {
+		t.off, t.carry = 0, nil
+	}
+	t.info = cur
+	c.accessRead(r, t, f, in)
+	t.initial = false
+}
+
+// accessRead lê as linhas completas de f a partir de t.off.
+func (c *Client) accessRead(r Ref, t *accessTail, f *os.File, in chan<- accessItem) {
+	if _, err := f.Seek(t.off, 0); err != nil {
+		return
+	}
+	buf := make([]byte, 256<<10)
+	for read := 0; read < accessReadMax; {
+		n, err := f.Read(buf)
+		if n > 0 {
+			read += n
+			t.off += int64(n)
+			data := append(t.carry, buf[:n]...)
+			for {
+				i := bytes.IndexByte(data, '\n')
+				if i < 0 {
+					break
+				}
+				c.accessLine(r, t, data[:i], in)
+				data = data[i+1:]
+			}
+			if len(data) > accessLineMax {
+				data = nil
+			}
+			t.carry = append([]byte(nil), data...)
+		}
+		if err != nil || n == 0 {
+			return
+		}
+	}
+}
+
+func (c *Client) accessLine(r Ref, t *accessTail, b []byte, in chan<- accessItem) {
+	it, ok := c.parseAccess(b)
+	if !ok || it.ref != r {
+		return
+	}
+	if t.initial && it.line.Time <= t.cut {
+		return // já gravada antes de o painel reiniciar
+	}
+	select {
+	case in <- it:
+	default: // fila cheia: melhor esforço, descarta
+	}
+}
+
+// cleanAccessPath deixa só o caminho: sem query, sem esquema, usuário, senha e
+// host de uma URI em forma absoluta (`GET https://u:p@h/x`, `//u:p@h/x`).
+func cleanAccessPath(uri string) string {
+	if q := strings.IndexAny(uri, "?#"); q >= 0 {
+		uri = uri[:q]
+	}
+	if m := accessSchemeRe.FindString(uri); m != "" {
+		uri = uri[len(m):]
+		uri = uri[strings.IndexByte(uri+"/", '/'):]
+	} else if strings.HasPrefix(uri, "//") {
+		uri = uri[2:]
+		uri = uri[strings.IndexByte(uri+"/", '/'):]
+	} else if !strings.HasPrefix(uri, "/") {
+		return "/" // authority-form (CONNECT host:port) ou lixo
+	}
+	if len(uri) > 2048 {
+		uri = uri[:2048]
+	}
+	return strings.ToValidUTF8(uri, "")
 }
 
 // parseAccess lê uma linha do log do Caddy. Só vale a de um logger nosso, de
@@ -345,17 +517,10 @@ func (c *Client) parseAccess(b []byte) (accessItem, bool) {
 	if _, on := c.accessConf()[accessKey(ref)]; !on {
 		return accessItem{}, false
 	}
-	path := j.Request.URI
-	if q := strings.IndexAny(path, "?#"); q >= 0 {
-		path = path[:q]
-	}
-	if len(path) > 2048 {
-		path = path[:2048]
-	}
 	l := AccessLine{
 		Time:   time.Unix(0, int64(j.Ts*1e9)).UTC().Format(logTimeFmt),
 		Method: j.Request.Method,
-		Path:   strings.ToValidUTF8(path, ""),
+		Path:   cleanAccessPath(j.Request.URI),
 		Status: j.Status,
 		Ms:     int64(j.Duration*1000 + 0.5),
 		Bytes:  max(j.Size, 0),
@@ -382,24 +547,11 @@ func (c *Client) parseAccess(b []byte) (accessItem, bool) {
 	return accessItem{ref: ref, line: l, size: size}, true
 }
 
-// AccessSync espera o escritor gravar o que já chegou (testes e leituras que
-// querem ver o que acabou de entrar).
-func (c *Client) AccessSync() {
-	c.accessMu.Lock()
-	in := c.accessIn
-	c.accessMu.Unlock()
-	if in == nil {
-		return
-	}
-	done := make(chan struct{})
-	in <- accessItem{done: done}
-	<-done
-}
-
-func (c *Client) accessWrite(in <-chan accessItem) {
+func (c *Client) accessWrite(in <-chan accessItem, stop <-chan struct{}) {
 	var batch []accessItem
 	var waiting []chan struct{}
 	t := time.NewTimer(logBatchEvery)
+	defer t.Stop()
 	flush := func() {
 		if len(batch) > 0 {
 			c.accessCommit(batch)
@@ -413,6 +565,8 @@ func (c *Client) accessWrite(in <-chan accessItem) {
 	}
 	for {
 		select {
+		case <-stop:
+			return
 		case it := <-in:
 			if it.done != nil {
 				waiting = append(waiting, it.done)

@@ -90,7 +90,7 @@ func GenerateCaddyfile(sites []site, email string) string {
 		if s.MTLS != nil {
 			writeMTLSRules(&b, s.MTLS, s.AccessLog)
 		} else if s.AccessLog != nil {
-			b.WriteString(accessLogRules(s.AccessLog, false))
+			b.WriteString(accessLogRules(s.AccessLog, false, false))
 		}
 		// Sem o arquivo de rota (ou vazio) o destino viraria ":80", o próprio
 		// Caddy, que responde 200 vazio ou 308: um webhook acharia que entregou.
@@ -277,6 +277,7 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	if err := c.writeMTLSFiles(sites); err != nil {
 		return err
 	}
+	c.cleanAccessFiles(sites)
 	text := GenerateCaddyfile(sites, c.Settings().AcmeEmail)
 	etc := filepath.Join(c.caddyDir(), "etc")
 	cf := filepath.Join(etc, "Caddyfile")

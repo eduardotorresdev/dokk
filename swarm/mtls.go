@@ -323,23 +323,6 @@ func (c *Client) swapMTLS(ctx context.Context, r Ref, m *MTLS) (MTLSInfo, error)
 	return mtlsInfo(m), nil
 }
 
-// dropMTLS apaga a config e o arquivo da CA do ambiente (removido ou recriado).
-func (c *Client) dropMTLS(r Ref) {
-	c.editMTLS(func(all map[string]MTLS) { delete(all, mtlsKey(r)) })
-	os.Remove(c.mtlsCAPath(r))
-}
-
-// copyMTLS duplica a config para o ambiente novo de um rename: a antiga só
-// sai (dropMTLS) quando o serviço antigo já saiu, para o domínio nunca ficar
-// sem as regras.
-func (c *Client) copyMTLS(from, to Ref) {
-	c.editMTLS(func(all map[string]MTLS) {
-		if m, ok := all[mtlsKey(from)]; ok {
-			all[mtlsKey(to)] = m
-		}
-	})
-}
-
 // writeMTLSFiles grava o arquivo da CA de cada site com mTLS (só se mudou) e
 // apaga os de quem deixou de ter. Vem antes do `caddy validate`, que lê o
 // arquivo.
@@ -393,7 +376,7 @@ func writeMTLSRules(b *strings.Builder, m *MTLS, acc *AccessLogConfig) {
 	b.WriteString("\t\trequest_header X-Client-Verify {dokk_verify}\n")
 	if acc != nil {
 		// Antes de qualquer resposta: o 403 e o 413 também entram no log.
-		b.WriteString(accessLogRules(acc, true))
+		b.WriteString(accessLogRules(acc, true, len(m.Paths) > 0))
 	}
 	b.WriteString("\t\t@dokk_cert vars {dokk_verify} SUCCESS\n")
 	b.WriteString("\t\trequest_header @dokk_cert X-Client-S-DN {http.request.tls.client.subject}\n")

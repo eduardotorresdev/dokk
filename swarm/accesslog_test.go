@@ -178,9 +178,10 @@ func TestAccessLogCaddyfile(t *testing.T) {
 	}
 	w := block("web.example.com")
 	for _, want := range []string{
-		"\tlog dokk_acc_web-prod {\n\t\toutput net unix//data/access.sock {\n\t\t\tdial_timeout 1s\n\t\t\tsoft_start\n\t\t}\n",
-		"request>headers delete", "request>tls delete", "resp_headers delete", `request>uri regexp \?.* ""`,
-		"\t\t@dokk_nolog not path /api/pagamentos/* /hook*\n\t\tlog_skip @dokk_nolog\n\t\tlog_append verify {dokk_verify}\n\t\tlog_append subject {http.request.tls.client.subject}\n",
+		"\tlog dokk_acc_web-prod {\n\t\toutput file /data/access/web-prod/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_keep 2\n\t\t}\n",
+		"request>headers delete", "request>tls delete", "resp_headers delete", `request>uri regexp (\?.*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) ""`,
+		// o que o mTLS recusa por caminho cru (;, .., \) também é logado, mesmo fora do prefixo
+		"\t\t@dokk_nolog {\n\t\t\tnot path /api/pagamentos/* /hook*\n\t\t\tnot expression `{http.request.uri}.matches('" + rawPathRe + "')`\n\t\t}\n\t\tlog_skip @dokk_nolog\n\t\tlog_append verify {dokk_verify}\n\t\tlog_append subject {http.request.tls.client.subject}\n",
 	} {
 		if !strings.Contains(w, want) {
 			t.Errorf("web: faltou %q:\n%s", want, w)
@@ -194,11 +195,11 @@ func TestAccessLogCaddyfile(t *testing.T) {
 		t.Errorf("api (app toda, sem mTLS):\n%s", a)
 	}
 	// Desligado: nenhuma diretiva de log.
-	if o := block("off.example.com"); strings.Contains(o, "log") && !strings.Contains(o, "dokk_noroute") || strings.Contains(o, "dokk_acc") || strings.Contains(o, "log_skip") || strings.Contains(o, "output net") {
+	if o := block("off.example.com"); strings.Contains(o, "log") && !strings.Contains(o, "dokk_noroute") || strings.Contains(o, "dokk_acc") || strings.Contains(o, "log_skip") || strings.Contains(o, "output file") {
 		t.Errorf("off tem log:\n%s", o)
 	}
-	if strings.Count(got, "output net") != 2 {
-		t.Errorf("diretivas de log: %d", strings.Count(got, "output net"))
+	if strings.Count(got, "output file") != 2 {
+		t.Errorf("diretivas de log: %d", strings.Count(got, "output file"))
 	}
 }
 
@@ -253,4 +254,125 @@ func mustRead(t *testing.T, c *Client) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestCleanAccessPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/api/pagamentos/x?token=SEGREDO":              "/api/pagamentos/x",
+		"/a#frag":                                      "/a",
+		"https://user:SENHA@host.example:18443/abs":    "/abs",
+		"http://user:SENHA@host.example/abs?q=SEGREDO": "/abs",
+		"//user:SENHA@host.example/abs4":               "/abs4",
+		"//user:SENHA@host.example":                    "",
+		"https://user:SENHA@host.example":              "",
+		"HTTP://u:p@h/x":                               "/x",
+		"host.example:443":                             "/",
+		"user:SENHA@host.example:443":                  "/",
+		"*":                                            "/",
+		"/":                                            "/",
+		"/ok.name/file.txt?a=b;c=d":                    "/ok.name/file.txt",
+		"/a/\xff\xfeb":                                 "/a/b",
+	} {
+		if got := cleanAccessPath(in); got != want {
+			t.Errorf("%q = %q, quer %q", in, got, want)
+		}
+		if strings.Contains(cleanAccessPath(in), "SENHA") || strings.Contains(cleanAccessPath(in), "SEGREDO") {
+			t.Errorf("%q vazou", in)
+		}
+	}
+	c, _ := accessFixture(t)
+	it, ok := c.parseAccess([]byte(caddyLine("web-prod", "10.1.2.3", "GET", "https://user:SENHA@h.example/abs2", 200, "")))
+	if !ok || it.line.Path != "/abs2" {
+		t.Fatalf("userinfo: %+v %v", it, ok)
+	}
+}
+
+func writeAccessLines(t *testing.T, c *Client, r Ref, append bool, lines ...string) {
+	t.Helper()
+	flag := os.O_CREATE | os.O_WRONLY
+	if append {
+		flag |= os.O_APPEND
+	} else {
+		flag |= os.O_TRUNC
+	}
+	must(t, os.MkdirAll(c.accessDir(r), 0o700))
+	f, err := os.OpenFile(c.accessFile(r), flag, 0o600)
+	must(t, err)
+	defer f.Close()
+	for _, l := range lines {
+		fmt.Fprintln(f, l)
+	}
+}
+
+// O arquivo é a fonte: linhas completas, uma linha cortada no meio espera o
+// resto, a rotação não perde o fim do arquivo antigo, e o que já está gravado
+// não entra de novo depois de reiniciar o painel.
+func TestAccessTailFollowsFileRotationAndRestart(t *testing.T) {
+	c, r := accessFixture(t)
+	c.StartAccessCollector()
+	l1 := caddyLine("web-prod", "10.0.0.1", "GET", "/api/pagamentos/1", 200, "")
+	l2 := caddyLine("web-prod", "10.0.0.1", "GET", "/api/pagamentos/2", 403, "")
+	l3 := caddyLine("web-prod", "10.0.0.1", "GET", "/api/pagamentos/3", 200, "")
+	l4 := caddyLine("web-prod", "10.0.0.1", "GET", "/api/pagamentos/4", 200, "")
+	paths := func() string {
+		pg, _ := c.ReadAccess(r, nil, "", 100)
+		var ps []string
+		for _, l := range pg.Lines {
+			ps = append(ps, l.Path[len("/api/pagamentos/"):])
+		}
+		return strings.Join(ps, ",")
+	}
+	// uma linha completa e meia linha
+	writeAccessLines(t, c, r, false, l1)
+	f, _ := os.OpenFile(c.accessFile(r), os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(l2[:40])
+	f.Close()
+	c.AccessSync()
+	if got := paths(); got != "1" {
+		t.Fatalf("linha cortada entrou: %q", got)
+	}
+	f, _ = os.OpenFile(c.accessFile(r), os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(l2[40:] + "\n")
+	f.Close()
+	c.AccessSync()
+	if got := paths(); got != "1,2" {
+		t.Fatalf("depois de completar: %q", got)
+	}
+	// Rotação: a linha 3 cai no arquivo antigo depois da última leitura, que é
+	// renomeado; o novo começa com a 4.
+	writeAccessLines(t, c, r, true, l3)
+	must(t, os.Rename(c.accessFile(r), filepath.Join(c.accessDir(r), "access-rolled.log")))
+	writeAccessLines(t, c, r, false, l4)
+	c.AccessSync()
+	if got := paths(); got != "1,2,3,4" {
+		t.Fatalf("rotação perdeu linha ou repetiu: %q", got)
+	}
+	// Painel reiniciado: as linhas já gravadas não voltam; as que chegaram com ele parado entram.
+	c.StopAccessCollector()
+	writeAccessLines(t, c, r, true, caddyLine("web-prod", "10.0.0.1", "GET", "/api/pagamentos/5", 200, ""))
+	c.StartAccessCollector()
+	c.AccessSync()
+	if got := paths(); got != "1,2,3,4,5" {
+		t.Fatalf("depois de reiniciar: %q", got)
+	}
+	// Arquivo truncado (recomeçou): lê do começo.
+	writeAccessLines(t, c, r, false, caddyLine("web-prod", "10.0.0.1", "GET", "/api/pagamentos/6", 200, ""))
+	c.AccessSync()
+	if got := paths(); got != "1,2,3,4,5,6" {
+		t.Fatalf("depois de truncar: %q", got)
+	}
+}
+
+// Desligar apaga a pasta do log; o arquivo de outro ambiente fica.
+func TestAccessFilesFollowTheSetting(t *testing.T) {
+	c, r := accessFixture(t)
+	writeAccessLines(t, c, r, false, caddyLine("web-prod", "10.0.0.1", "GET", "/a", 200, ""))
+	other := Ref{"outra", "prod"}
+	writeAccessLines(t, c, other, false, "x")
+	if _, err := c.RemoveAccessLog(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(c.accessDir(r)) || fileExists(c.accessDir(other)) {
+		t.Fatalf("pasta do ambiente desligado ou órfã ficou: %v %v", fileExists(c.accessDir(r)), fileExists(c.accessDir(other)))
+	}
 }

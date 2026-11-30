@@ -86,8 +86,8 @@ An optional per-environment access log of the proxy (off by default; with it off
 - Per request: time (END of the response), client IP (the connection's: behind another proxy it is that proxy's address), method, path WITHOUT the query string (dropped whole), status, duration in ms, response bytes, and with mTLS `X-Client-Verify` and the certificate subject. NEVER the body, Authorization, cookies, other headers or the query string.
 - `paths` are text prefixes (same rules as mTLS paths); without them, the whole app. The filter is applied by Caddy.
 - The 403 of an mTLS path and the 413 of the body limit ARE logged. A failed TLS handshake (a certificate from another CA) is NOT: there is no HTTP request.
-- Best effort: while the panel is stopped, lines are lost (Caddy never slows a request), and the first line after it returns can be lost too.
-- Same retention account as the app's log: access lines and app lines are counted together, oldest first; heavy access traffic pushes the app's own log lines out sooner. Do not turn it on unless the user asked.
+- Caddy writes a rotating file (10 MiB, 2 old ones) and the panel reads it each second, so Caddy never waits for the panel, even frozen. While the panel is stopped the lines stay in the file and are read when it returns; only what the rotation already deleted is lost. A request in absolute form is logged as just its path (no user, password or host).
+- Same retention account as the app's log: access lines and app lines are counted together, oldest first; heavy access traffic pushes the app's own log lines out sooner. The raw-path attempts refused by mTLS (`;`, `..`, `\`) are logged too, even outside the prefix. Do not turn it on unless the user asked.
 
 ## Logs
 
@@ -312,7 +312,7 @@ Dokku's nginx limits the request body to `1m` unless the app sets `client_max_bo
 
 ### 5d. Access log (`access_log` in `nginx.conf.sigil`)
 
-Dokku keeps nginx's access log for every app (`dokku nginx:access-logs <app>`), and an app that needs the bank's webhook calls on record often has an `access_log` for one `location`. On dokk there is no access log unless you turn it on: `dokk proxy access-log <app> on --path /api/pagamentos/` (or `set_access_log {app, paths}`), read with `dokk logs <app> --access` (or `app_access_log`). Differences to say out loud: the query string is never kept; the time is when the response ended; the client IP is the connection's (nginx's `$remote_addr` or `X-Forwarded-For` choice is not reproduced); a TLS handshake that fails writes no line (nginx's `ssl_verify_client` failure shows as an error log, here there is nothing); and delivery is best effort. Old access logs are not imported.
+Dokku keeps nginx's access log for every app (`dokku nginx:access-logs <app>`), and an app that needs the bank's webhook calls on record often has an `access_log` for one `location`. On dokk there is no access log unless you turn it on: `dokk proxy access-log <app> on --path /api/pagamentos/` (or `set_access_log {app, paths}`), read with `dokk logs <app> --access` (or `app_access_log`). Differences to say out loud: the query string is never kept; the time is when the response ended; the client IP is the connection's (nginx's `$remote_addr` or `X-Forwarded-For` choice is not reproduced); a TLS handshake that fails writes no line (nginx's `ssl_verify_client` failure shows as an error log, here there is nothing); and delivery is best effort (lines wait in a rotating file while the panel is down). Old access logs are not imported.
 
 ### 6. Cutover
 
