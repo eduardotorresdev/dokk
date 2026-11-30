@@ -409,11 +409,21 @@ func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) int {
 
 // portMessage: o motivo de uma porta que não abriu; sem porta configurada,
 // diz que foi a padrão e como configurar outra.
-func portMessage(port int, explicit bool) string {
+func portMessage(r Ref, port int, explicit bool) string {
 	if explicit {
 		return fmt.Sprintf("port %d never opened", port)
 	}
-	return fmt.Sprintf("port %d never opened (no port configured: the domain's traffic goes to %d; set the app's port with `dokk port set`)", port, port)
+	app, env := PortSetArgs(r)
+	return fmt.Sprintf("port %d never opened (no port configured: the domain's traffic goes to %d; set the app's port with `dokk port set %s <port>%s`)", port, port, app, env)
+}
+
+// PortSetArgs: a app e o --env (só fora de prod) do `dokk port set` que
+// conserta uma app sem porta.
+func PortSetArgs(r Ref) (app, env string) {
+	if r.Env != "" && r.Env != DefaultEnv {
+		env = " --env " + r.Env
+	}
+	return r.App, env
 }
 
 // proxyPort: a porta para onde o Caddyfile manda o tráfego (a configurada,
@@ -476,7 +486,7 @@ func (c *Client) probe(ctx context.Context, r Ref) error {
 	if c.ProbePort(ctx, r.Service(), port, probeWindow(s.Spec.Labels)) {
 		return nil
 	}
-	return &DeployFailedError{Service: r.Service(), Message: portMessage(port, explicit), Port: port, DefaultPort: !explicit}
+	return &DeployFailedError{Service: r.Service(), Message: portMessage(r, port, explicit), Port: port, DefaultPort: !explicit, Ref: r}
 }
 
 // ProbePort tenta abrir uma conexão TCP em host:port de dentro do container
@@ -506,9 +516,9 @@ func (c *Client) ProbePort(ctx context.Context, host string, port int, timeout t
 // responde (com start-first a task antiga já tinha saído).
 func (c *Client) revert(ctx context.Context, r Ref, why *DeployFailedError) error {
 	if _, err := c.Runner.Run(ctx, "docker", "service", "rollback", "--detach=false", "--quiet", r.Service()); err != nil {
-		return &DeployFailedError{Service: r.Service(), Message: why.Message, Port: why.Port, DefaultPort: why.DefaultPort}
+		return &DeployFailedError{Service: r.Service(), Message: why.Message, Port: why.Port, DefaultPort: why.DefaultPort, Ref: r}
 	}
-	return &DeployRolledBackError{Service: r.Service(), Message: why.Message, Port: why.Port, DefaultPort: why.DefaultPort}
+	return &DeployRolledBackError{Service: r.Service(), Message: why.Message, Port: why.Port, DefaultPort: why.DefaultPort, Ref: r}
 }
 
 // runUpdate repete o update que o Swarm recusa com "update out of sequence":

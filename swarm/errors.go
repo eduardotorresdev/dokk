@@ -88,6 +88,7 @@ type DeployRolledBackError struct {
 	Service, Message string
 	Port             int
 	DefaultPort      bool
+	Ref              Ref // para a mensagem dizer o comando exato
 }
 
 func (e *DeployRolledBackError) Error() string {
@@ -116,6 +117,7 @@ type DeployFailedError struct {
 	Service, Message string
 	Port             int
 	DefaultPort      bool
+	Ref              Ref
 }
 
 func (e *DeployFailedError) Error() string { return "deploy of " + e.Service + " failed: " + e.Message }

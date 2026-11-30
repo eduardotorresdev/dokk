@@ -335,7 +335,7 @@ func TestProbeDefaultPortWhenServed(t *testing.T) {
 	c, s, r := probeFixture(t, map[string]string{LabelDomains: "web.example.com"}, `{"dokk-web-prod":{}}`)
 	err := c.Install(context.Background(), r, "nginx:2")
 	var df *DeployRolledBackError
-	if !errors.As(err, &df) || df.Port != 80 || !df.DefaultPort || !strings.Contains(df.Message, "dokk port set") {
+	if !errors.As(err, &df) || df.Port != 80 || !df.DefaultPort || df.Ref != r || !strings.Contains(df.Message, "`dokk port set web <port>`") {
 		t.Fatalf("err = %#v", err)
 	}
 	if !s.called("docker exec dokk-caddy nc -z -w 2 web-prod 80") {

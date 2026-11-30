@@ -19,6 +19,13 @@ func TestPortProbeMessageAndStep(t *testing.T) {
 			}
 		}
 	}
+	// Sem porta configurada: o comando que conserta, com a app e (fora de prod) o ambiente.
+	for ref, want := range map[swarm.Ref]string{{App: "web", Env: "prod"}: "`dokk port set web <porta>`", {App: "web", Env: "qa"}: "`dokk port set web <porta> --env qa`"} {
+		m := errMsg(langPT, &swarm.DeployFailedError{Message: "x", Port: 80, DefaultPort: true, Ref: ref})
+		if !strings.Contains(m, want) || !strings.Contains(m, "a porta 80 nunca abriu") {
+			t.Errorf("%v: %q", ref, m)
+		}
+	}
 	l, ref := newActions(), swarm.Ref{App: "web", Env: "prod"}
 	act := l.start(ref, "install", nil)
 	l.step(ref, swarm.StepPort)

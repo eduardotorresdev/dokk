@@ -348,7 +348,7 @@ func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int, k
 			probed = c.ProbePort(ctx, name, port, 0)
 			if !probed && time.Since(since) >= probeWindow(sp.Labels) {
 				_, explicit := proxyPort(sp.Labels)
-				return "", &DeployRolledBackError{Service: r.Service(), Message: portMessage(port, explicit), Port: port, DefaultPort: !explicit}
+				return "", &DeployRolledBackError{Service: r.Service(), Message: portMessage(r, port, explicit), Port: port, DefaultPort: !explicit, Ref: r}
 			}
 		}
 		if probed && !since.IsZero() && time.Since(since) >= candidateHold {
