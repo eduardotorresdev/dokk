@@ -307,23 +307,10 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 	}
 	if wait && running > 0 && candidates {
 		if sp, ok := c.candidateFor(ctx, before, args); ok {
-			port, explicit := c.servedPort(ctx, r, sp)
-			if explicit {
-				served = port
-			}
-			image, err := c.proveCandidate(ctx, r, sp, served, port > 0)
+			served = c.servedPort(ctx, r, sp)
+			image, err := c.proveCandidate(ctx, r, sp, served, served > 0)
 			if err != nil {
 				return err
-			}
-			if port > 0 && !explicit && c.ProbePort(ctx, candidateName(r), port, probeWindow(sp.Labels)) {
-				// Sem porta configurada, a rota só vai se ele escuta na padrão
-				// (no prazo da porta); não escutar não reprova.
-				served = port
-			}
-			if port > 0 && served == 0 {
-				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), candidateCleanup)
-				c.dropCandidate(cctx, r, sp.Image)
-				cancel()
 			}
 			if served > 0 {
 				// Aprovado, o candidato recebe o tráfego durante a troca: a task
@@ -406,18 +393,27 @@ func (c *Client) candidateFor(ctx context.Context, before service, args []string
 	return candidateSpec(before, nets, args)
 }
 
-// servedPort: a porta para onde o Caddy manda o tráfego do ambiente, se ele
-// tem um domínio servido (é do Caddy que a sondagem sai); 0 = não servido.
-// explicit: a porta foi configurada; sem ela vale a padrão do Caddyfile, que
-// o candidato não é obrigado a abrir (só recebe a rota se abrir).
-func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) (port int, explicit bool) {
+// servedPort: a porta para onde o Caddy manda o tráfego do ambiente (a
+// configurada ou, sem ela, a padrão), se ele tem um domínio servido (é do
+// Caddy que a sondagem sai); 0 = não servido, nada a sondar.
+func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) int {
 	if len(strings.Fields(sp.Labels[LabelDomains])) == 0 {
-		return 0, false
+		return 0
 	}
 	if nets, err := c.caddyNetworks(ctx); err != nil || !nets[r.Network()] {
-		return 0, false
+		return 0
 	}
-	return proxyPort(sp.Labels)
+	port, _ := proxyPort(sp.Labels)
+	return port
+}
+
+// portMessage: o motivo de uma porta que não abriu; sem porta configurada,
+// diz que foi a padrão e como configurar outra.
+func portMessage(port int, explicit bool) string {
+	if explicit {
+		return fmt.Sprintf("port %d never opened", port)
+	}
+	return fmt.Sprintf("port %d never opened (no port configured: the domain's traffic goes to %d; set the app's port with `dokk port set`)", port, port)
 }
 
 // proxyPort: a porta para onde o Caddyfile manda o tráfego (a configurada,
@@ -469,18 +465,18 @@ func (c *Client) probe(ctx context.Context, r Ref) error {
 	if err != nil {
 		return err
 	}
-	port, _ := strconv.Atoi(s.Spec.Labels[LabelPort])
-	if port == 0 || s.replicas() == 0 || len(s.domains()) == 0 {
+	if s.replicas() == 0 || len(s.domains()) == 0 {
 		return nil
 	}
 	if nets, err := c.caddyNetworks(ctx); err != nil || !nets[r.Network()] {
 		return nil
 	}
+	port, explicit := proxyPort(s.Spec.Labels)
 	progress(ctx, StepPort)
 	if c.ProbePort(ctx, r.Service(), port, probeWindow(s.Spec.Labels)) {
 		return nil
 	}
-	return &DeployFailedError{Service: r.Service(), Message: fmt.Sprintf("port %d never opened", port), Port: port}
+	return &DeployFailedError{Service: r.Service(), Message: portMessage(port, explicit), Port: port, DefaultPort: !explicit}
 }
 
 // ProbePort tenta abrir uma conexão TCP em host:port de dentro do container
@@ -510,9 +506,9 @@ func (c *Client) ProbePort(ctx context.Context, host string, port int, timeout t
 // responde (com start-first a task antiga já tinha saído).
 func (c *Client) revert(ctx context.Context, r Ref, why *DeployFailedError) error {
 	if _, err := c.Runner.Run(ctx, "docker", "service", "rollback", "--detach=false", "--quiet", r.Service()); err != nil {
-		return &DeployFailedError{Service: r.Service(), Message: why.Message, Port: why.Port}
+		return &DeployFailedError{Service: r.Service(), Message: why.Message, Port: why.Port, DefaultPort: why.DefaultPort}
 	}
-	return &DeployRolledBackError{Service: r.Service(), Message: why.Message, Port: why.Port}
+	return &DeployRolledBackError{Service: r.Service(), Message: why.Message, Port: why.Port, DefaultPort: why.DefaultPort}
 }
 
 // runUpdate repete o update que o Swarm recusa com "update out of sequence":

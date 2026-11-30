@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"slices"
 	"strconv"
@@ -348,7 +347,8 @@ func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int, k
 			// enquanto isso é vista na próxima leitura do estado.
 			probed = c.ProbePort(ctx, name, port, 0)
 			if !probed && time.Since(since) >= probeWindow(sp.Labels) {
-				return "", &DeployRolledBackError{Service: r.Service(), Message: fmt.Sprintf("port %d never opened", port), Port: port}
+				_, explicit := proxyPort(sp.Labels)
+				return "", &DeployRolledBackError{Service: r.Service(), Message: portMessage(port, explicit), Port: port, DefaultPort: !explicit}
 			}
 		}
 		if probed && !since.IsZero() && time.Since(since) >= candidateHold {

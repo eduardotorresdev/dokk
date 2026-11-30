@@ -71,8 +71,8 @@ func TestInstallPassesWhenPortOpens(t *testing.T) {
 	}
 }
 
-// Sem domínio, sem porta configurada ou sem o Caddy na rede (domínio
-// ignorado por conflito): não sonda e nunca falha por causa da porta. A troca
+// Sem domínio ou sem o Caddy na rede (domínio ignorado por conflito): não
+// sonda e nunca falha por causa da porta. A troca
 // de porta de uma app servida confere a porta nova antes (ver
 // TestSetPortRefusesClosedPort).
 func TestProbeOnlyWhenServed(t *testing.T) {
@@ -81,7 +81,6 @@ func TestProbeOnlyWhenServed(t *testing.T) {
 		nets   string
 	}{
 		"sem domínio":        {map[string]string{LabelPort: "8080"}, `{"dokk-web-prod":{}}`},
-		"sem porta":          {map[string]string{LabelDomains: "web.example.com"}, `{"dokk-web-prod":{}}`},
 		"caddy fora da rede": {served, `{"bridge":{}}`},
 	} {
 		c, s, r := probeFixture(t, tc.labels, tc.nets)
@@ -327,5 +326,19 @@ func TestRemoveNetworkWaitsUntilGone(t *testing.T) {
 	c.removeNetwork(context.Background(), "dokk-web-prod")
 	if n != 2 {
 		t.Fatalf("voltou com a rede ainda no nó (%d leituras)", n)
+	}
+}
+
+// Domínio sem porta configurada: o Caddy manda o tráfego para a 80, então é
+// ela que precisa abrir; o erro diz que foi a padrão e como configurar outra.
+func TestProbeDefaultPortWhenServed(t *testing.T) {
+	c, s, r := probeFixture(t, map[string]string{LabelDomains: "web.example.com"}, `{"dokk-web-prod":{}}`)
+	err := c.Install(context.Background(), r, "nginx:2")
+	var df *DeployRolledBackError
+	if !errors.As(err, &df) || df.Port != 80 || !df.DefaultPort || !strings.Contains(df.Message, "dokk port set") {
+		t.Fatalf("err = %#v", err)
+	}
+	if !s.called("docker exec dokk-caddy nc -z -w 2 web-prod 80") {
+		t.Fatalf("não sondou a 80: %v", s.calls)
 	}
 }

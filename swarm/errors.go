@@ -82,10 +82,12 @@ func (e *EnvExistsError) Error() string { return "env " + e.Env + " already exis
 
 // DeployRolledBackError: o Swarm reverteu o update (task caiu ou o
 // HEALTHCHECK falhou) ou o dokk voltou a spec anterior (Client.revert).
-// Port > 0: a causa foi a porta que nunca abriu (Client.probe).
+// Port > 0: a causa foi a porta que nunca abriu (Client.probe); DefaultPort:
+// era a porta padrão (domínio sem porta configurada).
 type DeployRolledBackError struct {
 	Service, Message string
 	Port             int
+	DefaultPort      bool
 }
 
 func (e *DeployRolledBackError) Error() string {
@@ -113,6 +115,7 @@ func (e *PortClosedError) Error() string {
 type DeployFailedError struct {
 	Service, Message string
 	Port             int
+	DefaultPort      bool
 }
 
 func (e *DeployFailedError) Error() string { return "deploy of " + e.Service + " failed: " + e.Message }

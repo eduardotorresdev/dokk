@@ -492,9 +492,9 @@ func TestSyncProxyPrunesRoutes(t *testing.T) {
 	}
 }
 
-// Domínio sem porta configurada: vale a padrão (80). O candidato não é
-// obrigado a abri-la; se abre, recebe a rota na troca; se não, sai antes da
-// troca e ela é direta, como antes.
+// Domínio sem porta configurada: vale a padrão (80). O candidato que escuta
+// nela recebe a rota na troca; o que não escuta é reprovado (a versão no ar
+// fica), com o erro dizendo que a porta era a padrão.
 func TestCandidateDefaultPort(t *testing.T) {
 	for name, listens := range map[string]bool{"escuta": true, "não escuta": false} {
 		t.Run(name, func(t *testing.T) {
@@ -514,13 +514,20 @@ func TestCandidateDefaultPort(t *testing.T) {
 				}
 				return s.Run(ctx, name, args...)
 			})
-			must(t, c.Install(context.Background(), r, "nginx:2"))
-			rm, up := lastIndex(s.calls, "docker service rm c1"), index(s.calls, "docker service update")
-			if listens && (during != "web-prod_candidate" || rm < up) {
-				t.Fatalf("rota na troca = %q, rm=%d up=%d", during, rm, up)
+			err := c.Install(context.Background(), r, "nginx:2")
+			if listens {
+				must(t, err)
+				if during != "web-prod_candidate" {
+					t.Fatalf("rota na troca = %q", during)
+				}
+				return
 			}
-			if !listens && (during == "web-prod_candidate" || rm > up) {
-				t.Fatalf("rota na troca = %q, rm=%d up=%d", during, rm, up)
+			var rb *DeployRolledBackError
+			if !errors.As(err, &rb) || rb.Port != 80 || !rb.DefaultPort {
+				t.Fatalf("err = %#v", err)
+			}
+			if s.called("docker service update") {
+				t.Fatalf("serviço tocado: %v", s.calls)
 			}
 		})
 	}
