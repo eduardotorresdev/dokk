@@ -677,3 +677,23 @@ func TestRenameAndDestroyCarryLogs(t *testing.T) {
 		t.Fatalf("os logs da app removida ficaram: %v", err)
 	}
 }
+
+// A limpeza lê o relógio antes de pegar o lock: um segmento criado com um
+// now atrasado ainda tem de ordenar depois dos que já existem.
+func TestLogSegmentAfterStaleNow(t *testing.T) {
+	c := &Client{DataDir: t.TempDir()}
+	r := Ref{"web", "prod"}
+	lr := c.logRef(r)
+	must(t, lr.append(LogLine{Time: ts(0), Task: taskA, Slot: "1", Text: "000000 a"}))
+	lr.mu.Lock()
+	lr.closeFile()
+	lr.seg = ""
+	_, err := lr.writer(time.Unix(0, 1)) // now bem atrasado
+	lr.mu.Unlock()
+	must(t, err)
+	must(t, lr.append(LogLine{Time: ts(1), Task: taskA, Slot: "1", Text: "000001 b"}))
+	all := allLogs(t, c, r)
+	if len(all) != 2 || all[0].Text != "000000 a" || all[1].Text != "000001 b" {
+		t.Fatalf("ordem errada: %+v", all)
+	}
+}

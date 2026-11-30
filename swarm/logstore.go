@@ -389,7 +389,13 @@ func (lr *logRef) writer(now time.Time) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	for n := now.UnixNano(); ; n++ {
+	// O nome ordena os segmentos: sempre depois do último, mesmo com um now
+	// atrasado (a limpeza lê o relógio antes de pegar mu) ou o relógio voltando.
+	n := now.UnixNano()
+	if segs := logSegs(lr.dir); len(segs) > 0 {
+		n = max(n, logSegTime(segs[len(segs)-1]).UnixNano()+1)
+	}
+	for ; ; n++ {
 		name := fmt.Sprintf("%020d.log", n)
 		f, err := os.OpenFile(filepath.Join(lr.dir, name), os.O_RDWR|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, fs.ErrExist) {
