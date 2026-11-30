@@ -351,7 +351,7 @@ func connectRoutes(mux *http.ServeMux, m *manifestFlow, appExists func(context.C
 		}
 		// Um repo de outra app só com force, e force é do admin: quem opera X
 		// não toma o repo de Y (e não descobre o nome de Y se não o enxerga).
-		if other := g.repoOwner(providerGitHub, repo, name); other != "" {
+		if other := g.repoOwner(providerGitHub, repo, name); other != "" && !strings.EqualFold(g.link(name).Repo, repo) {
 			u := userOf(r)
 			switch {
 			case body.Force && !u.admin():

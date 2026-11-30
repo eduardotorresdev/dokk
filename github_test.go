@@ -219,6 +219,11 @@ func TestGitHubReleases(t *testing.T) {
 	if g.link("api").Repo != "acme/web" || g.repoOwner(providerGitHub, "acme/web", "web") != "api" || g.repoOwner(providerGitLab, "acme/web", "web") != "" {
 		t.Fatalf("vínculos = %+v", g.links)
 	}
+	// Depois de um force as duas apps têm o repo; reenviar o próprio (só trocar o
+	// formato da tag) não volta a dar 409.
+	if w := do("PUT", "/api/apps/api/repo", `{"provider":"github","repo":"acme/web","tagFormat":"back@{version}"}`); w.Code != 200 {
+		t.Fatalf("reenviar o próprio repo = %d %s", w.Code, w.Body)
+	}
 	g.setLink("lab", providerGitLab, "grp/proj", "")
 	if g.repoOwner(providerGitLab, "GRP/proj", "x") != "lab" || g.repoOwner(providerGitHub, "grp/proj", "x") != "" {
 		t.Fatal("o mesmo repo em outro provedor não conflita; no mesmo, sim")

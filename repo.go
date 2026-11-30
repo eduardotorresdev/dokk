@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -207,7 +208,10 @@ func repoRoutes(mux *http.ServeMux, p providers, appExists func(context.Context,
 		}
 		// Um repo que já é de outra app só com force explícito (a rota é de admin,
 		// que vê todas as apps, então o nome da outra vai na mensagem).
-		if other := p.links.repoOwner(provider, repo, name); other != "" && !body.Force {
+		// Reenviar o repo que a própria app já tem (trocar só o formato da tag, ou depois
+		// de um force) não é conflito.
+		same := cmp.Or(cur.Provider, providerGitHub) == provider && strings.EqualFold(cur.Repo, repo)
+		if other := p.links.repoOwner(provider, repo, name); other != "" && !body.Force && !same {
 			writeError(w, r, http.StatusConflict, "err.repoLinked", repo, other)
 			return
 		}
