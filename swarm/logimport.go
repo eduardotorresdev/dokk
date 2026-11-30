@@ -50,7 +50,7 @@ func importSegments(db *store.DB, dir string) error {
 		if err == nil {
 			if state == "done" && hasSegments(old) {
 				return fmt.Errorf("%s já tem os logs migrados, mas %s tem segmentos de novo (um dokk anterior à migração rodou aqui?). "+
-					"Mova a pasta para fora do diretório de dados e suba de novo; para voltar ao formato antigo, veja \"Voltar para a versão anterior\" no README", LogsFile, old)
+					"Mova a pasta para fora do diretório de dados e suba de novo; para voltar ao formato antigo, veja \"Downgrade to a version with JSON files\" no README", LogsFile, old)
 			}
 			return nil
 		}

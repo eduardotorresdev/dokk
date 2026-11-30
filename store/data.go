@@ -159,7 +159,7 @@ func stray(dir string) error {
 		return nil
 	}
 	return fmt.Errorf("%s já tem o estado migrado, mas %s reapareceu em %s (um dokk anterior à migração rodou aqui?). "+
-		"Para ficar com o %s, apague ou renomeie esses arquivos; para voltar a eles, veja \"Voltar para a versão anterior\" no README",
+		"Para ficar com o %s, apague ou renomeie esses arquivos; para voltar a eles, veja \"Downgrade to a version with JSON files\" no README",
 		DataFile, strings.Join(found, ", "), dir, DataFile)
 }
 
