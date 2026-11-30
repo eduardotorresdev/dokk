@@ -154,9 +154,19 @@ func (c *Client) removeCertFiles(r Ref) {
 	os.Remove(key)
 }
 
-func (c *Client) renameCertFiles(from, to Ref) {
+// copyCertFiles duplica o cert próprio para o ambiente novo de um rename. A
+// cópia vem ANTES de o serviço novo existir: qualquer sincronização do proxy
+// depois disso já o serve com o cert (e as regras de mTLS), em vez de cair no
+// ACME; os do antigo saem só depois de ele sair.
+func (c *Client) copyCertFiles(from, to Ref) {
 	fc, fk := c.certPaths(from)
 	tc, tk := c.certPaths(to)
-	os.Rename(fc, tc)
-	os.Rename(fk, tk)
+	cb, errC := os.ReadFile(fc)
+	kb, errK := os.ReadFile(fk)
+	if errC != nil || errK != nil {
+		return
+	}
+	if writeFile(tk, kb) == nil {
+		writeFile(tc, cb)
+	}
 }

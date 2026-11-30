@@ -100,6 +100,11 @@ func TestUpdateOrder(t *testing.T) {
 // stripHeaders: M1, o que todo site apaga antes do reverse_proxy.
 const stripHeaders = "\t\trequest_header -X-Client-Verify\n\t\trequest_header -X-Client-S-DN\n\t\trequest_header -X_Client_Verify\n\t\trequest_header -X_Client_S_DN\n"
 
+// routeGuard: sem arquivo de rota o proxy responde 503 em vez de chamar a si mesmo.
+func routeGuard(svc string) string {
+	return "\t\tmap {file./etc/caddy/routes/" + svc + "} {dokk_route} {\n\t\t\t~^$ no\n\t\t\tdefault yes\n\t\t}\n\t\t@dokk_noroute vars {dokk_route} no\n\t\trespond @dokk_noroute \"service unavailable\" 503\n"
+}
+
 func TestGenerateCaddyfile(t *testing.T) {
 	got := GenerateCaddyfile([]site{
 		{Service: "web-prod", Domains: []string{"web.example.com", "www.example.com"}, Port: "8080"},
@@ -116,7 +121,7 @@ func TestGenerateCaddyfile(t *testing.T) {
 api-qa.example.com {
 	tls /certs/api-qa.crt /certs/api-qa.key
 	route {
-` + stripHeaders + `		reverse_proxy {file./etc/caddy/routes/api-qa}:80 {
+` + stripHeaders + routeGuard("api-qa") + `		reverse_proxy {file./etc/caddy/routes/api-qa}:80 {
 			lb_try_duration 5s
 			lb_try_interval 250ms
 		}
@@ -125,11 +130,15 @@ api-qa.example.com {
 
 web.example.com, www.example.com {
 	route {
-` + stripHeaders + `		reverse_proxy {file./etc/caddy/routes/web-prod}:8080 {
+` + stripHeaders + routeGuard("web-prod") + `		reverse_proxy {file./etc/caddy/routes/web-prod}:8080 {
 			lb_try_duration 5s
 			lb_try_interval 250ms
 		}
 	}
+}
+
+:443 {
+	respond "no app serves this host" 503
 }
 `
 	if got != want {
@@ -138,6 +147,9 @@ web.example.com, www.example.com {
 	// Admin só em socket unix: nenhum listener TCP, nem vindo de um label.
 	if strings.Contains(got, "2019") || strings.Contains(got, "admin localhost") || strings.Contains(got, "admin :") {
 		t.Fatalf("admin em TCP:\n%s", got)
+	}
+	if strings.Contains(GenerateCaddyfile(nil, ""), ":443") {
+		t.Fatal("sem sites o Caddyfile inicial devia ter só o bloco global")
 	}
 	if strings.Contains(GenerateCaddyfile(nil, "x} y"), "email") {
 		t.Fatal("e-mail inválido entrou no bloco global")

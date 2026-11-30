@@ -1131,12 +1131,19 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 	for i, env := range envs {
 		from, next, sp := Ref{app, env}, Ref{to, env}, specs[i]
 		stopFirst := len(sp.Mounts) > 0 || len(sp.Ports) > 0 // porta do host: dois serviços não a dividem
+		// O cert e o mTLS do nome novo antes de o serviço existir (ver
+		// copyCertFiles); se ele nem chega a existir, a cópia sai.
+		c.copyCertFiles(from, next)
+		c.copyMTLS(from, next)
+		undo := func() { c.removeCertFiles(next); c.dropMTLS(next) }
 		if stopFirst {
 			if err := c.stopService(ctx, from); err != nil {
+				undo()
 				return err
 			}
 		}
 		if err := c.createNetwork(ctx, next); err != nil {
+			undo()
 			return err
 		}
 		if err := c.createService(ctx, sp); err != nil {
@@ -1145,6 +1152,7 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 				sp.Ref = from
 				c.createService(ctx, sp)
 			}
+			undo()
 			return err
 		}
 		if sp.Image != "" && sp.Replicas > 0 {
@@ -1156,14 +1164,13 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 			}
 		}
 		c.renameHistory(from, next)
-		c.renameCertFiles(from, next)
-		c.copyMTLS(from, next)
 		if !stopFirst {
 			if _, err := c.Runner.Run(ctx, "docker", "service", "rm", from.Service()); err != nil {
 				return err
 			}
 		}
-		c.dropMTLS(from) // o serviço antigo já saiu
+		c.removeCertFiles(from) // o serviço antigo já saiu
+		c.dropMTLS(from)
 		// Só depois do rm: o serviço antigo já não escreve mais.
 		c.renameLogs(from, next)
 		if err := c.SyncProxy(ctx); err != nil {

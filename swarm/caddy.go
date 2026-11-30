@@ -85,11 +85,19 @@ func GenerateCaddyfile(sites []site, email string) string {
 		if s.MTLS != nil {
 			writeMTLSRules(&b, s.MTLS)
 		}
+		// Sem o arquivo de rota (ou vazio) o destino viraria ":80", o próprio
+		// Caddy, que responde 200 vazio ou 308: um webhook acharia que entregou.
+		fmt.Fprintf(&b, "\t\tmap {file.%s/%s} {dokk_route} {\n\t\t\t~^$ no\n\t\t\tdefault yes\n\t\t}\n\t\t@dokk_noroute vars {dokk_route} no\n\t\trespond @dokk_noroute \"service unavailable\" 503\n", routesInCaddy, s.Service)
 		// O destino vem do arquivo de rota, lido a cada requisição (e a cada
 		// tentativa): na troca de versão ele aponta para o candidato sem
 		// reload do Caddy, que derruba conexões (ver route). Uma conexão
 		// recusada é tentada de novo por proxyTry.
 		fmt.Fprintf(&b, "\t\treverse_proxy {file.%s/%s}:%s {\n\t\t\tlb_try_duration %ds\n\t\t\tlb_try_interval 250ms\n\t\t}\n\t}\n}\n", routesInCaddy, s.Service, port, int(proxyTry/time.Second))
+	}
+	// Host sem site (um domínio no meio de um rename ou de uma remoção): sem
+	// isto o Caddy responde 200 vazio, e um webhook acharia que entregou.
+	if strings.Contains(b.String(), "reverse_proxy") {
+		b.WriteString("\n:443 {\n\trespond \"no app serves this host\" 503\n}\n")
 	}
 	return b.String()
 }

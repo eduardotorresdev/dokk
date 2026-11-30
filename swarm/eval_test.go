@@ -247,7 +247,7 @@ func TestDuplicateDomainDoesNotBreakProxy(t *testing.T) {
 	c := NewClient(nil, t.TempDir())
 	sites, nets, _ := c.sites([]service{only, dup, old})
 	text := GenerateCaddyfile(sites, "")
-	if strings.Count(text, "x.example.com") != 1 || !strings.Contains(text, "x.example.com {\n\troute {\n"+stripHeaders+"\t\treverse_proxy {file./etc/caddy/routes/a-prod}:80 {") || !strings.Contains(text, "own.example.com {\n\troute {\n"+stripHeaders+"\t\treverse_proxy {file./etc/caddy/routes/0new-prod}:80 {") || strings.Contains(text, "z-prod") {
+	if strings.Count(text, "x.example.com") != 1 || !strings.Contains(text, "x.example.com {\n\troute {\n"+stripHeaders+routeGuard("a-prod")+"\t\treverse_proxy {file./etc/caddy/routes/a-prod}:80 {") || !strings.Contains(text, "own.example.com {\n\troute {\n"+stripHeaders+routeGuard("0new-prod")+"\t\treverse_proxy {file./etc/caddy/routes/0new-prod}:80 {") || strings.Contains(text, "z-prod") {
 		t.Fatalf("Caddyfile:\n%s", text)
 	}
 	if len(nets) != 2 {

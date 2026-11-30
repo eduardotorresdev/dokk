@@ -115,7 +115,8 @@ func ParseClientCA(in []byte, now time.Time) (string, []MTLSCert, error) {
 		certs = append(certs, MTLSCert{Subject: c.Subject.String(), Issuer: c.Issuer.String(), ExpiresAt: c.NotAfter.UTC().Format(time.RFC3339), Root: c.CheckSignatureFrom(c) == nil && string(c.RawSubject) == string(c.RawIssuer)})
 		out.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes}))
 	}
-	// Sobra só espaço em branco: texto solto depois dos blocos é PEM quebrado.
+	// Texto solto entre ou depois dos blocos é ignorado (o arquivo vira só os
+	// certificados); um bloco BEGIN que não decodificou é PEM quebrado.
 	if len(certs) == 0 {
 		if strings.TrimSpace(string(in)) == "" {
 			return "", nil, &MTLSError{Reason: "empty"}
@@ -153,7 +154,7 @@ func validMTLSSubject(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || r == '`' {
+		if r < 0x20 || r == 0x7f || r == '`' || r == '{' || r == '}' {
 			return false
 		}
 	}
@@ -380,6 +381,10 @@ var proxyHeaders = []string{"X-Client-Verify", "X-Client-S-DN", "X_Client_Verify
 // e já normaliza "//", "/./", "/../" e %-escapes antes de comparar.
 func caddyPathPattern(p string) string { return p + "*" }
 
+// rawPathRe (RE2, dentro de uma string CEL): ";" , "\\", "%5c" ou um segmento
+// "." / ".." (também %2e) no caminho cru, antes do "?".
+const rawPathRe = `(?i)^[^?]*(;|\\\\|%5c)|^([^?]*/)?(\\.|%2e)(\\.|%2e)?(/|\\?|$)`
+
 // writeMTLSRules escreve, dentro do route, o que o proxy define e exige.
 func writeMTLSRules(b *strings.Builder, m *MTLS) {
 	// O certificado só existe se o Caddy o validou na CA do ambiente (um
@@ -408,4 +413,9 @@ func writeMTLSRules(b *strings.Builder, m *MTLS) {
 	}
 	fmt.Fprintf(b, "\t\t@dokk_deny {\n\t\t\tpath %s\n\t\t\tnot vars %s\n\t\t}\n", strings.Join(pats, " "), need)
 	b.WriteString("\t\trespond @dokk_deny \"client certificate required\" 403\n")
+	// O Caddy normaliza o caminho para casar, mas repassa o cru: um backend
+	// que lê ";x" ou "/../" de outro jeito chegaria a um caminho protegido.
+	// Sem certificado bom, esse tipo de caminho cru nem passa.
+	fmt.Fprintf(b, "\t\t@dokk_raw {\n\t\t\tnot vars %s\n\t\t\texpression `{http.request.uri}.matches('%s')`\n\t\t}\n", need, rawPathRe)
+	b.WriteString("\t\trespond @dokk_raw \"client certificate required\" 403\n")
 }

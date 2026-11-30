@@ -105,6 +105,7 @@ func TestBuildMTLSValidation(t *testing.T) {
 		"cn regex":      {[]string{"/a"}, "a|b", "", "cn"},
 		"subject ruim":  {[]string{"/a"}, "", "sem igual", "subject"},
 		"subject crase": {[]string{"/a"}, "", "CN=a`b", "subject"},
+		"subject chave": {[]string{"/a"}, "", "CN=x} {", "subject"},
 		"cn sem path":   {nil, "api.webhook.bb.com.br", "", "filter"},
 	} {
 		var me *MTLSError
@@ -127,7 +128,9 @@ func TestGenerateCaddyfileMTLS(t *testing.T) {
 		"\t\tmap {http.request.tls.client.certificate_der_base64} {dokk_verify} {\n\t\t\t~^$ NONE\n\t\t\tdefault SUCCESS\n\t\t}\n\t\trequest_header X-Client-Verify {dokk_verify}\n",
 		"\t\trequest_header @dokk_cert X-Client-S-DN {http.request.tls.client.subject}\n",
 		"`~(?:^|[^\\\\],)CN=api\\.webhook\\.bb\\.com\\.br(?:,|$)` yes",
-		"\t\t@dokk_deny {\n\t\t\tpath /api/pagamentos/* /hook*\n\t\t\tnot vars {dokk_filter} yes\n\t\t}\n\t\trespond @dokk_deny \"client certificate required\" 403\n\t\treverse_proxy {file./etc/caddy/routes/seletivos-prod}:80",
+		"\t\t@dokk_deny {\n\t\t\tpath /api/pagamentos/* /hook*\n\t\t\tnot vars {dokk_filter} yes\n\t\t}\n\t\trespond @dokk_deny \"client certificate required\" 403\n",
+		// contornos de caminho cru (;, \\, segmentos . e ..) sem certificado bom
+		"\t\t@dokk_raw {\n\t\t\tnot vars {dokk_filter} yes\n\t\t\texpression `{http.request.uri}.matches('" + rawPathRe + "')`\n\t\t}\n\t\trespond @dokk_raw \"client certificate required\" 403\n" + routeGuard("seletivos-prod") + "\t\treverse_proxy {file./etc/caddy/routes/seletivos-prod}:80",
 		"c.example.com {\n\ttls /certs/custom-prod.crt /certs/custom-prod.key {\n\t\tclient_auth {",
 		"`~^CN=a,O=b c$` yes",
 		// sem caminhos: só os cabeçalhos, nada a negar
@@ -143,7 +146,7 @@ func TestGenerateCaddyfileMTLS(t *testing.T) {
 		i := strings.Index(got, host+" {")
 		return got[i : i+strings.Index(got[i:], "\n}\n")]
 	}
-	if b := block("o.example.com"); strings.Contains(b, "client_auth") || strings.Contains(b, "dokk_") {
+	if b := block("o.example.com"); strings.Contains(b, "client_auth") || strings.Contains(b, "dokk_verify") || strings.Contains(b, "dokk_deny") || strings.Contains(b, "dokk_raw") {
 		t.Errorf("mTLS vazou para o outro site:\n%s", b)
 	}
 	if b := block("l.example.com"); strings.Contains(b, "dokk_deny") {
@@ -277,5 +280,85 @@ func TestMTLSFollowsEnvLifecycle(t *testing.T) {
 	must(t, c.writeMTLSFiles(nil))
 	if fileExists(filepath.Join(c.DataDir, "caddy", "certs", "gone-prod.ca.pem")) {
 		t.Fatal("arquivo órfão ficou")
+	}
+}
+
+// Rename: o mTLS e o cert do nome novo existem ANTES de o serviço novo ser
+// criado (uma sincronização do proxy no meio já o serve com as regras, nunca
+// sem client_auth nem com ACME); o antigo só perde os dele depois do rm. Se o
+// serviço novo nem chega a existir, a cópia sai.
+func TestRenameCarriesMTLSBeforeCreate(t *testing.T) {
+	stopPoll = time.Millisecond
+	for _, withVolume := range []bool{true, false} {
+		r := Ref{"db", "prod"}
+		svc := mkService(r, nil)
+		svc.Spec.Labels[LabelImage] = "postgres:16"
+		svc.Spec.Labels[LabelDomains] = "db.example.com"
+		if withVolume {
+			svc.Spec.TaskTemplate.ContainerSpec.Mounts = append(svc.Spec.TaskTemplate.ContainerSpec.Mounts, struct {
+				Type, Source, Target string
+				ReadOnly             bool
+			}{"volume", "pgdata", "/data", false})
+		}
+		s := &script{rules: map[string]string{
+			"docker service ls":      "db-prod 1/1\n",
+			"docker service inspect": "[" + mustJSON(t, svc) + "]",
+			"docker inspect":         "ERR:no such container",
+			"docker ps --quiet":      "",
+		}}
+		c := NewClient(s, t.TempDir())
+		_, ca := testCA(t, "Root", true, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		if _, err := c.SetMTLS(context.Background(), r, []byte(ca), []string{"/a/"}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		must(t, writeFile(filepath.Join(c.DataDir, "caddy", "certs", "db-prod.crt"), []byte("c")))
+		must(t, writeFile(filepath.Join(c.DataDir, "caddy", "certs", "db-prod.key"), []byte("k")))
+		to := Ref{"pg", "prod"}
+		atCreate := false
+		c.Runner = hook{s, func(cmd string) {
+			if !strings.HasPrefix(cmd, "docker service create") {
+				return
+			}
+			all, _ := c.mtlsAll()
+			_, hasMTLS := all[mtlsKey(to)]
+			atCreate = hasMTLS && fileExists(filepath.Join(c.DataDir, "caddy", "certs", "pg-prod.crt")) && fileExists(filepath.Join(c.DataDir, "caddy", "certs", "pg-prod.key"))
+			// uma sincronização aqui já gera o site do serviço novo com as regras
+			newSvc := mkService(to, nil)
+			newSvc.Spec.Labels[LabelDomains] = "db.example.com"
+			sites, _, err := c.sites([]service{newSvc})
+			if err != nil || len(sites) != 1 || sites[0].MTLS == nil || sites[0].Cert == "" {
+				t.Errorf("site do serviço novo sem mTLS/cert no meio do rename (stop-first=%v): %+v %v", withVolume, sites, err)
+			}
+		}}
+		must(t, c.Rename(context.Background(), "db", "pg"))
+		if !atCreate {
+			t.Errorf("stop-first=%v: o mTLS ou o cert do nome novo não existia na criação do serviço", withVolume)
+		}
+		all, _ := c.mtlsAll()
+		if _, ok := all[mtlsKey(r)]; ok || len(all) != 1 || fileExists(filepath.Join(c.DataDir, "caddy", "certs", "db-prod.crt")) || fileExists(filepath.Join(c.DataDir, "caddy", "certs", "db-prod.key")) {
+			t.Errorf("stop-first=%v: o antigo ficou com a config: %v", withVolume, all)
+		}
+	}
+	// O serviço novo não chegou a existir: nada fica para trás.
+	r := Ref{"db", "prod"}
+	svc := mkService(r, nil)
+	svc.Spec.Labels[LabelDomains] = "db.example.com"
+	s := &script{rules: map[string]string{
+		"docker service ls":      "db-prod 1/1\n",
+		"docker service inspect": "[" + mustJSON(t, svc) + "]",
+		"docker inspect":         "ERR:no such container",
+		"docker service create":  "ERR:boom",
+	}}
+	c := NewClient(s, t.TempDir())
+	_, ca := testCA(t, "Root", true, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if _, err := c.SetMTLS(context.Background(), r, []byte(ca), []string{"/a/"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rename(context.Background(), "db", "pg"); err == nil {
+		t.Fatal("rename passou com o create falhando")
+	}
+	all, _ := c.mtlsAll()
+	if _, ok := all[mtlsKey(r)]; !ok || len(all) != 1 {
+		t.Errorf("a cópia do rename que falhou ficou: %v", all)
 	}
 }
