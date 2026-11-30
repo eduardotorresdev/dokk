@@ -28,9 +28,12 @@ import (
 const (
 	sessionCookie = "dokk_session"
 	sessionTTL    = 30 * 24 * time.Hour
-	pbkdf2Iter    = 600_000
 	minPassword   = 10
 )
+
+// pbkdf2Iter é variável só para o TestMain baixar: 600 mil rodadas por
+// senha deixavam o go test -race acima dos 10 minutos padrão.
+var pbkdf2Iter = 600_000
 
 type auth struct {
 	dir     string    // o diretório de dados
@@ -43,6 +46,7 @@ type auth struct {
 	wa      map[string]ceremony // cerimônias WebAuthn em andamento (twofactor.go)
 	prefs   *prefs              // idioma salvo; main.go liga depois do newAuth
 	tokens  *tokenStore         // tokens de API (Bearer); main.go liga depois do newAuth
+	rate    *rateLimiter        // limite por token; main.go liga (nil = sem limite)
 	now     func() time.Time
 }
 
@@ -132,23 +136,32 @@ func (a *auth) cookieUser(token string) *user {
 	return nil
 }
 
-// identify: com Authorization, só o token de API conta (o cookie é ignorado);
-// sem ele, vale o cookie de sessão. O token vale enquanto o dono existir e
-// não trocar a senha (a marca da chave é a de quando o token foi criado), e
-// tem as permissões que o dono tiver agora.
+// identify: com Authorization, só o Bearer conta (o cookie é ignorado); sem
+// ele, vale o cookie de sessão. O Bearer vale enquanto o dono existir, não
+// trocar a senha (a marca da chave é a de quando foi emitido) e não estiver
+// devendo a inscrição no 2FA; e só com o escopo dele (user.scope).
 func (a *auth) identify(r *http.Request) *user {
-	if tok, has := bearer(r); has {
-		t, ok := a.tokens.check(tok)
-		if !ok {
-			return nil
-		}
-		// Com 2FA exigido, o token de quem ainda não se inscreveu não vale.
-		if u := a.byID(t.Owner); u != nil && t.Key == keyPrint(u) && !a.mustEnroll(u) {
-			return u
-		}
-		return nil
+	u, _ := a.identifyKey(r)
+	return u
+}
+
+// identifyKey é o identify com a mensagem da recusa de um Bearer que existe
+// mas não vale mais (vencido); "" nos outros casos.
+func (a *auth) identifyKey(r *http.Request) (*user, string) {
+	tok, has := bearer(r)
+	if !has {
+		return a.cookieOwner(r), ""
 	}
-	return a.cookieOwner(r)
+	owner, key, scope, c, why, ok := a.tokens.lookup(tok)
+	if !ok {
+		return nil, why
+	}
+	u := a.byID(owner)
+	if u == nil || key != keyPrint(u) || a.mustEnroll(u) {
+		return nil, ""
+	}
+	u.scope, u.cred = scope, &c
+	return u, ""
 }
 
 func (a *auth) cookieOwner(r *http.Request) *user {

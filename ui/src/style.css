@@ -72,6 +72,7 @@ a:not(.btn):hover { color: var(--accent); }
 .app-header .brand { margin-bottom: 0; }
 .proxy-banner { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: 13px; }
 .proxy-banner[hidden] { display: none; }
+.proxy-banner .proxy-caution { display: block; margin-top: 6px; font-weight: 600; }
 .proxy-banner .icon-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; margin-top: 6px; }
 .proxy-banner p { margin: 0; line-height: 1.5; }
 .proxy-banner code { font-size: 12px; }
@@ -1182,6 +1183,13 @@ a.block:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 
 .check-row input { margin-top: 3px; }
 .check-row > span { display: grid; gap: 2px; }
 .check-row .muted { font-size: 12px; }
+.scope-picker { display: grid; margin: 4px 0 8px; }
+.scope-picker .field-label { font-size: 13px; color: var(--muted); margin: 8px 0 6px; }
+.scope-picker .check-row { margin: 2px 0 6px; }
+.scope-app-list { display: grid; padding-left: 24px; max-height: 30vh; overflow: auto; }
+.scope-app-list[hidden] { display: none; }
+.token-warn { font-size: 12px; color: var(--warn); }
+.token-banner { margin: 0 0 12px; }
 .twofa-alt { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 13px; }
 .twofa-alt .link-btn, .twofa-logout { margin-left: 0; align-self: flex-start; }
 .twofa-forced { gap: 12px; }

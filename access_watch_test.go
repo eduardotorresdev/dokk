@@ -86,7 +86,7 @@ func TestStreamCutWhenAccessRevoked(t *testing.T) {
 				})
 				r := httptest.NewRequest("POST", "/api/apps/web/exec", strings.NewReader(`{"cmd":["sleep","600"]}`))
 				if viaToken {
-					_, raw, _ := a.tokens.create("t", u)
+					_, raw, _ := a.tokens.create("t", u, fullScope, 30)
 					r.Header.Set("Authorization", "Bearer "+raw)
 				} else {
 					r.AddCookie(&http.Cookie{Name: sessionCookie, Value: a.sign(u, time.Now().Add(time.Hour))})

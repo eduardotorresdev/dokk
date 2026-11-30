@@ -70,4 +70,5 @@ export default {
     "common.page.invite": "Convite",
     "common.page.enroll2fa": "Autenticação em duas etapas",
     "common.proxy.banner": "O painel parece estar atrás de um proxy reverso não configurado: os cabeçalhos X-Forwarded-* dele estão sendo ignorados (links, HTTPS e IP dos clientes saem errados). Se este proxy é seu, confie nele:",
+    "common.proxy.caution": "Só configure se {ip} for o SEU proxy reverso. Se você não reconhece esse IP, não faça nada: alguém pode estar tentando enganar o painel.",
 }

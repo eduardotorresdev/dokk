@@ -13,15 +13,43 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Client é um cliente da API do dokk.
 type Client struct {
 	URL   string // base, ex. https://dokk.example.com
-	Token string // enviado como Authorization: Bearer
+	Token string // enviado como Authorization: Bearer (DOKK_TOKEN, ou o access inicial)
 	Env   string // ambiente das rotas /api/apps/{name}…; "" = o padrão do servidor (prod)
 	HTTP  *http.Client
+
+	sess *session // credencial do `dokk login`: renova sozinha (session.go)
+	warn *warning
+}
+
+// warning guarda o último aviso do servidor (Dokk-Warning: token antigo).
+type warning struct {
+	mu  sync.Mutex
+	msg string
+}
+
+// Warning é o aviso que o servidor mandou na última resposta com aviso ("" se
+// nenhum): a CLI mostra no stderr, o MCP junta ao resultado.
+func (c *Client) Warning() string {
+	if c.warn == nil {
+		return ""
+	}
+	c.warn.mu.Lock()
+	defer c.warn.mu.Unlock()
+	return c.warn.msg
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Timeout: 60 * time.Second}
 }
 
 // APIError é uma resposta não-2xx da API.
@@ -39,15 +67,17 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("dokk: %s (HTTP %d)", e.Message, e.Status)
 }
 
-// Do faz a requisição e devolve o corpo cru. Respostas não-2xx viram *APIError.
+// Do faz a requisição e devolve o corpo cru. Respostas não-2xx viram
+// *APIError. Com a credencial do `dokk login`, renova o access token antes
+// de vencer e, num 401, renova e tenta de novo uma vez.
 func (c *Client) Do(ctx context.Context, method, path string, body any) ([]byte, error) {
-	var rd io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		rd = bytes.NewReader(b)
+		payload = b
 	}
 	if c.Env != "" && c.Env != "prod" && strings.HasPrefix(path, "/api/apps/") {
 		sep := "?"
@@ -56,29 +86,23 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) ([]byte,
 		}
 		path += sep + "env=" + url.QueryEscape(c.Env)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, rd)
+	if c.expiring() {
+		if err := c.Renew(ctx, c.current()); err != nil {
+			return nil, err
+		}
+	}
+	tok := c.current()
+	status, data, err := c.send(ctx, method, path, body != nil, payload, tok)
+	if err == nil && status == http.StatusUnauthorized && c.sess != nil {
+		if err := c.Renew(ctx, tok); err != nil {
+			return nil, err
+		}
+		status, data, err = c.send(ctx, method, path, body != nil, payload, c.current())
+	}
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
-	}
-	res, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
-	if err != nil {
-		return nil, err
-	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
+	if status < 200 || status > 299 {
 		var e struct {
 			Error string   `json:"error"`
 			Envs  []string `json:"envs"`
@@ -87,9 +111,39 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) ([]byte,
 		if e.Error == "" {
 			e.Error = strings.TrimSpace(string(data))
 		}
-		return nil, &APIError{Status: res.StatusCode, Message: e.Error, Path: path, Envs: e.Envs}
+		return nil, &APIError{Status: status, Message: e.Error, Path: path, Envs: e.Envs}
 	}
 	return data, nil
+}
+
+func (c *Client) send(ctx context.Context, method, path string, hasBody bool, payload []byte, tok string) (int, []byte, error) {
+	var rd io.Reader
+	if hasBody {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, rd)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	if hasBody {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.httpClient().Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	if w := res.Header.Get("Dokk-Warning"); w != "" && c.warn != nil {
+		if m, err := url.PathUnescape(w); err == nil {
+			c.warn.mu.Lock()
+			c.warn.msg = m
+			c.warn.mu.Unlock()
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
+	return res.StatusCode, data, err
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, out any) error {

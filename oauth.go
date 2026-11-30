@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"net"
@@ -16,9 +17,10 @@ import (
 )
 
 // OAuth 2.1 com PKCE para clientes nativos (RFC 8252): só redirect de
-// loopback, só S256, cliente público (sem segredo). O token emitido é um
-// apiToken comum ("<client_id> (OAuth)"), sem escopos nem expiração,
-// revogável em Configurações. Os codes ficam só em memória.
+// loopback, só S256, cliente público (sem segredo). Cada login abre uma
+// sessão (tokens.go) com o escopo escolhido no consentimento: access de 1 h e
+// refresh rotativo de uso único, revogável em Configurações. Os codes ficam
+// só em memória.
 
 const codeTTL = 60 * time.Second
 
@@ -31,7 +33,8 @@ var (
 type authCode struct {
 	clientID, redirect, challenge string
 	exp                           time.Time
-	owner                         string // id do usuário que consentiu: o token é dele
+	owner                         string // id do usuário que consentiu: a sessão é dele
+	scope                         tokenScope
 }
 
 type oauthServer struct {
@@ -49,6 +52,7 @@ type authzParams struct {
 	Method      string `json:"code_challenge_method"`
 	State       string `json:"state"`
 	Type        string `json:"response_type"`
+	Scope       string `json:"scope"` // o que o cliente pede: "read operate admin app:<nome>…"
 }
 
 // loopbackRedirect: http://127.0.0.1|localhost|[::1]:<porta>/…, sem userinfo
@@ -85,12 +89,15 @@ func (p authzParams) validate() (key string, redirectOK bool) {
 	if len(p.State) > 512 {
 		return "err.oauthState", true
 	}
+	if _, ok := parseOAuthScope(p.Scope); !ok || len(p.Scope) > 4096 {
+		return "err.oauthScope", true
+	}
 	return "", true
 }
 
 func paramsFrom(q url.Values) authzParams {
 	return authzParams{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Challenge: q.Get("code_challenge"),
-		Method: q.Get("code_challenge_method"), State: q.Get("state"), Type: q.Get("response_type")}
+		Method: q.Get("code_challenge_method"), State: q.Get("state"), Type: q.Get("response_type"), Scope: q.Get("scope")}
 }
 
 // withQuery acrescenta parâmetros à query do redirect (mantendo os dele).
@@ -158,7 +165,7 @@ func (o *oauthServer) errorPage(w http.ResponseWriter, r *http.Request, key stri
 	oauthErrorPage.Execute(w, map[string]string{"Lang": requestLang(r), "Title": msg(r, "err.oauthTitle"), "Msg": msg(r, key), "Hint": msg(r, "err.oauthHint"), "Base": basePath})
 }
 
-func (o *oauthServer) issueCode(p authzParams, owner string) string {
+func (o *oauthServer) issueCode(p authzParams, owner string, scope tokenScope) string {
 	code := base64.RawURLEncoding.EncodeToString(randomBytes(32))
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -168,7 +175,7 @@ func (o *oauthServer) issueCode(p authzParams, owner string) string {
 			delete(o.codes, k)
 		}
 	}
-	o.codes[code] = authCode{p.ClientID, p.RedirectURI, p.Challenge, now.Add(codeTTL), owner}
+	o.codes[code] = authCode{p.ClientID, p.RedirectURI, p.Challenge, now.Add(codeTTL), owner, scope}
 	return code
 }
 
@@ -194,7 +201,8 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 			"authorization_endpoint":                origin + "/oauth/authorize",
 			"token_endpoint":                        origin + "/oauth/token",
 			"code_challenge_methods_supported":      []string{"S256"},
-			"grant_types_supported":                 []string{"authorization_code"},
+			"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+			"scopes_supported":                      []string{scopeRead, scopeOperate, scopeAdmin},
 			"response_types_supported":              []string{"code"},
 			"token_endpoint_auth_methods_supported": []string{"none"},
 		})
@@ -223,6 +231,9 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 		var body struct {
 			authzParams
 			Approve bool `json:"approve"`
+			// O escolhido na tela: nunca mais do que o cliente pediu.
+			Levels []string `json:"levels"`
+			Apps   []string `json:"apps"` // null = todas
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&body); err != nil {
 			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
@@ -238,7 +249,19 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 		case !body.Approve:
 			writeJSON(w, http.StatusOK, map[string]string{"redirect": withQuery(p.RedirectURI, "error", "access_denied", "state", p.State)})
 		default:
-			writeJSON(w, http.StatusOK, map[string]string{"redirect": withQuery(p.RedirectURI, "code", o.issueCode(p, u.ID), "state", p.State)})
+			asked, _ := parseOAuthScope(p.Scope)
+			chosen, ok := newScope(body.Levels, body.Apps)
+			switch {
+			case !ok:
+				writeError(w, r, http.StatusBadRequest, "err.invalidScope")
+			case chosen.Admin && !u.admin():
+				// Membro com admin no pedido: forjado (a tela nem mostra).
+				writeError(w, r, http.StatusForbidden, "err.oauthAdminForbidden")
+			case !chosen.within(asked) || !grantable(u, chosen):
+				writeError(w, r, http.StatusForbidden, "err.scopeTooWide")
+			default:
+				writeJSON(w, http.StatusOK, map[string]string{"redirect": withQuery(p.RedirectURI, "code", o.issueCode(p, u.ID, chosen), "state", p.State)})
+			}
 		}
 	})
 
@@ -253,8 +276,32 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 			return
 		}
 		f := r.PostForm
-		if f.Get("grant_type") != "authorization_code" {
-			fail(400, "unsupported_grant_type", "use authorization_code")
+		pair := func(p tokenPair) {
+			writeJSON(w, http.StatusOK, map[string]any{"access_token": p.Access, "token_type": "Bearer", "expires_in": p.ExpiresIn,
+				"refresh_token": p.Refresh, "scope": p.Scope})
+		}
+		switch f.Get("grant_type") {
+		case "authorization_code":
+		case "refresh_token":
+			if f.Get("refresh_token") == "" || f.Get("client_id") == "" {
+				fail(400, "invalid_request", "refresh_token e client_id são obrigatórios")
+				return
+			}
+			p, err := a.tokens.refresh(f.Get("refresh_token"), f.Get("client_id"), func(se session) bool {
+				u := a.byID(se.Owner)
+				return u != nil && se.Key == keyPrint(u) && !a.mustEnroll(u)
+			})
+			switch {
+			case errors.Is(err, errRefreshInvalid), errors.Is(err, errRefreshReused):
+				fail(400, "invalid_grant", err.Error())
+			case err != nil:
+				fail(500, "server_error", err.Error())
+			default:
+				pair(p)
+			}
+			return
+		default:
+			fail(400, "unsupported_grant_type", "use authorization_code ou refresh_token")
 			return
 		}
 		code, verifier := f.Get("code"), f.Get("code_verifier")
@@ -279,20 +326,15 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 			fail(400, "invalid_grant", "code inválido, expirado ou já usado")
 			return
 		}
-		if a.tokens.count(owner) >= maxTokens {
-			fail(400, "invalid_request", "limite de tokens atingido; revogue algum em Configurações")
-			return
-		}
-		name := c.clientID
-		if len(name) > maxTokenName-8 {
-			name = name[:maxTokenName-8]
-		}
-		_, raw, err := a.tokens.create(name+" (OAuth)", owner)
-		if err != nil {
+		p, err := a.tokens.newSession(owner, c.clientID, c.scope)
+		switch {
+		case errors.Is(err, errTooManySessions):
+			fail(400, "invalid_request", err.Error())
+		case err != nil:
 			fail(500, "server_error", err.Error())
-			return
+		default:
+			pair(p)
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"access_token": raw, "token_type": "Bearer"})
 	})
 	return o
 }

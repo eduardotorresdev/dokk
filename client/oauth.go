@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,6 +27,9 @@ type LoginOptions struct {
 	Open    func(authURL string) error // abre o navegador; erro = não abriu
 	Notify  func(authURL string)       // chamado antes de abrir (para imprimir a URL)
 	Timeout time.Duration              // espera do callback; padrão 5 min
+	// Scope pedido; a tela de consentimento pode reduzir. Padrão: read
+	// operate admin (admin só aparece para admin, e desmarcado).
+	Scope string
 }
 
 type oauthMetadata struct {
@@ -45,12 +49,16 @@ func PKCEChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+// DefaultScope é o que a CLI e o MCP pedem no login.
+const DefaultScope = "read operate admin"
+
 // Login faz OAuth 2.1 authorization code + PKCE com callback em loopback
-// e devolve o access token.
-func Login(ctx context.Context, o LoginOptions) (string, error) {
+// e devolve o par de tokens da sessão.
+func Login(ctx context.Context, o LoginOptions) (TokenResponse, error) {
+	var none TokenResponse
 	base := NormalizeURL(o.URL)
 	if base == "" {
-		return "", errors.New("URL do dokk obrigatória")
+		return none, errors.New("URL do dokk obrigatória")
 	}
 	hc := o.HTTP
 	if hc == nil {
@@ -62,12 +70,12 @@ func Login(ctx context.Context, o LoginOptions) (string, error) {
 
 	meta, err := fetchMetadata(ctx, hc, base)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", ln.Addr().(*net.TCPAddr).Port)
 	verifier, state := randomString(32), randomString(16)
@@ -114,6 +122,7 @@ func Login(ctx context.Context, o LoginOptions) (string, error) {
 		"code_challenge":        {PKCEChallenge(verifier)},
 		"code_challenge_method": {"S256"},
 		"state":                 {state},
+		"scope":                 {cmp.Or(o.Scope, DefaultScope)},
 	}
 	authURL := meta.AuthorizationEndpoint
 	if strings.Contains(authURL, "?") {
@@ -134,49 +143,26 @@ func Login(ctx context.Context, o LoginOptions) (string, error) {
 	select {
 	case res = <-done:
 	case <-wctx.Done():
-		return "", fmt.Errorf("tempo esgotado esperando o login no navegador (%s)", o.Timeout)
+		return none, fmt.Errorf("tempo esgotado esperando o login no navegador (%s)", o.Timeout)
 	}
 	if res.err != nil {
-		return "", res.err
+		return none, res.err
 	}
 
-	form := url.Values{
+	tok, status, err := postToken(ctx, hc, meta.TokenEndpoint, url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {res.code},
 		"redirect_uri":  {redirect},
 		"client_id":     {ClientID},
 		"code_verifier": {verifier},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, meta.TokenEndpoint, strings.NewReader(form.Encode()))
+	})
 	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var tok struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		Error       string `json:"error"`
-		Description string `json:"error_description"`
-	}
-	json.Unmarshal(body, &tok)
-	if resp.StatusCode != http.StatusOK || tok.AccessToken == "" {
-		m := tok.Error
-		if tok.Description != "" {
-			m += ": " + tok.Description
+		if status == 0 {
+			return none, err
 		}
-		if m == "" {
-			m = strings.TrimSpace(string(body))
-		}
-		return "", fmt.Errorf("troca do code falhou (HTTP %d): %s", resp.StatusCode, m)
+		return none, fmt.Errorf("troca do code falhou (%w)", err)
 	}
-	return tok.AccessToken, nil
+	return tok, nil
 }
 
 func fetchMetadata(ctx context.Context, hc *http.Client, base string) (oauthMetadata, error) {

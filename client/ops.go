@@ -144,3 +144,62 @@ func (c *Client) SetTrustedProxies(ctx context.Context, list []string) ([]string
 	err = json.Unmarshal(data, &out)
 	return out.Trusted, err
 }
+
+// TokenScope é o escopo de um token: níveis (read, operate, admin) e apps
+// (vazio = todas).
+type TokenScope struct {
+	Levels []string `json:"levels"`
+	Apps   []string `json:"apps,omitempty"`
+}
+
+// APIToken é um token manual (o valor em claro só vem na criação).
+type APIToken struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	CreatedAt  time.Time   `json:"createdAt"`
+	LastUsedAt *time.Time  `json:"lastUsedAt,omitempty"`
+	ExpiresAt  time.Time   `json:"expiresAt"`
+	Scope      *TokenScope `json:"scope"` // nil = token antigo, sem escopo
+	Legacy     bool        `json:"legacy,omitempty"`
+	Token      string      `json:"token,omitempty"`
+}
+
+// Tokens lista os tokens do usuário.
+func (c *Client) Tokens(ctx context.Context) ([]APIToken, error) {
+	var out []APIToken
+	err := c.getJSON(ctx, "/api/tokens", &out)
+	return out, err
+}
+
+// CreateToken cria um token com escopo e validade (7, 30 ou 90 dias).
+func (c *Client) CreateToken(ctx context.Context, name string, scope TokenScope, days int) (APIToken, error) {
+	var out APIToken
+	data, err := c.Do(ctx, http.MethodPost, "/api/tokens", map[string]any{"name": name, "scope": scope, "days": days})
+	if err == nil {
+		err = json.Unmarshal(data, &out)
+	}
+	return out, err
+}
+
+// RevokeToken apaga um token do usuário.
+func (c *Client) RevokeToken(ctx context.Context, id string) error {
+	_, err := c.Do(ctx, http.MethodDelete, "/api/tokens/"+url.PathEscape(id), nil)
+	return err
+}
+
+// RateLimit é o limite de requisições por minuto por token.
+func (c *Client) RateLimit(ctx context.Context) (int, error) {
+	var out struct{ PerMinute int }
+	err := c.getJSON(ctx, "/api/rate-limit", &out)
+	return out.PerMinute, err
+}
+
+// SetRateLimit troca o limite (só admin).
+func (c *Client) SetRateLimit(ctx context.Context, perMinute int) (int, error) {
+	var out struct{ PerMinute int }
+	data, err := c.Do(ctx, http.MethodPut, "/api/rate-limit", map[string]int{"perMinute": perMinute})
+	if err == nil {
+		err = json.Unmarshal(data, &out)
+	}
+	return out.PerMinute, err
+}

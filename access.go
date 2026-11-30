@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -69,8 +70,10 @@ var routePolicy = map[string]access{
 	"PUT /api/password":                 accAuth,
 	"POST /api/password/webauthn/begin": accAuth,
 	"GET /api/tokens":                   accAuth, // cada um os seus
-	"POST /api/tokens":                  accAuth,
+	"POST /api/tokens":                  accAuth, // escopo ≤ o de quem cria (canMint, grantable)
 	"DELETE /api/tokens/{id}":           accAuth,
+	"GET /api/sessions":                 accAuth, // logins do OAuth, cada um os seus
+	"DELETE /api/sessions/{id}":         accAuth,
 
 	"GET /api/apps/{name}":                  accAppView,
 	"GET /api/apps/{name}/config":           accAppView, // só os nomes; valores com operar
@@ -149,6 +152,8 @@ var routePolicy = map[string]access{
 	"POST /api/invites":                    accAdmin,
 	"DELETE /api/invites/{id}":             accAdmin,
 	"PUT /api/2fa/required":                accAdmin, // exigir 2FA de todos
+	"GET /api/rate-limit":                  accAdmin, // requisições por minuto por token
+	"PUT /api/rate-limit":                  accAdmin,
 }
 
 type userKey struct{}
@@ -190,22 +195,30 @@ func (a *auth) decide(pattern string, r *http.Request) (u *user, status int, key
 	default:
 		need = accAdmin
 	}
-	u = a.identify(r)
+	u, why := a.identifyKey(r)
 	switch {
 	case need == accPublic:
 	case u == nil:
-		return nil, http.StatusUnauthorized, "err.unauthenticated"
+		return nil, http.StatusUnauthorized, cmp.Or(why, "err.unauthenticated")
 	case need == accEnroll:
 	case a.mustEnroll(u):
 		// 2FA exigido e o usuário ainda sem: a sessão só serve para se inscrever.
 		return u, http.StatusForbidden, "err.enrollRequired"
-	case need == accAuth, u.admin():
+	case need == accAuth:
 	case need == accAdmin:
-		return u, http.StatusForbidden, "err.forbidden"
+		// Papel de admin e, vindo de um token, o escopo admin (user.admin).
+		if !u.admin() {
+			return u, http.StatusForbidden, "err.forbidden"
+		}
 	default:
+		// Fora das apps do escopo (ou não liberada ao membro): invisível.
 		level := u.level(routeApp(pattern, r))
 		if level == "" {
 			return u, http.StatusNotFound, "err.appNotFound"
+		}
+		// Escopo só admin não lê apps; ler pede read, mexer pede operate.
+		if s := u.scope; s != nil && !s.Read {
+			return u, http.StatusForbidden, "err.forbidden"
 		}
 		if need == accAppOperate && level != levelOperate {
 			return u, http.StatusForbidden, "err.forbidden"
@@ -223,6 +236,10 @@ func (a *auth) middleware(mux *http.ServeMux) http.Handler {
 		u, status, key := a.decide(pattern, r)
 		if u != nil {
 			r = withUser(r, u)
+			// Toda requisição de um Bearer válido conta, inclusive a recusada.
+			if !limitAPI(w, r, a.rate, u) {
+				return
+			}
 		}
 		// Volta do GitHub/GitLab com a sessão vencida: login, não JSON.
 		if status == http.StatusUnauthorized && !strings.HasPrefix(r.URL.Path, "/api/") && r.Method == http.MethodGet {

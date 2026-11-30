@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -214,9 +215,10 @@ func TestProxyConfigAPI(t *testing.T) {
 	}
 }
 
-// 4b: X-Forwarded-* de um endereço fora da lista: um aviso no log a cada 10
-// min e, com a lista vazia, o endereço no /api/session do admin (banner),
-// que some quando a lista é configurada ou os cabeçalhos param de chegar.
+// 4b/5b: X-Forwarded-* de um endereço fora da lista: um aviso no log a cada
+// 10 min e, com a lista vazia e o par numa rede local ou privada, o endereço
+// no /api/session do admin (banner), que some quando a lista é configurada ou
+// os cabeçalhos param de chegar. De um par público, só o log.
 func TestUntrustedForwardedWarns(t *testing.T) {
 	setTrusted(t)
 	proxyWarn.Lock()
@@ -241,9 +243,21 @@ func TestUntrustedForwardedWarns(t *testing.T) {
 	if n := strings.Count(buf.String(), "fora da lista de proxies confiáveis"); n != 1 || !strings.Contains(buf.String(), "dokk proxy set 198.51.100.7") {
 		t.Errorf("log = %d linhas:\n%s", n, buf.String())
 	}
-	if got := warning("admin"); got != "198.51.100.7" {
-		t.Errorf("admin: aviso = %q", got)
+	// Par público: qualquer cliente mandaria esses cabeçalhos; sem banner.
+	if got := warning("admin"); got != "" {
+		t.Errorf("banner para par público: %q", got)
 	}
+	for _, peer := range []string{"172.17.0.1", "10.0.3.4", "192.168.1.2", "127.0.0.1", "fd00::5", "::1"} {
+		r := forged("GET", "/api/session", "", false)
+		r.RemoteAddr = net.JoinHostPort(peer, "4000")
+		p.h.ServeHTTP(httptest.NewRecorder(), r)
+		if got := warning("admin"); got != peer {
+			t.Errorf("par %s: aviso = %q", peer, got)
+		}
+	}
+	r := forged("GET", "/api/session", "", false)
+	r.RemoteAddr = "172.17.0.1:4000"
+	p.h.ServeHTTP(httptest.NewRecorder(), r)
 	if got := warning("operator"); got != "" {
 		t.Errorf("membro vê o aviso: %q", got)
 	}

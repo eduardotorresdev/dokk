@@ -40,3 +40,6 @@ func putDoc(t interface{ Fatal(...any) }, dir, name, body string) {
 		t.Fatal(err)
 	}
 }
+
+// fullScope: token com tudo (o efetivo é o que o dono puder).
+var fullScope = tokenScope{Read: true, Operate: true, Admin: true}

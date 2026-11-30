@@ -591,6 +591,13 @@ func (u *ui) Error(title string, err error) {
 	fmt.Fprintln(u.w)
 }
 
+// Warn é um aviso que não falha o comando (ex.: token antigo vencendo).
+func (u *ui) Warn(title, text string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	fmt.Fprintf(u.w, "\n %s %s\n   %s\n\n", u.t.S().Fg(cWarn).Render("!"), u.t.S().Fg(cWarn).Bold().Render(title), client.StripANSI(text))
+}
+
 func (u *ui) Info(format string, a ...any) {
 	fmt.Fprintf(u.w, " %s %s\n", u.t.accent("›"), fmt.Sprintf(format, a...))
 }

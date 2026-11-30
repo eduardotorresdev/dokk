@@ -55,6 +55,11 @@ type user struct {
 	TOTPPending []byte        `json:"totp-pending,omitempty"` // segredo esperando o primeiro código
 	Recovery    []string      `json:"recovery,omitempty"`     // sha256 dos códigos de recuperação não usados
 	Keys        []securityKey `json:"security-keys,omitempty"`
+
+	// scope: o escopo do token que fez a requisição (nil = cookie ou token
+	// antigo, com as permissões inteiras do dono). Nunca gravado.
+	scope *tokenScope
+	cred  *credential // o Bearer da requisição (nil = cookie)
 }
 
 // invite: do link só o sha256 fica no disco; vale uma vez, por inviteTTL.
@@ -81,17 +86,31 @@ var (
 	errEmailTaken    = errors.New("e-mail em uso")
 )
 
-func (u *user) admin() bool { return u != nil && u.Role == roleAdmin }
+// admin: o papel do dono e, vindo de um token, o escopo admin.
+func (u *user) admin() bool {
+	return u != nil && u.Role == roleAdmin && (u.scope == nil || u.scope.Admin)
+}
 
-// level é o nível do usuário na app: "" (invisível), view ou operate.
+// level é o nível do usuário na app: "" (invisível), view ou operate. Vindo
+// de um token, a app tem de estar no escopo, e sem o nível operate no escopo
+// o máximo é view.
 func (u *user) level(app string) string {
-	switch {
-	case u == nil:
+	if u == nil {
 		return ""
-	case u.admin():
-		return levelOperate
 	}
-	return u.Grants[app]
+	l := u.Grants[app]
+	if u.Role == roleAdmin {
+		l = levelOperate
+	}
+	if s := u.scope; s != nil && l != "" {
+		if !s.hasApp(app) {
+			return ""
+		}
+		if !s.Operate {
+			l = levelView
+		}
+	}
+	return l
 }
 
 // keyPrint marca um token com a chave do dono no momento da criação.
@@ -334,7 +353,7 @@ func (a *auth) pruneTokens() {
 	for _, u := range a.snapshot().Users {
 		keys[u.ID] = keyPrint(&u)
 	}
-	a.tokens.prune(func(t apiToken) bool { return keys[t.Owner] == t.Key })
+	a.tokens.prune(func(owner, key string) bool { return keys[owner] == key })
 }
 
 // validAccess normaliza papel + grants vindos da API; admin não guarda grants.

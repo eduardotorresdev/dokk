@@ -356,24 +356,119 @@ function newTokenDialog(token, title = () => tr("settings.tokens.new.title"), te
     dialog.showModal()
 }
 
+// ---------- escopo de token (Configurações e consentimento do OAuth) ----------
+
+export const SCOPE_LEVELS = ["read", "operate", "admin"]
+// Chaves literais (o check-i18n confere cada uma).
+const SCOPE_TEXT = {
+    read: { label: () => tr("settings.scope.read"), hint: () => tr("settings.scope.read.hint"), short: () => tr("settings.scope.read.short") },
+    operate: { label: () => tr("settings.scope.operate"), hint: () => tr("settings.scope.operate.hint"), short: () => tr("settings.scope.operate.short") },
+    admin: { label: () => tr("settings.scope.admin"), hint: () => tr("settings.scope.admin.hint"), short: () => tr("settings.scope.admin.short") },
+}
+
+// newScope: o estado do seletor (níveis marcados e apps).
+export const newScope = ({ read = true, operate = true, admin = false, all = true, apps = [] } = {}) => store({ read, operate, admin, all, apps })
+export const scopeBody = (s) => ({ levels: SCOPE_LEVELS.filter((l) => s[l]), apps: s.all ? null : [...s.apps] })
+export const scopeValid = (s) => (s.read || s.admin) && (s.all || s.apps.length > 0)
+
+// scopeText resume um escopo do servidor ({levels, apps}).
+export function scopeText(sc) {
+    if (!sc) return tr("settings.scope.legacy")
+    const apps = sc.apps?.length ? sc.apps.join(", ") : tr("settings.scope.allApps.short")
+    return `${sc.levels.map((l) => SCOPE_TEXT[l]?.short() ?? l).join(" + ")} · ${apps}`
+}
+
+// scopePicker: níveis (operate implica read) e apps (todas ou uma lista).
+// levels: os que dá para marcar (o pedido do cliente; admin só para admin);
+// fixedApps: o cliente pediu uma lista, então "todas" não é opção.
+export function scopePicker(s, { levels = SCOPE_LEVELS, apps = [], fixedApps = false } = {}) {
+    const level = (name) => t.label({ className: "check-row", hidden: !levels.includes(name) },
+        t.input({
+            type: "checkbox", name: `scope-${name}`, checked: () => s[name],
+            onchange: (e) => {
+                s[name] = e.target.checked
+                if (name === "operate" && s.operate) s.read = true
+                if (name === "read" && !s.read) s.operate = false
+            },
+        }),
+        t.span({},
+            t.span({ textContent: SCOPE_TEXT[name].label }),
+            t.span({ className: "muted", textContent: SCOPE_TEXT[name].hint })))
+    const toggle = (app, on) => { s.apps = on ? [...new Set([...s.apps, app])] : s.apps.filter((a) => a !== app) }
+    const radio = (all) => t.label({ className: "check-row" },
+        t.input({ type: "radio", name: "scope-apps", checked: () => s.all === all, onchange: () => { s.all = all } }),
+        t.span({ textContent: () => tr(all ? "settings.scope.allApps" : "settings.scope.someApps") }))
+    return t.div({ className: "scope-picker" },
+        t.span({ className: "field-label", textContent: () => tr("settings.scope.levels") }),
+        ...SCOPE_LEVELS.map(level),
+        t.span({ className: "field-label", textContent: () => tr("settings.scope.apps") }),
+        ...(fixedApps ? [] : [radio(true), radio(false)]),
+        t.div({ className: "scope-app-list", hidden: () => s.all },
+            apps.length ? null : t.p({ className: "muted", textContent: () => tr("settings.users.noApps") }),
+            ...apps.map((app) => t.label({ className: "check-row" },
+                t.input({ type: "checkbox", name: `scope-app-${app}`, checked: () => s.apps.includes(app), onchange: (e) => toggle(app, e.target.checked) }),
+                t.span({ className: "mono", textContent: app })))),
+    )
+}
+
+// appNames: as apps que o usuário enxerga (sem repetir ambientes).
+export const appNames = () => getJSON("/api/apps").then((l) => [...new Set(l.map((a) => a.name))].sort()).catch(() => [])
+
+// Modal do token novo: nome, escopo e validade (7, 30 ou 90 dias).
+function tokenDialog(apps) {
+    return new Promise((resolve) => {
+        const scope = newScope({ admin: false })
+        const ui = store({ name: "", days: 30, error: "", busy: false })
+        const submit = async (e) => {
+            e.preventDefault()
+            if (ui.busy) return
+            if (!ui.name.trim() || !scopeValid(scope)) { ui.error = tr("settings.scope.invalid"); return }
+            ui.busy = true
+            ui.error = ""
+            try {
+                const out = await api("POST", "/api/tokens", { name: ui.name.trim(), scope: scopeBody(scope), days: ui.days })
+                closeModal(dialog, { remove: true })
+                resolve(out)
+            } catch (err) { ui.error = err.message } finally { ui.busy = false }
+        }
+        const dialog = t.dialog({ className: "modal" },
+            t.form({ onsubmit: submit },
+                t.h2({ className: "modal-title", textContent: () => tr("settings.tokens.dialog.title") }),
+                t.label({ className: "field" },
+                    t.span({ textContent: () => tr("settings.tokens.name.label") }),
+                    t.input({
+                        className: "input", name: "token-name", maxLength: 64, autocomplete: "off", placeholder: () => tr("settings.tokens.name.placeholder"),
+                        value: () => ui.name, oninput: (e) => { ui.name = e.target.value; ui.error = "" },
+                    })),
+                scopePicker(scope, { levels: isAdmin() ? SCOPE_LEVELS : ["read", "operate"], apps }),
+                t.label({ className: "field" },
+                    t.span({ textContent: () => tr("settings.tokens.days.label") }),
+                    t.select({ className: "input", name: "token-days", onchange: (e) => { ui.days = Number(e.target.value) } },
+                        ...[7, 30, 90].map((n) => t.option({ value: n, selected: () => ui.days === n, textContent: () => tr("settings.tokens.days.option", { n }) })))),
+                t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
+                t.div({ className: "modal-actions" },
+                    t.button({ type: "button", className: "btn", textContent: () => tr("common.cancel"), onclick: () => { closeModal(dialog, { remove: true }); resolve(null) } }),
+                    t.button({ type: "submit", className: "btn btn-primary", disabled: () => ui.busy },
+                        () => ui.busy ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("settings.tokens.busy") })] : [t.span({ textContent: () => tr("settings.tokens.create") })])),
+            ),
+        )
+        dialog.addEventListener("cancel", () => resolve(null))
+        document.body.append(dialog)
+        dialog.showModal()
+    })
+}
+
 function tokensSection() {
-    const ui = store({ list: [], loading: true, name: "", busy: false, error: "" })
+    const ui = store({ list: [], loading: true, error: "" })
     const load = () => getJSON("/api/tokens").then((l) => ui.list = l).catch((e) => ui.error = e.message).finally(() => ui.loading = false)
     load()
 
-    const create = async (e) => {
-        e.preventDefault()
-        if (ui.busy || !ui.name.trim()) return
-        ui.busy = true
+    const create = async () => {
         ui.error = ""
-        try {
-            const out = await api("POST", "/api/tokens", { name: ui.name.trim() })
-            ui.name = ""
-            newTokenDialog(out.token)
-            await load()
-        } catch (err) {
-            ui.error = err.message
-        } finally { ui.busy = false }
+        const out = await tokenDialog(await appNames())
+        if (!out) return
+        newTokenDialog(out.token)
+        await load()
     }
     const revoke = async (tok) => {
         if (!await confirmDialog({
@@ -387,36 +482,84 @@ function tokensSection() {
             await load()
         } catch (err) { ui.error = err.message }
     }
+    const expiry = (tok) => {
+        const date = fmtDate(new Date(tok.expiresAt))
+        if (new Date(tok.expiresAt) <= new Date()) return tr("settings.tokens.expired", { date })
+        return tok.legacy ? tr("settings.tokens.legacy", { date }) : tr("settings.tokens.expiresAt", { date })
+    }
     const row = (tok) => t.li({ rid: tok.id, className: "token-row" },
         t.div({ className: "token-main" },
             t.strong({ textContent: tok.name }),
+            t.span({ className: "muted", textContent: () => scopeText(tok.scope) }),
             t.span({
-                className: "muted", textContent: () => [
+                className: () => tok.legacy || new Date(tok.expiresAt) <= new Date() ? "token-warn" : "muted", textContent: () => [
                     tr("settings.tokens.createdAt", { date: fmtDate(new Date(tok.createdAt)) }),
                     tok.lastUsedAt ? tr("settings.tokens.lastUsed", { date: fmtDate(new Date(tok.lastUsedAt)) }) : tr("settings.tokens.neverUsed"),
+                    expiry(tok),
                 ].join(" · "),
             }),
         ),
         t.button({ type: "button", className: "icon-btn icon-btn-danger", title: () => tr("settings.tokens.delete.title"), onclick: () => revoke(tok) },
             t.span({ className: "icon icon-trash" })),
     )
+    // T7: tokens sem escopo (de antes da atualização) param de valer.
+    const legacy = () => ui.list.find((tok) => tok.legacy && new Date(tok.expiresAt) > new Date())
 
     return t.section({ className: "settings-card" },
-        t.h3({ textContent: () => tr("settings.tokens.title") }),
-        t.p({ className: "muted", textContent: () => tr("settings.tokens.text") }),
-        t.form({ className: "rename-form", onsubmit: create },
-            t.input({
-                className: "input", maxLength: 64, autocomplete: "off", "html-aria-label": () => tr("settings.tokens.name.label"),
-                placeholder: () => tr("settings.tokens.name.placeholder"),
-                value: () => ui.name, oninput: (e) => { ui.name = e.target.value; ui.error = "" },
-            }),
-            t.button({ type: "submit", className: "btn btn-primary", disabled: () => ui.busy || !ui.name.trim() },
-                () => ui.busy ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("settings.tokens.busy") })] : [t.span({ textContent: () => tr("settings.tokens.create") })]),
+        t.div({ className: "settings-card-head" },
+            t.h3({ textContent: () => tr("settings.tokens.title") }),
+            t.button({ type: "button", className: "btn btn-primary", onclick: create, textContent: () => tr("settings.tokens.create") }),
         ),
+        t.p({ className: "muted", textContent: () => tr("settings.tokens.text") }),
+        t.div({ className: "proxy-banner token-banner", role: "status", hidden: () => !legacy() },
+            t.span({ className: "icon-dot warn" }),
+            t.p({ textContent: () => legacy() ? tr("settings.tokens.legacyBanner", { date: fmtDate(new Date(legacy().expiresAt)) }) : "" })),
         t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
         t.div({}, () => {
-            if (ui.loading) return skeleton(t.ul({ className: "token-list" }, row({ id: "x", name: "token", createdAt: new Date().toISOString() })))
+            if (ui.loading) return skeleton(t.ul({ className: "token-list" }, row({ id: "x", name: "token", createdAt: new Date().toISOString(), expiresAt: new Date().toISOString(), scope: { levels: ["read"] } })))
             if (!ui.list.length) return t.p({ rid: "empty", className: "muted", textContent: () => tr("settings.tokens.empty") })
+            return t.ul({ className: "token-list" }, ...ui.list.map(row))
+        }),
+    )
+}
+
+// T9: os logins da CLI e do MCP (sessões do OAuth), cada um revogável.
+function sessionsSection() {
+    const ui = store({ list: [], loading: true, error: "" })
+    const load = () => getJSON("/api/sessions").then((l) => ui.list = l).catch((e) => ui.error = e.message).finally(() => ui.loading = false)
+    load()
+    const revoke = async (se) => {
+        if (!await confirmDialog({
+            title: tr("settings.sessions.confirm.title", { client: se.client }),
+            text: tr("settings.sessions.confirm.text"),
+            confirm: tr("settings.tokens.delete.submit"),
+            danger: true,
+        })) return
+        try {
+            await api("DELETE", `/api/sessions/${encodeURIComponent(se.id)}`)
+            await load()
+        } catch (err) { ui.error = err.message }
+    }
+    const row = (se) => t.li({ rid: se.id, className: "token-row" },
+        t.div({ className: "token-main" },
+            t.strong({ textContent: se.client }),
+            t.span({ className: "muted", textContent: () => scopeText(se.scope) }),
+            t.span({
+                className: "muted", textContent: () => tr("settings.sessions.row", {
+                    created: fmtDate(new Date(se.createdAt)), used: fmtDate(new Date(se.lastUsedAt)), expires: fmtDate(new Date(se.expiresAt)),
+                }),
+            }),
+        ),
+        t.button({ type: "button", className: "icon-btn icon-btn-danger", title: () => tr("settings.sessions.revoke"), onclick: () => revoke(se) },
+            t.span({ className: "icon icon-trash" })),
+    )
+    return t.section({ className: "settings-card" },
+        t.h3({ textContent: () => tr("settings.sessions.title") }),
+        t.p({ className: "muted", textContent: () => tr("settings.sessions.text") }),
+        t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
+        t.div({}, () => {
+            if (ui.loading) return null
+            if (!ui.list.length) return t.p({ rid: "empty", className: "muted", textContent: () => tr("settings.sessions.empty") })
             return t.ul({ className: "token-list" }, ...ui.list.map(row))
         }),
     )
@@ -614,6 +757,7 @@ export function settings() {
         t.div({ className: "settings" },
             ...(isAdmin() ? [t.div({ className: "settings-providers" }, githubSection(), gitlabSection()), usersSection()] : []),
             tokensSection(),
+            sessionsSection(),
             securitySection(),
             passwordSection()),
     )

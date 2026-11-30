@@ -70,4 +70,5 @@ export default {
     "common.page.invite": "Invitation",
     "common.page.enroll2fa": "Two-factor authentication",
     "common.proxy.banner": "The panel seems to be behind a reverse proxy that is not configured: its X-Forwarded-* headers are being ignored (links, HTTPS and client IPs are wrong). If this proxy is yours, trust it:",
+    "common.proxy.caution": "Only configure it if {ip} is YOUR reverse proxy. If you don't recognize this IP, do nothing: someone may be trying to fool the panel.",
 }

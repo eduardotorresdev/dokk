@@ -104,8 +104,8 @@ func (c *proxyConfig) set(list []string) ([]string, bool, error) {
 
 // Proxy não configurado: X-Forwarded-* chegando de fora da lista vira um
 // aviso no log (no máximo um a cada proxyWarnEvery) e, enquanto a lista
-// estiver vazia e esses cabeçalhos continuarem chegando, um banner para o
-// admin (proxyWarning).
+// estiver vazia e esses cabeçalhos continuarem chegando de um par local ou
+// privado, um banner para o admin (proxyWarning).
 const proxyWarnEvery = 10 * time.Minute
 
 var proxyWarn struct {
@@ -131,7 +131,12 @@ func noteForwarded(r *http.Request) {
 	now := time.Now()
 	proxyWarn.Lock()
 	defer proxyWarn.Unlock()
-	proxyWarn.seen, proxyWarn.from = now, ip
+	// O banner só para par de rede local ou privada (o caso de um proxy
+	// reverso de verdade; inclui as redes padrão do Docker): de um endereço
+	// público, qualquer cliente faria o admin ver "dokk proxy set <ele>".
+	if a, err := netip.ParseAddr(ip); err == nil && (a.Unmap().IsLoopback() || a.Unmap().IsPrivate()) {
+		proxyWarn.seen, proxyWarn.from = now, ip
+	}
 	if now.Sub(proxyWarn.logged) >= proxyWarnEvery {
 		proxyWarn.logged = now
 		log.Printf("proxy: cabeçalhos X-Forwarded-* vindos de %s, fora da lista de proxies confiáveis, foram ignorados; se o painel está atrás deste proxy: dokk proxy set %s", ip, ip)

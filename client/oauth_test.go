@@ -95,8 +95,8 @@ func TestLoginPKCE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok != "dokk_abc" {
-		t.Errorf("token = %q", tok)
+	if tok.AccessToken != "dokk_abc" {
+		t.Errorf("token = %+v", tok)
 	}
 	if !strings.HasPrefix(notified, srv.URL+"/oauth/authorize?") {
 		t.Errorf("notify = %q", notified)
@@ -142,8 +142,8 @@ func TestCredentialsAndFromEnv(t *testing.T) {
 		t.Fatalf("path = %s", path)
 	}
 	c, _ := LoadCredentials(path)
-	c.Set("https://a.example/", "tA")
-	c.Set("b.example", "tB")
+	c.Set("https://a.example/", ServerCred{Token: "tA"})
+	c.Set("b.example", ServerCred{Token: "tB"})
 	if err := c.Save(path); err != nil {
 		t.Fatal(err)
 	}

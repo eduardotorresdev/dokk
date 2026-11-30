@@ -47,12 +47,13 @@ func parseCmd(raw json.RawMessage) ([]string, bool) {
 	return nil, false
 }
 
-// who identifica quem fez a requisição, para o log ("token <id>" ou "sessão").
+// who identifica quem fez a requisição, para o log ("token t:<id>", "token
+// s:<id>" de uma sessão do OAuth, ou "sessão" do navegador).
 func (a *auth) who(r *http.Request) string {
-	if tok, has := bearer(r); has {
-		if id := a.tokens.idOf(tok); id != "" {
-			return "token " + id
-		}
+	if u := userOf(r); u != nil && u.cred != nil {
+		return "token " + u.cred.id
+	}
+	if _, has := bearer(r); has {
 		return "token ?"
 	}
 	return "sessão"

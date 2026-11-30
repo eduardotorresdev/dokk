@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Erros com significado próprio: as camadas (CLI, MCP) traduzem em "o que
@@ -228,6 +229,7 @@ func (c *Client) Session(ctx context.Context) (Session, error) {
 // cliente já autenticado.
 func LoginAndSave(ctx context.Context, o LoginOptions) (*Client, error) {
 	o.URL = NormalizeURL(o.URL)
+	now := time.Now()
 	tok, err := Login(ctx, o)
 	if err != nil {
 		return nil, err
@@ -236,15 +238,11 @@ func LoginAndSave(ctx context.Context, o LoginOptions) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	creds, err := LoadCredentials(path)
-	if err != nil {
+	cred := tok.cred(now)
+	if err := Update(path, func(c *Credentials) { c.Set(o.URL, cred) }); err != nil {
 		return nil, err
 	}
-	creds.Set(o.URL, tok)
-	if err := creds.Save(path); err != nil {
-		return nil, err
-	}
-	return &Client{URL: o.URL, Token: tok}, nil
+	return newSessionClient(path, o.URL, cred), nil
 }
 
 // Logout remove a credencial de url (a atual se vazio). Devolve a removida
@@ -254,13 +252,7 @@ func Logout(url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	creds, err := LoadCredentials(path)
-	if err != nil {
-		return "", err
-	}
-	removed := creds.Remove(url)
-	if removed == "" {
-		return "", nil
-	}
-	return removed, creds.Save(path)
+	var removed string
+	err = Update(path, func(c *Credentials) { removed = c.Remove(url) })
+	return removed, err
 }

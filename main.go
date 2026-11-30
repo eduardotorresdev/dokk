@@ -183,6 +183,11 @@ func main() {
 	}
 	a.pruneTokens()
 	tokenRoutes(mux, a, a.tokens)
+	if a.rate, err = newRateLimiter(a.tokens.st); err != nil {
+		log.Fatalf("limite de requisições: %v", err)
+	}
+	go a.rate.run(ctx)
+	rateRoutes(mux, a.rate)
 	gh, err := newGitHub(*dataDir, "")
 	if err != nil {
 		log.Fatalf("github: %v", err)

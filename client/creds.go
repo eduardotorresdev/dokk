@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Credentials é o arquivo ~/.config/dokk/credentials.json gravado por
@@ -17,9 +18,13 @@ type Credentials struct {
 	Servers map[string]ServerCred `json:"servers"`
 }
 
-// ServerCred é o token de um painel.
+// ServerCred é a credencial de um painel: o access token e, de um `dokk
+// login`, o refresh (uso único) e a validade do access. O arquivo é 0600 e
+// o refresh nunca sai dele (só no corpo do POST /oauth/token).
 type ServerCred struct {
-	Token string `json:"token"`
+	Token   string    `json:"token"`
+	Refresh string    `json:"refresh,omitempty"`
+	Expires time.Time `json:"expires,omitzero"`
 }
 
 // NormalizeURL tira espaços e a barra final; sem esquema, assume https.
@@ -82,11 +87,27 @@ func (c *Credentials) Save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// Set grava o token do servidor e o torna o atual.
-func (c *Credentials) Set(url, token string) {
+// Set grava a credencial do servidor e o torna o atual.
+func (c *Credentials) Set(url string, cred ServerCred) {
 	url = NormalizeURL(url)
-	c.Servers[url] = ServerCred{Token: token}
+	c.Servers[url] = cred
 	c.Current = url
+}
+
+// Update relê, muda e grava o arquivo sob a trava (a CLI e o `dokk mcp`
+// podem estar renovando a sessão ao mesmo tempo).
+func Update(path string, fn func(*Credentials)) error {
+	unlock, err := lockFile(path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c, err := LoadCredentials(path)
+	if err != nil {
+		return err
+	}
+	fn(c)
+	return c.Save(path)
 }
 
 // Remove apaga o servidor (o atual, se url vazio). Devolve o removido.
@@ -109,6 +130,15 @@ func (c *Credentials) Remove(url string) string {
 	return url
 }
 
+// newSessionClient: credencial gravada; com refresh, renova sozinha.
+func newSessionClient(path, u string, s ServerCred) *Client {
+	c := &Client{URL: u, Token: s.Token, warn: &warning{}}
+	if s.Refresh != "" {
+		c.sess = &session{path: path, url: u, token: s.Token, expires: s.Expires}
+	}
+	return c
+}
+
 // ErrNotLoggedIn indica que não há DOKK_TOKEN nem credencial gravada.
 var ErrNotLoggedIn = errors.New("sem credencial do dokk: rode `dokk login <url>` ou defina DOKK_URL e DOKK_TOKEN")
 
@@ -117,7 +147,7 @@ var ErrNotLoggedIn = errors.New("sem credencial do dokk: rode `dokk login <url>`
 func FromEnv() (*Client, error) {
 	u := NormalizeURL(os.Getenv("DOKK_URL"))
 	if t := os.Getenv("DOKK_TOKEN"); u != "" && t != "" {
-		return &Client{URL: u, Token: t}, nil
+		return &Client{URL: u, Token: t, warn: &warning{}}, nil
 	}
 	path, err := CredentialsPath()
 	if err != nil {
@@ -131,7 +161,7 @@ func FromEnv() (*Client, error) {
 		u = creds.Current
 	}
 	if s, ok := creds.Servers[u]; ok && s.Token != "" {
-		return &Client{URL: u, Token: s.Token}, nil
+		return newSessionClient(path, u, s), nil
 	}
 	return nil, ErrNotLoggedIn
 }

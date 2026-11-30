@@ -43,10 +43,21 @@ func TestAPITokens(t *testing.T) {
 		return w
 	}
 
-	if c := do("POST", "/api/tokens", `{"name":""}`, cookie, "").Code; c != 400 {
-		t.Fatalf("nome vazio = %d", c)
+	for _, body := range []string{
+		`{"name":"","scope":{"levels":["read"]},"days":7}`,
+		`{"name":"ci"}`, // sem escopo nem validade
+		`{"name":"ci","scope":{"levels":["read"]}}`,                    // sem validade
+		`{"name":"ci","scope":{"levels":["read"]},"days":0}`,           // "nunca" não existe
+		`{"name":"ci","scope":{"levels":["read"]},"days":365}`,         // só 7, 30 ou 90
+		`{"name":"ci","scope":{"levels":["root"]},"days":7}`,           // nível desconhecido
+		`{"name":"ci","scope":{"levels":[]},"days":7}`,                 // nenhum nível
+		`{"name":"ci","scope":{"levels":["read"],"apps":[]},"days":7}`, // lista vazia
+	} {
+		if c := do("POST", "/api/tokens", body, cookie, "").Code; c != 400 {
+			t.Errorf("%s = %d", body, c)
+		}
 	}
-	w := do("POST", "/api/tokens", `{"name":"ci"}`, cookie, "")
+	w := do("POST", "/api/tokens", `{"name":"ci","scope":{"levels":["operate","admin"]},"days":30}`, cookie, "")
 	var created struct{ ID, Name, Token string }
 	json.Unmarshal(w.Body.Bytes(), &created)
 	if w.Code != 200 || !strings.HasPrefix(created.Token, "dokk_") || created.ID == "" {
@@ -76,8 +87,8 @@ func TestAPITokens(t *testing.T) {
 	if c := do("GET", "/api/apps", "", cookie, "dokk_nope").Code; c != 401 {
 		t.Fatalf("bearer inválido + cookie = %d", c)
 	}
-	// Um token não cria nem apaga tokens.
-	if c := do("POST", "/api/tokens", `{"name":"x"}`, nil, created.Token).Code; c != 403 {
+	// Um token manual não cria nem apaga tokens.
+	if c := do("POST", "/api/tokens", `{"name":"x","scope":{"levels":["read"]},"days":7}`, nil, created.Token).Code; c != 403 {
 		t.Fatalf("token criando token = %d", c)
 	}
 	if c := do("DELETE", "/api/tokens/"+created.ID, "", nil, created.Token).Code; c != 403 {
@@ -87,13 +98,16 @@ func TestAPITokens(t *testing.T) {
 	w = do("GET", "/api/tokens", "", nil, created.Token)
 	var list []map[string]any
 	json.Unmarshal(w.Body.Bytes(), &list)
-	if len(list) != 1 || list[0]["lastUsedAt"] == nil || list[0]["token"] != nil || list[0]["hash"] != nil {
+	if len(list) != 1 || list[0]["lastUsedAt"] == nil || list[0]["token"] != nil || list[0]["hash"] != nil || list[0]["expiresAt"] == nil {
 		t.Fatalf("listar = %s", w.Body)
+	}
+	if sc, _ := json.Marshal(list[0]["scope"]); string(sc) != `{"levels":["read","operate","admin"]}` {
+		t.Fatalf("escopo = %s", sc)
 	}
 
 	// Sobrevive a restart; depois de apagado, para de valer.
 	re, _ := loadTokens(dir)
-	if _, ok := re.check(created.Token); !ok {
+	if _, _, _, _, _, ok := re.lookup(created.Token); !ok {
 		t.Fatal("recarregar do disco")
 	}
 	if c := do("DELETE", "/api/tokens/nope", "", cookie, "").Code; c != 404 {

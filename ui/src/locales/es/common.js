@@ -70,4 +70,5 @@ export default {
     "common.page.invite": "Invitación",
     "common.page.enroll2fa": "Autenticación en dos pasos",
     "common.proxy.banner": "El panel parece estar detrás de un proxy inverso no configurado: se ignoran sus cabeceras X-Forwarded-* (enlaces, HTTPS e IP de los clientes salen mal). Si este proxy es tuyo, confía en él:",
+    "common.proxy.caution": "Configúralo solo si {ip} es TU proxy inverso. Si no reconoces esta IP, no hagas nada: alguien puede estar intentando engañar al panel.",
 }

@@ -35,7 +35,38 @@ var dataSchema = []string{
 	CREATE INDEX tokens_owner ON tokens (owner);
 	CREATE TABLE limiter (key TEXT NOT NULL, at INTEGER NOT NULL);
 	CREATE INDEX limiter_key ON limiter (key, at);`,
+	// v2: tokens com escopo e validade; os de antes (scope '') valem mais 7
+	// dias. Sessões do OAuth (uma por login) com o par access/refresh, e os
+	// contadores do limite de requisições por token.
+	`ALTER TABLE tokens ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+	ALTER TABLE tokens ADD COLUMN expires_at TEXT NOT NULL DEFAULT '';
+	UPDATE tokens SET expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+7 days');
+	CREATE TABLE sessions (
+		id TEXT PRIMARY KEY,
+		owner TEXT NOT NULL,
+		key TEXT NOT NULL,
+		client TEXT NOT NULL,
+		scope TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		expires_at TEXT NOT NULL,
+		last_used_at TEXT NOT NULL
+	);
+	CREATE INDEX sessions_owner ON sessions (owner);
+	CREATE TABLE session_tokens (
+		hash TEXT PRIMARY KEY,
+		session TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		expires_at TEXT NOT NULL,
+		used_at TEXT NOT NULL DEFAULT '',
+		child TEXT NOT NULL DEFAULT ''
+	);
+	CREATE INDEX session_tokens_session ON session_tokens (session);
+	CREATE TABLE rate (key TEXT NOT NULL, minute INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (key, minute));`,
 }
+
+// LegacyTokenGrace é quanto um token de antes dos escopos ainda vale depois
+// da atualização (a migração v2 grava a data).
+const LegacyTokenGrace = 7 * 24 * time.Hour
 
 // jsonFiles: o que a migração importa (caminho relativo a <data> → doc).
 // tokens.json vai para a tabela tokens.
@@ -168,8 +199,10 @@ func importTokens(tx *sql.Tx, b []byte) error {
 	if err := json.Unmarshal(b, &list); err != nil {
 		return err
 	}
+	exp := time.Now().Add(LegacyTokenGrace)
 	for _, t := range list {
-		if err := PutToken(tx, Token(t)); err != nil {
+		tok := Token{ID: t.ID, Name: t.Name, Hash: t.Hash, Owner: t.Owner, Key: t.Key, CreatedAt: t.CreatedAt, LastUsedAt: t.LastUsedAt, ExpiresAt: exp}
+		if err := PutToken(tx, tok); err != nil {
 			return err
 		}
 	}
@@ -279,6 +312,10 @@ type Token struct {
 	Key        string
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
+	// Scope é o escopo em JSON; "" = token de antes dos escopos (vale com as
+	// permissões do dono até ExpiresAt).
+	Scope     string
+	ExpiresAt time.Time
 }
 
 func PutToken(tx *sql.Tx, t Token) error {
@@ -286,21 +323,22 @@ func PutToken(tx *sql.Tx, t Token) error {
 	if t.LastUsedAt != nil {
 		last = t.LastUsedAt.UTC().Format(timeFmt)
 	}
-	_, err := tx.Exec(`INSERT INTO tokens (id, name, hash, owner, key, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, t.Hash, t.Owner, t.Key, t.CreatedAt.UTC().Format(timeFmt), last)
+	_, err := tx.Exec(`INSERT INTO tokens (id, name, hash, owner, key, created_at, last_used_at, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Name, t.Hash, t.Owner, t.Key, t.CreatedAt.UTC().Format(timeFmt), last, t.Scope, t.ExpiresAt.UTC().Format(timeFmt))
 	return err
 }
 
-const tokenCols = `id, name, hash, owner, key, created_at, last_used_at`
+const tokenCols = `id, name, hash, owner, key, created_at, last_used_at, scope, expires_at`
 
 func scanToken(sc interface{ Scan(...any) error }) (Token, error) {
 	var t Token
-	var created string
+	var created, exp string
 	var last sql.NullString
-	if err := sc.Scan(&t.ID, &t.Name, &t.Hash, &t.Owner, &t.Key, &created, &last); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.Hash, &t.Owner, &t.Key, &created, &last, &t.Scope, &exp); err != nil {
 		return t, err
 	}
 	t.CreatedAt, _ = time.Parse(timeFmt, created)
+	t.ExpiresAt, _ = time.Parse(timeFmt, exp)
 	if last.Valid {
 		l, _ := time.Parse(timeFmt, last.String)
 		t.LastUsedAt = &l
@@ -338,6 +376,9 @@ func (db *DB) TokenByHash(hash string) (Token, bool, error) {
 	}
 	return t, err == nil, err
 }
+
+// TimeFmt é o formato das datas gravadas no dokk.db.
+const TimeFmt = timeFmt
 
 // TouchToken grava o último uso.
 func (db *DB) TouchToken(id string, at time.Time) error {

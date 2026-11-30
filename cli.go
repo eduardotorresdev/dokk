@@ -42,6 +42,7 @@ type cli struct {
 	env            string            // --env: ambiente da app ("" = prod)
 	swarmRunner    swarm.Runner      // dokk certs; nil = docker de verdade
 	fs             *flag.FlagSet     // o FlagSet do comando em execução (o teste de paridade lê as flags reais)
+	cl             *client.Client    // o cliente do comando (para o aviso do token antigo)
 }
 
 type command struct {
@@ -55,16 +56,18 @@ var commands []command
 // por knownSub e o teste de paridade compara esta tabela com o texto de uso:
 // um case novo num switch que não entre aqui nunca é alcançado.
 var subcommands = map[string][]string{
-	"env":     {"list", "create", "remove"},
-	"network": {"list", "create", "remove", "connect", "disconnect"},
-	"domains": {"set"},
-	"port":    {"set", "timeout"},
-	"mounts":  {"set"},
-	"certs":   {"set", "remove", "show"},
-	"user":    {"reset-password", "reset-2fa"},
-	"proxy":   {"show", "set"},
-	"config":  {"get", "set", "unset", "list"},
-	"logs":    {"policy show", "policy set", "policy reset"},
+	"env":        {"list", "create", "remove"},
+	"network":    {"list", "create", "remove", "connect", "disconnect"},
+	"domains":    {"set"},
+	"port":       {"set", "timeout"},
+	"mounts":     {"set"},
+	"certs":      {"set", "remove", "show"},
+	"user":       {"reset-password", "reset-2fa"},
+	"proxy":      {"show", "set"},
+	"token":      {"list", "create", "revoke"},
+	"rate-limit": {"show", "set"},
+	"config":     {"get", "set", "unset", "list"},
+	"logs":       {"policy show", "policy set", "policy reset"},
 }
 
 func knownSub(cmd, sub string) bool { return slices.Contains(subcommands[cmd], sub) }
@@ -95,6 +98,8 @@ func init() {
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
 		{"user", "reset-password|reset-2fa <email> [--data <dir>]", "reset-password redefine a senha de um usuário e mostra uma senha temporária; reset-2fa apaga o 2FA dele (TOTP, chaves de segurança e códigos de recuperação). Os dois encerram as sessões e os tokens do usuário e rodam NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existem pela API nem pelo MCP)", (*cli).user},
 		{"proxy", "show [--json] · set [ip|cidr…]", "proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum", (*cli).proxy},
+		{"token", "list [--json] · create <nome> --scope read[,operate][,admin] [--apps a,b] --days 7|30|90 [--json] · revoke <id>", "tokens de API para CI (use em DOKK_TOKEN): escopo e validade obrigatórios, no máximo o que você pode; criar exige `dokk login` (um token não cria outro)", (*cli).token},
+		{"rate-limit", "show [--json] · set <n>", "requisições por minuto por token de API ou sessão do `dokk login` (só admin; padrão 300); acima, HTTP 429 com Retry-After", (*cli).rateLimit},
 		{"config", "get|set|unset builder [valor] · list [--json]", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
 		{"build-log", "<app> <id> [--env <amb>] [--json]", "log de um build", (*cli).buildLog},
 		{"mcp", "", "servidor MCP por stdio (para agentes)", nil},
@@ -136,7 +141,13 @@ func (c *cli) main(ctx context.Context, args []string) int {
 	}
 	for _, cmd := range commands {
 		if cmd.name == args[0] && cmd.run != nil {
-			return cmd.run(c, ctx, args[1:])
+			code := cmd.run(c, ctx, args[1:])
+			if c.cl != nil {
+				if w := c.cl.Warning(); w != "" {
+					c.ui().Warn("Token antigo", w)
+				}
+			}
+			return code
 		}
 	}
 	c.ui().Error("Comando desconhecido", fmt.Errorf("%q não é um comando do dokk", args[0]))
@@ -231,7 +242,8 @@ func (c *cli) connect() (*client.Client, bool) {
 		c.ui().Error("Sem login", err)
 		return nil, false
 	}
-	return cl.WithEnv(c.env), true
+	c.cl = cl.WithEnv(c.env)
+	return c.cl, true
 }
 
 // target é a app como aparece nos títulos: com o ambiente quando não é prod.

@@ -166,7 +166,7 @@ Conceitos:
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help; e "dokk user reset-password" e "dokk user reset-2fa", que só rodam no servidor).
 - Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
 - Proxy reverso: o painel só lê X-Forwarded-For/-Host/-Proto de requisições vindas de um proxy listado (proxy_show / proxy_set {trusted:[ip|cidr]}, só admin; é o mesmo que "dokk proxy"). Sem nenhum, usa o endereço da conexão e o Host. Liste só o proxy, nunca uma faixa de clientes, e só com pedido explícito do usuário.
-- Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta.
+- Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta. O token também tem um escopo (níveis read/operate/admin e apps), escolhido no login: o efetivo é escopo ∩ permissões do dono, com os mesmos 404/403. 429 = limite de requisições por minuto: espere o Retry-After. Uma linha AVISO no resultado (token antigo que vai expirar) deve ser repassada ao usuário, com a data.
 
 Fluxo de release:
 1. list_apps / app_status para achar a app e ver a imagem atual.
@@ -255,6 +255,16 @@ var mcpTools = []map[string]any{
 	}, "command")},
 	{"name": "proxy_show", "description": "Proxies reversos em que o painel confia (só admin): IPs/CIDRs de onde os cabeçalhos X-Forwarded-For/-Host/-Proto valem. Vazio = o painel ignora esses cabeçalhos e usa o endereço da conexão e o Host.", "inputSchema": schema(nil)},
 	{"name": "proxy_set", "description": "Troca a lista inteira de proxies confiáveis (só admin; lista vazia = nenhum). Ponha só o endereço do proxy reverso que fica na frente do painel: de um endereço na lista, qualquer um forja o IP do cliente, o endereço público (links, WebAuthn) e o cookie Secure. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"trusted": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os IPs ou CIDRs confiáveis, ex. [\"172.18.0.0/16\"]"}}, "trusted")},
+	{"name": "token_list", "description": "Lista os tokens de API do usuário (para CI, usados em DOKK_TOKEN): id, nome, escopo e validade. Token sem escopo é de antes da atualização e para de valer 7 dias depois dela.", "inputSchema": schema(nil)},
+	{"name": "token_create", "description": "Cria um token de API para CI (o valor aparece UMA vez, no resultado: entregue ao usuário, não guarde nem repita em outro lugar). Escopo e validade obrigatórios, no máximo o que o usuário pode; admin só para admin. Exige o login do OAuth (dokk login / tool login): com DOKK_TOKEN o painel recusa. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{
+		"name":  str("nome do token, ex. \"ci-shop\""),
+		"scope": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"read", "operate", "admin"}}, "description": "níveis: read (ver), operate (deploy, variáveis, start/stop; inclui read), admin (configuração da instalação)"},
+		"apps":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "só estas apps (omitido = todas as que o usuário enxerga)"},
+		"days":  map[string]any{"type": "integer", "enum": []int{7, 30, 90}, "description": "validade em dias: 7, 30 ou 90"},
+	}, "name", "scope", "days")},
+	{"name": "token_revoke", "description": "Revoga (apaga) um token de API do usuário pelo id (token_list). Vale na hora. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"id": str("id do token")}, "id")},
+	{"name": "rate_limit_show", "description": "Limite de requisições por minuto por token de API ou sessão do login (só admin; padrão 300). Acima dele a API responde 429 com Retry-After.", "inputSchema": schema(nil)},
+	{"name": "rate_limit_set", "description": "Troca o limite de requisições por minuto por token (só admin; de 10 a 100000). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"per_minute": map[string]any{"type": "integer", "description": "requisições por minuto por token"}}, "per_minute")},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
 	{"name": "set_port_timeout", "description": "Define o prazo que a porta do ambiente tem para abrir num deploy (padrão 30s; segundos inteiros de 5s a 300s, ex. 90s para uma JVM que demora a subir). Só o prazo: nada é reiniciado.", "inputSchema": appSchema(map[string]any{"timeout": str("prazo, ex. \"90s\" ou \"2m\"")}, "timeout")},
 	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios. Sem porta configurada, uma app com domínio recebe na 80 e o deploy reprova uma versão que não escuta nela.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
@@ -323,6 +333,10 @@ type toolArgs struct {
 	Before    string            `json:"before"`
 	MaxAge    string            `json:"max_age"`
 	MaxSize   string            `json:"max_size"`
+	Scope     []string          `json:"scope"`
+	Apps      []string          `json:"apps"`
+	Days      int               `json:"days"`
+	PerMinute int               `json:"per_minute"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -423,7 +437,19 @@ func (w *progressWriter) note(msg string) { fmt.Fprintln(w, msg) }
 // plainTerm: as mesmas tabelas da CLI, sem cor nem limite de largura.
 var plainTerm = term{}
 
-func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]any {
+func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[string]any) {
+	// Token antigo (sem escopo): o aviso do painel vai junto do resultado.
+	var used *client.Client
+	defer func() {
+		if used == nil || res == nil {
+			return
+		}
+		if w := used.Warning(); w != "" {
+			if c, ok := res["content"].([]map[string]any); ok {
+				res["content"] = append(c, map[string]any{"type": "text", "text": "AVISO: " + w})
+			}
+		}
+	}()
 	var p struct {
 		Name      string                     `json:"name"`
 		Arguments map[string]json.RawMessage `json:"arguments"`
@@ -464,6 +490,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 	s.cmu.Lock()
 	c, cerr := s.client, s.clientErr
 	s.cmu.Unlock()
+	used = c
 	if c == nil {
 		if cerr == nil {
 			cerr = client.ErrNotLoggedIn
@@ -697,6 +724,52 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		plainTerm.table(&b, []string{"", "id", "imagem", "data", "por"}, versionRows(plainTerm, l))
 		b.WriteString("\n● = atual\n")
 		return toolText(b.String(), false)
+	case "token_list":
+		l, err := c.Tokens(ctx)
+		if err != nil {
+			return toolErr("tokens", err)
+		}
+		if len(l) == 0 {
+			return toolText("Nenhum token de API.\n", false)
+		}
+		var b strings.Builder
+		for _, t := range l {
+			fmt.Fprintf(&b, "%s  %s  %s  expira %s\n", t.ID, t.Name, scopeText(t.Scope), t.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		return toolText(b.String(), false)
+	case "token_create":
+		if a.Name == "" || len(a.Scope) == 0 || a.Days == 0 {
+			return toolText("Parâmetros obrigatórios: name, scope e days.", true)
+		}
+		t, err := c.CreateToken(ctx, a.Name, client.TokenScope{Levels: a.Scope, Apps: a.Apps}, a.Days)
+		if err != nil {
+			return toolErr("criando o token", err)
+		}
+		return toolText(fmt.Sprintf("Token %s criado (%s), expira %s. Valor (aparece só agora): %s\n", t.Name, scopeText(t.Scope),
+			t.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"), t.Token), false)
+	case "token_revoke":
+		if a.ID == "" {
+			return toolText("Parâmetro obrigatório: id.", true)
+		}
+		if err := c.RevokeToken(ctx, a.ID); err != nil {
+			return toolErr("revogando o token", err)
+		}
+		return toolText("Token "+a.ID+" revogado.\n", false)
+	case "rate_limit_show", "rate_limit_set":
+		var n int
+		var err error
+		if p.Name == "rate_limit_set" {
+			if a.PerMinute == 0 {
+				return toolText("Parâmetro obrigatório: per_minute.", true)
+			}
+			n, err = c.SetRateLimit(ctx, a.PerMinute)
+		} else {
+			n, err = c.RateLimit(ctx)
+		}
+		if err != nil {
+			return toolErr("limite de requisições", err)
+		}
+		return toolText(fmt.Sprintf("limite: %d requisições por minuto por token\n", n), false)
 	case "proxy_show", "proxy_set":
 		var list []string
 		var err error

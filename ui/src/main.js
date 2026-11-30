@@ -56,7 +56,8 @@ function proxyBanner() {
         t.span({ className: "icon-dot warn" }),
         t.p({},
             t.span({ textContent: () => tr("common.proxy.banner") + " " }),
-            t.code({ textContent: () => `dokk proxy set ${me.proxyWarning}` })))
+            t.code({ textContent: () => `dokk proxy set ${me.proxyWarning}` }),
+            t.strong({ className: "proxy-caution", textContent: () => tr("common.proxy.caution", { ip: me.proxyWarning }) })))
 }
 
 const showHeader = (on) => {

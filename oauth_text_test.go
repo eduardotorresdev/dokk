@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// O consentimento do OAuth não promete "acesso total": o token tem o mesmo
-// acesso de quem autoriza (um membro só as apps dele).
+// O consentimento do OAuth não promete "acesso total": quem autoriza escolhe
+// o escopo, que nunca passa do pedido do cliente.
 func TestOAuthConsentText(t *testing.T) {
-	want := map[string]string{"en": "the same access you have", "es": "el mismo acceso que tienes", "pt-BR": "o mesmo acesso que você tem"}
+	want := map[string]string{"en": "never more", "es": "nunca más", "pt-BR": "nunca mais"}
 	for lang, phrase := range want {
 		b, err := os.ReadFile(filepath.Join("ui/src/locales", lang, "settings.js"))
 		if err != nil {

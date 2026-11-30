@@ -71,6 +71,11 @@ var cliTools = map[string]struct {
 	"build-log":          {"build_log", nil},
 	"proxy show":         {"proxy_show", nil},
 	"proxy set":          {"proxy_set", nil},
+	"token list":         {"token_list", nil},
+	"token create":       {"token_create", nil},
+	"token revoke":       {"token_revoke", nil},
+	"rate-limit show":    {"rate_limit_show", nil},
+	"rate-limit set":     {"rate_limit_set", nil},
 }
 
 // cliOnly: o que não faz sentido para um agente remoto, com o motivo. Só
@@ -99,6 +104,7 @@ var cliArgParam = map[string]string{
 	"--dir": "dir", "--notes": "notes", "--prerelease": "prerelease", "--image": "image", "--platform": "platform", "--builder": "builder",
 	"--cert": "cert_file", "--key": "key_file",
 	"[app]": "app", "--before": "before", "--max-age": "max_age", "--max-size": "max_size",
+	"<nome>": "name", "--scope": "scope", "--apps": "apps", "--days": "days", "<n>": "per_minute",
 	"--json": "", // formato de saída do terminal
 	"--data": "", // diretório de dados do servidor: só existe no modo local (dokk certs, dokk logs policy)
 }

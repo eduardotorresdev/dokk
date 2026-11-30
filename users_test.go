@@ -102,7 +102,11 @@ func (p *panel) do(who, method, path, body string) *httptest.ResponseRecorder {
 func (p *panel) token(who string) string {
 	p.t.Helper()
 	var out struct{ Token string }
-	w := p.do(who, "POST", "/api/tokens", `{"name":"ci"}`)
+	// Escopo inteiro: o efetivo é o que o dono puder (admin só para admin).
+	w := p.do(who, "POST", "/api/tokens", `{"name":"ci","scope":{"levels":["operate","admin"]},"days":30}`)
+	if w.Code == http.StatusForbidden {
+		w = p.do(who, "POST", "/api/tokens", `{"name":"ci","scope":{"levels":["operate"]},"days":30}`)
+	}
 	json.Unmarshal(w.Body.Bytes(), &out)
 	if w.Code != 200 || out.Token == "" {
 		p.t.Fatalf("token de %s = %d %s", who, w.Code, w.Body)
@@ -185,7 +189,7 @@ func TestRoutePolicyTable(t *testing.T) {
 	}
 	tokens := map[string]string{}
 	for who, u := range users {
-		_, raw, err := a.tokens.create("t", u)
+		_, raw, err := a.tokens.create("t", u, fullScope, 30)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,6 +492,9 @@ func TestTokensFollowTheOwner(t *testing.T) {
 // C27: auth.json e tokens.json do formato de um superusuário só viram
 // usuários no dokk.db; sessão e tokens antigos continuam valendo, do admin.
 func TestMigrationFromSingleSuperuser(t *testing.T) {
+	// O auth.json da fixture tem o hash com o custo de produção.
+	defer func(n int) { pbkdf2Iter = n }(pbkdf2Iter)
+	pbkdf2Iter = 600_000
 	dir := t.TempDir()
 	for _, f := range []string{"auth.json", "tokens.json"} {
 		b, err := os.ReadFile(filepath.Join("testdata", "single-user", f))

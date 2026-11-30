@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -77,7 +78,7 @@ func TestOAuthFlow(t *testing.T) {
 
 	consent := func(approve bool, c *http.Cookie, v url.Values) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]any{"client_id": v.Get("client_id"), "redirect_uri": v.Get("redirect_uri"), "code_challenge": v.Get("code_challenge"),
-			"code_challenge_method": "S256", "state": v.Get("state"), "response_type": "code", "approve": approve})
+			"code_challenge_method": "S256", "state": v.Get("state"), "response_type": "code", "approve": approve, "levels": []string{"read", "operate"}})
 		r := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(string(body)))
 		r.Header.Set("X-Dokk", "1")
 		if c != nil {
@@ -112,8 +113,12 @@ func TestOAuthFlow(t *testing.T) {
 		r := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := do(r)
-		var out map[string]string
-		json.Unmarshal(w.Body.Bytes(), &out)
+		var raw map[string]any
+		json.Unmarshal(w.Body.Bytes(), &raw)
+		out := map[string]string{}
+		for k, v := range raw {
+			out[k] = fmt.Sprint(v)
+		}
 		return w.Code, out
 	}
 
@@ -140,7 +145,8 @@ func TestOAuthFlow(t *testing.T) {
 	// Caminho feliz; reusar o code falha; o token funciona e aparece na lista.
 	code = issue()
 	c, out := exchange(code, verifier, redirect)
-	if c != 200 || out["token_type"] != "Bearer" || !strings.HasPrefix(out["access_token"], "dokk_") {
+	if c != 200 || out["token_type"] != "Bearer" || !strings.HasPrefix(out["access_token"], accessPrefix) || !strings.HasPrefix(out["refresh_token"], refreshPrefix) ||
+		out["expires_in"] != "3600" || out["scope"] != "read operate" {
 		t.Fatalf("troca = %d %v", c, out)
 	}
 	if c, out := exchange(code, verifier, redirect); c != 400 || out["error"] != "invalid_grant" {
@@ -151,8 +157,8 @@ func TestOAuthFlow(t *testing.T) {
 	if w := do(r); w.Code != 200 {
 		t.Fatalf("token OAuth = %d", w.Code)
 	}
-	if l := a.tokens.all(&a.snapshot().Users[0]); len(l) != 1 || l[0].Name != "dokk-cli (OAuth)" {
-		t.Fatalf("tokens = %+v", l)
+	if l := a.tokens.sessions(nil); len(l) != 1 || l[0].Client != "dokk-cli" || l[0].Scope.Admin || !l[0].Scope.Operate {
+		t.Fatalf("sessões = %+v", l)
 	}
 
 	// grant_type desconhecido.
