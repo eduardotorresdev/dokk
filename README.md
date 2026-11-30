@@ -325,6 +325,7 @@ Apps themselves (image, variables, domains, port, volumes, networks, port timeou
 **Backup, with the panel running.** Do not copy `dokk.db` or `logs.db` alone with `cp`: recent changes may still be in the `-wal` file. Use SQLite's own copy, which is consistent while the panel writes:
 
 ```sh
+umask 077   # sqlite3 creates the copy with the default umask (0644 otherwise)
 sqlite3 /var/lib/dokk/dokk.db ".backup '/root/dokk-$(date +%F).db'"
 sqlite3 /var/lib/dokk/dokk.db "VACUUM INTO '/root/dokk-$(date +%F).db'"   # same, compacted
 ```
