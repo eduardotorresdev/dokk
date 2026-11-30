@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -156,12 +157,14 @@ func repoSet(list []ghRepo) map[string]bool {
 	return out
 }
 
-// repoOwner: a outra app a que o repo (do GitHub) já está vinculado, ou "".
-func (g *github) repoOwner(repo, except string) string {
+// repoOwner: a outra app a que o repo (do provedor) já está vinculado, ou "".
+// O doc de vínculos é um só para GitHub e GitLab; sem provedor é GitHub.
+func (g *github) repoOwner(provider, repo, except string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for app, l := range g.links {
-		if app != except && (l.Provider == "" || l.Provider == providerGitHub) && strings.EqualFold(l.Repo, repo) {
+		lp := cmp.Or(l.Provider, providerGitHub)
+		if app != except && lp == provider && strings.EqualFold(l.Repo, repo) {
 			return app
 		}
 	}
@@ -298,7 +301,7 @@ func connectRoutes(mux *http.ServeMux, m *manifestFlow, appExists func(context.C
 			if fl.before[strings.ToLower(x.FullName)] {
 				continue
 			}
-			if g.repoOwner(x.FullName, fl.app) != "" { // já é de outra app: não vincula sozinho
+			if g.repoOwner(providerGitHub, x.FullName, fl.app) != "" { // já é de outra app: não vincula sozinho
 				taken = true
 				continue
 			}
@@ -348,7 +351,7 @@ func connectRoutes(mux *http.ServeMux, m *manifestFlow, appExists func(context.C
 		}
 		// Um repo de outra app só com force, e force é do admin: quem opera X
 		// não toma o repo de Y (e não descobre o nome de Y se não o enxerga).
-		if other := g.repoOwner(repo, name); other != "" {
+		if other := g.repoOwner(providerGitHub, repo, name); other != "" {
 			u := userOf(r)
 			switch {
 			case body.Force && !u.admin():

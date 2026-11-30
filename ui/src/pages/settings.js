@@ -891,7 +891,16 @@ export function appRepoCard(name, env, outcome) {
             ui.error = err.message
         } finally { ui.busy = false }
     }
-    const save = (e) => { e.preventDefault(); run(() => api("PUT", base, { provider: ui.provider, repo: ui.input.trim(), tagFormat: ui.formatInput.trim() })) }
+    // Um repo que já é de outra app volta 409 com o nome dela: pergunta antes de
+    // reenviar com force (o admin pode, de propósito).
+    const save = (e) => {
+        e.preventDefault()
+        const put = (force) => api("PUT", base, { provider: ui.provider, repo: ui.input.trim(), tagFormat: ui.formatInput.trim(), ...(force ? { force: true } : {}) })
+        run(() => put(false).catch(async (err) => {
+            if (err.status !== 409 || !await confirmDialog({ title: tr("settings.appRepo.force.title"), text: err.message, confirm: tr("settings.appRepo.force.confirm") })) throw err
+            return put(true)
+        }))
+    }
     const formatOK = () => (ui.formatInput.trim().match(/\{version\}/g) || []).length === 1
     const dirty = () => ui.input.trim() !== (ui.repo || "") || ui.provider !== (ui.linkedProvider || ui.provider) || (!!ui.input.trim() && ui.formatInput.trim() !== ui.format)
     const unlink = () => run(() => api("DELETE", base))

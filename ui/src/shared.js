@@ -66,7 +66,7 @@ export async function api(method, path, body) {
         body: body ? JSON.stringify(body) : undefined,
     })
     const out = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(out.error || res.statusText)
+    if (!res.ok) throw Object.assign(new Error(out.error || res.statusText), { status: res.status })
     return out
 }
 

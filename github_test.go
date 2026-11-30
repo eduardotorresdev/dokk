@@ -208,6 +208,22 @@ func TestGitHubReleases(t *testing.T) {
 	if c := do("PUT", "/api/apps/api/github", `{"repo":"../etc"}`).Code; c != 400 {
 		t.Fatalf("repo inválido = %d", c)
 	}
+	// 7b: um repo que já é de outra app (web) é recusado também pela rota de admin;
+	// com force explícito vincula (e o doc é um só: vale para o GitLab).
+	if w := do("PUT", "/api/apps/api/github", `{"repo":"ACME/web"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "(web)") {
+		t.Fatalf("repo de outra app = %d %s", w.Code, w.Body)
+	}
+	if w := do("PUT", "/api/apps/api/repo", `{"provider":"github","repo":"acme/web","force":true}`); w.Code != 200 {
+		t.Fatalf("com force = %d %s", w.Code, w.Body)
+	}
+	if g.link("api").Repo != "acme/web" || g.repoOwner(providerGitHub, "acme/web", "web") != "api" || g.repoOwner(providerGitLab, "acme/web", "web") != "" {
+		t.Fatalf("vínculos = %+v", g.links)
+	}
+	g.setLink("lab", providerGitLab, "grp/proj", "")
+	if g.repoOwner(providerGitLab, "GRP/proj", "x") != "lab" || g.repoOwner(providerGitHub, "grp/proj", "x") != "" {
+		t.Fatal("o mesmo repo em outro provedor não conflita; no mesmo, sim")
+	}
+	g.setLink("lab", "", "", "")
 	do("PUT", "/api/apps/api/github", `{"repo":"acme/other"}`)
 	if w := do("GET", "/api/apps/api/github", ""); !strings.Contains(w.Body.String(), `"installed":false`) {
 		t.Fatalf("não instalada = %s", w.Body)

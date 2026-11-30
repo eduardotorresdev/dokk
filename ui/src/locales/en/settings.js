@@ -102,6 +102,8 @@ export default {
     "settings.appRepo.format.label": "Tag format",
     "settings.appRepo.format.next": "next: {tag}",
     "settings.appRepo.format.invalid": "Use exactly one {version}, e.g. v{version} or back@{version}.",
+    "settings.appRepo.force.title": "Link it anyway?",
+    "settings.appRepo.force.confirm": "Link anyway",
     "settings.appRepo.save": "Link",
     "settings.appRepo.busy": "Linking…",
     "settings.appRepo.unlink": "Unlink",

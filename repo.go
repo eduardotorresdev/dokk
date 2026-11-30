@@ -185,6 +185,7 @@ func repoRoutes(mux *http.ServeMux, p providers, appExists func(context.Context,
 			Provider  string  `json:"provider"`
 			Repo      string  `json:"repo"`
 			TagFormat *string `json:"tagFormat"`
+			Force     bool    `json:"force"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 		cur := p.links.link(name)
@@ -202,6 +203,12 @@ func repoRoutes(mux *http.ServeMux, p providers, appExists func(context.Context,
 		repo, valid := p.normalizeRepo(provider, body.Repo)
 		if !valid {
 			writeError(w, r, http.StatusBadRequest, "err.invalidRepo")
+			return
+		}
+		// Um repo que já é de outra app só com force explícito (a rota é de admin,
+		// que vê todas as apps, então o nome da outra vai na mensagem).
+		if other := p.links.repoOwner(provider, repo, name); other != "" && !body.Force {
+			writeError(w, r, http.StatusConflict, "err.repoLinked", repo, other)
 			return
 		}
 		format := cur.TagFormat
