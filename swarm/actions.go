@@ -417,7 +417,13 @@ func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) (port int, expl
 	if nets, err := c.caddyNetworks(ctx); err != nil || !nets[r.Network()] {
 		return 0, false
 	}
-	if port, _ = strconv.Atoi(sp.Labels[LabelPort]); port > 0 {
+	return proxyPort(sp.Labels)
+}
+
+// proxyPort: a porta para onde o Caddyfile manda o tráfego (a configurada,
+// ou a padrão); explicit = configurada.
+func proxyPort(labels map[string]string) (port int, explicit bool) {
+	if port, _ = strconv.Atoi(labels[LabelPort]); port > 0 {
 		return port, true
 	}
 	port, _ = strconv.Atoi(defaultPort)

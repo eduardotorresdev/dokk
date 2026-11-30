@@ -193,7 +193,8 @@ func (c *Client) recoverRoute(ctx context.Context, svc string) {
 		}
 	}
 	r := Ref{App: s.Spec.Labels[LabelApp], Env: s.Spec.Labels[LabelEnv]}
-	if port, _ := strconv.Atoi(s.Spec.Labels[LabelPort]); port > 0 && s.replicas() > 0 {
+	if port, _ := proxyPort(s.Spec.Labels); s.replicas() > 0 {
+		// A mesma porta com que a rota foi feita (a configurada ou a padrão).
 		c.ProbePort(ctx, svc, port, probeWindow(s.Spec.Labels))
 	}
 	if ctx.Err() != nil {

@@ -365,13 +365,26 @@ func TestCandidateRoutedDuringSwap(t *testing.T) {
 // atualização e a porta do serviço abre, e só então ele sai. Os outros saem
 // na hora, e uma ação no ambiente espera essa volta.
 func TestCleanCandidatesRecoversRoute(t *testing.T) {
+	for _, port := range []string{"8080", ""} {
+		t.Run("porta "+port, func(t *testing.T) { recoversRoute(t, port) })
+	}
+}
+
+// recoversRoute: port "" = sem porta configurada (o Caddy usa a 80).
+func recoversRoute(t *testing.T, port string) {
 	c, s, r := candidateFixture(t, "")
 	must(t, c.route(r, candidateName(r)))
 	c.routes = nil // processo novo
 	s.rules["docker service ls --filter label=dokk.candidate"] = "c1 web-prod_candidate\nc2 old-prod_candidate\n"
 	s.rules["docker service ls -q --filter label=dokk.candidate=web-prod"] = "c1\n"
 	updating := mkService(r, nil)
-	updating.Spec.Labels[LabelPort] = "8080"
+	if port != "" {
+		updating.Spec.Labels[LabelPort] = port
+	}
+	done := replicated(mkService(r, nil), 1)
+	if port != "" {
+		done.Spec.Labels[LabelPort] = port
+	}
 	updating.UpdateStatus = &struct {
 		State     string
 		StartedAt *time.Time
@@ -391,8 +404,9 @@ func TestCleanCandidatesRecoversRoute(t *testing.T) {
 				order = append(order, "updating:"+route())
 				return "[" + mustJSON(t, updating) + "]", nil
 			}
+			return "[" + mustJSON(t, done) + "]", nil
 		case strings.HasPrefix(cmd, "exec dokk-caddy nc"):
-			order = append(order, "probe:"+route())
+			order = append(order, "probe "+args[len(args)-1]+":"+route())
 		case strings.HasPrefix(cmd, "service rm"):
 			order = append(order, "rm "+strings.Join(args[2:], " ")+":"+route())
 		}
@@ -400,7 +414,7 @@ func TestCleanCandidatesRecoversRoute(t *testing.T) {
 	})
 	must(t, c.CleanCandidates(context.Background()))
 	must(t, c.waitRecovery(context.Background(), r))
-	want := []string{"rm c2:web-prod_candidate", "updating:web-prod_candidate", "updating:web-prod_candidate", "probe:web-prod_candidate", "rm c1:web-prod"}
+	want := []string{"rm c2:web-prod_candidate", "updating:web-prod_candidate", "updating:web-prod_candidate", "probe " + cmpOr(port, "80") + ":web-prod_candidate", "rm c1:web-prod"}
 	if strings.Join(order, ",") != strings.Join(want, ",") {
 		t.Fatalf("ordem = %v", order)
 	}
@@ -510,4 +524,11 @@ func TestCandidateDefaultPort(t *testing.T) {
 			}
 		})
 	}
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
