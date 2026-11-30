@@ -570,6 +570,12 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			err := client.SetDomains(r.Context(), app.Ref(), body.Domains)
 			// Coleta agora: a UI relê a app logo depois de salvar.
 			monitor.Refresh(r.Context())
+			// O dono do domínio só é dito a quem enxerga aquela app (C24).
+			var inUse *swarm.DomainInUseError
+			if errors.As(err, &inUse) && users.identify(r).level(inUse.App) == "" {
+				writeError(w, r, http.StatusConflict, "err.domainTaken", inUse.Domain)
+				return
+			}
 			if err != nil {
 				writeErr(w, r, err)
 				return

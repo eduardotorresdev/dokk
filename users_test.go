@@ -246,7 +246,7 @@ func TestMemberSeesOnlyGrantedApps(t *testing.T) {
 	p := newPanel(t)
 	// "db" existe e usa a mesma rede de web-qa; web referencia db nas variáveis.
 	p.run.mu.Lock()
-	db := strings.NewReplacer("web", "db", `"WHO=qa"`, `"X=1"`).Replace(svc("qa", "n1"))
+	db := strings.NewReplacer("web", "db", `"WHO=qa"`, `"X=1"`, `"dokk.image"`, `"dokk.domains":"db.example.com","dokk.image"`).Replace(svc("qa", "n1"))
 	webQA := strings.Replace(svc("qa", "n1"), `"WHO=qa"`, `"WHO=qa","DB_HOST=db-qa"`, 1)
 	p.run.rules["docker service ls"] = "web-prod 1/1\nweb-qa 1/1\ndb-qa 1/1\n"
 	p.run.rules["docker service inspect web-prod web-qa db-qa"] = "[" + svc("prod", "") + "," + webQA + "," + db + "]"
@@ -256,6 +256,14 @@ func TestMemberSeesOnlyGrantedApps(t *testing.T) {
 	// Salvar domínios recoleta; os detalhes (vínculos) vêm logo depois.
 	if w := p.do("admin", "PUT", "/api/apps/web/domains?env=qa", `{"domains":[]}`); w.Code != 200 {
 		t.Fatalf("domains = %d %s", w.Code, w.Body)
+	}
+	// Domínio de uma app que o membro não enxerga: 409 sem o nome dela; o
+	// admin vê de quem é.
+	if w := p.do("operator", "PUT", "/api/apps/web/domains?env=qa", `{"domains":["db.example.com"]}`); w.Code != 409 || strings.Contains(w.Body.String(), "db/") || !strings.Contains(w.Body.String(), "db.example.com") {
+		t.Errorf("domínio alheio para o membro = %d %s", w.Code, w.Body)
+	}
+	if w := p.do("admin", "PUT", "/api/apps/web/domains?env=qa", `{"domains":["db.example.com"]}`); w.Code != 409 || !strings.Contains(w.Body.String(), "db/qa") {
+		t.Errorf("domínio alheio para o admin = %d %s", w.Code, w.Body)
 	}
 	for i := 0; i < 500 && !strings.Contains(p.do("admin", "GET", "/api/apps/web?env=qa", "").Body.String(), `"services":[{"app":"db"`); i++ {
 		time.Sleep(10 * time.Millisecond)
