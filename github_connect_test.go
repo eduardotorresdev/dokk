@@ -264,6 +264,38 @@ func TestGitHubConnectFlow(t *testing.T) {
 	if w := do("POST", "/api/apps/web/github/link", `{"repo":"https://github.com/acme/web.git"}`, operator); w.Code != 200 || linked("web") != "acme/web" {
 		t.Errorf("operador vinculando = %d %s", w.Code, w.Body)
 	}
+	// 7b: um repo que já é de OUTRA app é recusado (409); quem não vê a outra
+	// app não descobre o nome dela; force é só do admin.
+	g.setLink("blog", "", "acme/web", "")
+	g.setLink("web", "", "", "")
+	w = do("POST", "/api/apps/web/github/link", `{"repo":"acme/web"}`, operator)
+	if w.Code != 409 || strings.Contains(w.Body.String(), "blog") || linked("web") != "" {
+		t.Errorf("repo de outra app (operador não vê blog) = %d %s", w.Code, w.Body)
+	}
+	if w := do("POST", "/api/apps/web/github/link", `{"repo":"acme/web","force":true}`, operator); w.Code != 403 || linked("web") != "" {
+		t.Errorf("force de operador = %d", w.Code)
+	}
+	if w := do("POST", "/api/apps/web/github/link", `{"repo":"ACME/Web"}`, admin); w.Code != 409 || !strings.Contains(w.Body.String(), "blog") {
+		t.Errorf("admin sem force = %d %s (vê o nome)", w.Code, w.Body)
+	}
+	if w := do("POST", "/api/apps/web/github/link", `{"repo":"acme/web","force":true}`, admin); w.Code != 200 || linked("web") != "acme/web" {
+		t.Errorf("admin com force = %d %s", w.Code, w.Body)
+	}
+	// Reabrir o vínculo da própria app não é conflito (sem outra app no mesmo repo).
+	g.setLink("blog", "", "", "")
+	if w := do("POST", "/api/apps/web/github/link", `{"repo":"acme/web"}`, operator); w.Code != 200 {
+		t.Errorf("a própria app = %d", w.Code)
+	}
+	// Na volta do GitHub, o repo novo que já é de outra app não é vinculado sozinho.
+	g.setLink("web", "", "", "")
+	g.setLink("blog", "", "acme/web", "")
+	g.now = time.Now
+	setRepos("acme/old")
+	start(operator, "web")
+	setRepos("acme/old", "acme/web")
+	if l := loc(do("GET", "/github/installed?installation_id=1", "", operator)); l != "/apps/web?env=qa&github=taken" || linked("web") != "" {
+		t.Errorf("repo novo já de outra app = %s", l)
+	}
 	// O state expira em 10 minutos.
 	state, _ = start(operator, "web")
 	now := time.Now()

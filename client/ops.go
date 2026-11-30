@@ -171,16 +171,6 @@ func (c *Client) Tokens(ctx context.Context) ([]APIToken, error) {
 	return out, err
 }
 
-// CreateToken cria um token com escopo e validade (7, 30 ou 90 dias).
-func (c *Client) CreateToken(ctx context.Context, name string, scope TokenScope, days int) (APIToken, error) {
-	var out APIToken
-	data, err := c.Do(ctx, http.MethodPost, "/api/tokens", map[string]any{"name": name, "scope": scope, "days": days})
-	if err == nil {
-		err = json.Unmarshal(data, &out)
-	}
-	return out, err
-}
-
 // RevokeToken apaga um token do usuário.
 func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	_, err := c.Do(ctx, http.MethodDelete, "/api/tokens/"+url.PathEscape(id), nil)

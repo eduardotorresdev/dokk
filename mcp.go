@@ -166,7 +166,7 @@ Conceitos:
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help; e "dokk user reset-password" e "dokk user reset-2fa", que só rodam no servidor).
 - Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
 - Proxy reverso: o painel só lê X-Forwarded-For/-Host/-Proto de requisições vindas de um proxy listado (proxy_show / proxy_set {trusted:[ip|cidr]}, só admin; é o mesmo que "dokk proxy"). Sem nenhum, usa o endereço da conexão e o Host. Liste só o proxy, nunca uma faixa de clientes, e só com pedido explícito do usuário.
-- Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta. O token também tem um escopo (níveis read/operate/admin e apps), escolhido no login: o efetivo é escopo ∩ permissões do dono, com os mesmos 404/403. 429 = limite de requisições por minuto: espere o Retry-After. Uma linha AVISO no resultado (token antigo que vai expirar) deve ser repassada ao usuário, com a data.
+- Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta. O token também tem um escopo (níveis read/operate/admin e apps), escolhido no login: o efetivo é escopo ∩ permissões do dono, com os mesmos 404/403. 429 = limite de requisições por minuto: espere o Retry-After. Uma linha AVISO no resultado (token antigo que vai expirar) deve ser repassada ao usuário, com a data. Tokens de API manuais (para CI) não podem ser criados por aqui nem pela CLI: só o usuário os cria no painel, em Configurações → Tokens de API (exceção de propósito à paridade); se ele pedir um, diga onde. Listar e revogar tokens vale pelas tools token_list/token_revoke. GET /api/session mostra o escopo e o papel já cortados por ele.
 
 Fluxo de release:
 1. list_apps / app_status para achar a app e ver a imagem atual.
@@ -256,14 +256,8 @@ var mcpTools = []map[string]any{
 	{"name": "proxy_show", "description": "Proxies reversos em que o painel confia (só admin): IPs/CIDRs de onde os cabeçalhos X-Forwarded-For/-Host/-Proto valem. Vazio = o painel ignora esses cabeçalhos e usa o endereço da conexão e o Host.", "inputSchema": schema(nil)},
 	{"name": "proxy_set", "description": "Troca a lista inteira de proxies confiáveis (só admin; lista vazia = nenhum). Ponha só o endereço do proxy reverso que fica na frente do painel: de um endereço na lista, qualquer um forja o IP do cliente, o endereço público (links, WebAuthn) e o cookie Secure. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"trusted": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os IPs ou CIDRs confiáveis, ex. [\"172.18.0.0/16\"]"}}, "trusted")},
 	{"name": "token_list", "description": "Lista os tokens de API do usuário (para CI, usados em DOKK_TOKEN): id, nome, escopo e validade. Token sem escopo é de antes da atualização e para de valer 7 dias depois dela.", "inputSchema": schema(nil)},
-	{"name": "token_create", "description": "Cria um token de API para CI (o valor aparece UMA vez, no resultado: entregue ao usuário, não guarde nem repita em outro lugar). Escopo e validade obrigatórios, no máximo o que o usuário pode; admin só para admin. Exige o login do OAuth (dokk login / tool login): com DOKK_TOKEN o painel recusa. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{
-		"name":  str("nome do token, ex. \"ci-shop\""),
-		"scope": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"read", "operate", "admin"}}, "description": "níveis: read (ver), operate (deploy, variáveis, start/stop; inclui read), admin (configuração da instalação)"},
-		"apps":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "só estas apps (omitido = todas as que o usuário enxerga)"},
-		"days":  map[string]any{"type": "integer", "enum": []int{7, 30, 90}, "description": "validade em dias: 7, 30 ou 90"},
-	}, "name", "scope", "days")},
 	{"name": "token_revoke", "description": "Revoga (apaga) um token de API do usuário pelo id (token_list). Vale na hora. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"id": str("id do token")}, "id")},
-	{"name": "github_link", "description": "Vincula a app a um repositório do GitHub (owner/repo) que a GitHub App já enxerga (basta operar a app). Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório: peça ao usuário para abri-lo (ou para usar o botão \"Conectar GitHub\" da app no painel) e tente de novo.", "inputSchema": appSchema(map[string]any{"repo": str("owner/repo")}, "repo")},
+	{"name": "github_link", "description": "Vincula a app a um repositório do GitHub (owner/repo) que a GitHub App já enxerga (basta operar a app). Um repositório que já é de outra app dá 409 (só admin força, force:true). Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório: peça ao usuário para abri-lo (ou para usar o botão \"Conectar GitHub\" da app no painel) e tente de novo.", "inputSchema": appSchema(map[string]any{"repo": str("owner/repo"), "force": map[string]any{"type": "boolean", "description": "só admin: vincular mesmo que o repositório já seja de outra app (sem isso, 409)"}}, "repo")},
 	{"name": "rate_limit_show", "description": "Limite de requisições por minuto por token de API ou sessão do login (só admin; padrão 300). Acima dele a API responde 429 com Retry-After.", "inputSchema": schema(nil)},
 	{"name": "rate_limit_set", "description": "Troca o limite de requisições por minuto por token (só admin; de 10 a 100000). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"per_minute": map[string]any{"type": "integer", "description": "requisições por minuto por token"}}, "per_minute")},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
@@ -334,11 +328,9 @@ type toolArgs struct {
 	Before    string            `json:"before"`
 	MaxAge    string            `json:"max_age"`
 	MaxSize   string            `json:"max_size"`
-	Scope     []string          `json:"scope"`
-	Apps      []string          `json:"apps"`
-	Days      int               `json:"days"`
 	PerMinute int               `json:"per_minute"`
 	Repo      string            `json:"repo"`
+	Force     bool              `json:"force"`
 }
 
 // commandArgv aceita "ls -la" (via sh -c) ou ["ls","-la"].
@@ -739,16 +731,6 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 			fmt.Fprintf(&b, "%s  %s  %s  expira %s\n", t.ID, t.Name, scopeText(t.Scope), t.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
 		}
 		return toolText(b.String(), false)
-	case "token_create":
-		if a.Name == "" || len(a.Scope) == 0 || a.Days == 0 {
-			return toolText("Parâmetros obrigatórios: name, scope e days.", true)
-		}
-		t, err := c.CreateToken(ctx, a.Name, client.TokenScope{Levels: a.Scope, Apps: a.Apps}, a.Days)
-		if err != nil {
-			return toolErr("criando o token", err)
-		}
-		return toolText(fmt.Sprintf("Token %s criado (%s), expira %s. Valor (aparece só agora): %s\n", t.Name, scopeText(t.Scope),
-			t.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"), t.Token), false)
 	case "token_revoke":
 		if a.ID == "" {
 			return toolText("Parâmetro obrigatório: id.", true)
@@ -761,7 +743,7 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 		if a.App == "" || a.Repo == "" {
 			return toolText("Parâmetros obrigatórios: app e repo.", true)
 		}
-		l, err := c.LinkGitHub(ctx, a.App, a.Repo)
+		l, err := c.LinkGitHub(ctx, a.App, a.Repo, a.Force)
 		if err != nil {
 			return toolErr("vinculando o repositório", err)
 		}

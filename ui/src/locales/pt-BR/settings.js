@@ -88,6 +88,7 @@ export default {
     "settings.connect.linked": "Vinculada a {repo}",
     "settings.connect.current": "As releases são etiquetadas em {repo}.",
     "settings.connect.none": "Nenhum repositório novo foi liberado. Escolha um dos que já estão disponíveis ou tente de novo.",
+    "settings.connect.taken": "Esses repositórios já estão vinculados a outras apps, então nenhum foi vinculado aqui.",
     "settings.connect.pending": "A instalação espera a aprovação de um dono da organização.",
     "settings.connect.error": "Não deu para terminar a conexão com o GitHub. Tente de novo.",
     "settings.connect.state": "O link da conexão com o GitHub expirou ou já foi usado. Tente de novo.",

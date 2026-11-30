@@ -76,7 +76,7 @@ func TestMCPHandshakeAndList(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_apps,create_app,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,logs_policy_show,logs_policy_set,logs_policy_reset,start_app,stop_app,restart_app,exec,proxy_show,proxy_set,token_list,token_create,token_revoke,github_link,rate_limit_show,rate_limit_set,set_domains,set_port_timeout,set_port,set_mounts,set_cert,remove_cert,show_cert,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
+	if strings.Join(names, ",") != "list_apps,create_app,app_status,list_releases,list_versions,create_release,install_release,rollback_release,build_log,app_logs,logs_policy_show,logs_policy_set,logs_policy_reset,start_app,stop_app,restart_app,exec,proxy_show,proxy_set,token_list,token_revoke,github_link,rate_limit_show,rate_limit_set,set_domains,set_port_timeout,set_port,set_mounts,set_cert,remove_cert,show_cert,list_envs,create_env,remove_env,list_networks,create_network,remove_network,connect_network,disconnect_network,config,login" {
 		t.Errorf("tools = %v", names)
 	}
 	if byID(msgs, 3)["error"] == nil {

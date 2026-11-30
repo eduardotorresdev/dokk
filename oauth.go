@@ -267,12 +267,14 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 
 	mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		fail := func(code int, e, desc string) {
-			writeJSON(w, code, map[string]string{"error": e, "error_description": desc})
+		// error é o código padrão do OAuth; error_description segue o idioma
+		// pedido (inglês sem Accept-Language), como as outras mensagens da API.
+		fail := func(code int, e, key string) {
+			writeJSON(w, code, map[string]string{"error": e, "error_description": msg(r, key)})
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 		if err := r.ParseForm(); err != nil {
-			fail(400, "invalid_request", "corpo inválido")
+			fail(400, "invalid_request", "err.oauthBody")
 			return
 		}
 		f := r.PostForm
@@ -284,7 +286,7 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 		case "authorization_code":
 		case "refresh_token":
 			if f.Get("refresh_token") == "" || f.Get("client_id") == "" {
-				fail(400, "invalid_request", "refresh_token e client_id são obrigatórios")
+				fail(400, "invalid_request", "err.oauthRefreshParams")
 				return
 			}
 			p, err := a.tokens.refresh(f.Get("refresh_token"), f.Get("client_id"), func(se session) bool {
@@ -292,46 +294,48 @@ func oauthRoutes(mux *http.ServeMux, a *auth, ui http.Handler) *oauthServer {
 				return u != nil && se.Key == keyPrint(u) && !a.mustEnroll(u)
 			})
 			switch {
-			case errors.Is(err, errRefreshInvalid), errors.Is(err, errRefreshReused):
-				fail(400, "invalid_grant", err.Error())
+			case errors.Is(err, errRefreshInvalid):
+				fail(400, "invalid_grant", "err.oauthRefreshInvalid")
+			case errors.Is(err, errRefreshReused):
+				fail(400, "invalid_grant", "err.oauthRefreshReused")
 			case err != nil:
-				fail(500, "server_error", err.Error())
+				fail(500, "server_error", "err.oauthServer")
 			default:
 				pair(p)
 			}
 			return
 		default:
-			fail(400, "unsupported_grant_type", "use authorization_code ou refresh_token")
+			fail(400, "unsupported_grant_type", "err.oauthGrantType")
 			return
 		}
 		code, verifier := f.Get("code"), f.Get("code_verifier")
 		if code == "" || f.Get("client_id") == "" || f.Get("redirect_uri") == "" || !verifierRe.MatchString(verifier) {
-			fail(400, "invalid_request", "code, client_id, redirect_uri e code_verifier são obrigatórios")
+			fail(400, "invalid_request", "err.oauthCodeParams")
 			return
 		}
 		c, ok := o.takeCode(code)
 		if !ok {
-			fail(400, "invalid_grant", "code inválido, expirado ou já usado")
+			fail(400, "invalid_grant", "err.oauthCode")
 			return
 		}
 		sum := sha256.Sum256([]byte(verifier))
 		computed := base64.RawURLEncoding.EncodeToString(sum[:])
 		if c.clientID != f.Get("client_id") || c.redirect != f.Get("redirect_uri") || subtle.ConstantTimeCompare([]byte(computed), []byte(c.challenge)) != 1 {
-			fail(400, "invalid_grant", "client_id, redirect_uri ou code_verifier não conferem")
+			fail(400, "invalid_grant", "err.oauthMismatch")
 			return
 		}
 		// O dono pode ter sido removido entre o consentimento e a troca.
 		owner := a.byID(c.owner)
 		if owner == nil {
-			fail(400, "invalid_grant", "code inválido, expirado ou já usado")
+			fail(400, "invalid_grant", "err.oauthCode")
 			return
 		}
 		p, err := a.tokens.newSession(owner, c.clientID, c.scope)
 		switch {
 		case errors.Is(err, errTooManySessions):
-			fail(400, "invalid_request", err.Error())
+			fail(400, "invalid_request", "err.oauthTooManySessions")
 		case err != nil:
-			fail(500, "server_error", err.Error())
+			fail(500, "server_error", "err.oauthServer")
 		default:
 			pair(p)
 		}

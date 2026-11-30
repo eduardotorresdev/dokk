@@ -204,12 +204,42 @@ func (a *auth) startSession(w http.ResponseWriter, r *http.Request, u *user) {
 // nível em cada app liberada (admin não precisa: pode tudo).
 func userJSON(u *user) map[string]any {
 	apps := map[string]string{}
-	if !u.admin() {
-		for k, v := range u.Grants {
-			apps[k] = v
+	out := map[string]any{"id": u.ID, "name": u.Name, "email": u.Email, "role": u.Role, "apps": apps}
+	if u.scope == nil {
+		if !u.admin() {
+			for k, v := range u.Grants {
+				apps[k] = v
+			}
+		}
+		return out
+	}
+	// Vindo de um token ou sessão do OAuth: o que vale é o escopo ∩ o dono, e é
+	// isso que o agente vê (o papel e os níveis já cortados, mais o escopo).
+	// "*" = toda app (escopo sem lista de apps, de um dono admin).
+	out["scope"] = u.scope
+	if u.admin() {
+		out["role"] = roleAdmin
+		return out
+	}
+	out["role"] = roleMember
+	names := map[string]bool{}
+	for k := range u.Grants {
+		names[k] = true
+	}
+	for _, k := range u.scope.Apps {
+		names[k] = true
+	}
+	for k := range names {
+		if l := u.level(k); l != "" {
+			apps[k] = l
 		}
 	}
-	return map[string]any{"id": u.ID, "name": u.Name, "email": u.Email, "role": u.Role, "apps": apps}
+	if u.Role == roleAdmin && u.scope.Apps == nil {
+		if l := u.level("*"); l != "" {
+			apps["*"] = l
+		}
+	}
+	return out
 }
 
 // validAccount confere e-mail e senha de uma conta nova; "" = ok.

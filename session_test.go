@@ -245,14 +245,14 @@ func TestLegacyToken(t *testing.T) {
 	}
 	p.a.tokens.now = func() time.Time { return exp.Add(time.Second) }
 	w = p.do(raw, "GET", "/api/apps", "")
-	if w.Code != 401 || !strings.Contains(w.Body.String(), "dokk token create") || !strings.Contains(w.Body.String(), "dokk login") {
+	if w.Code != 401 || !strings.Contains(w.Body.String(), "API tokens") || !strings.Contains(w.Body.String(), "dokk login") {
 		t.Fatalf("vencido = %d %s", w.Code, w.Body)
 	}
 	// Token manual vencido também explica.
 	p.a.tokens.now = time.Now
 	manual := p.token("admin")
 	p.a.tokens.now = func() time.Time { return time.Now().Add(31 * 24 * time.Hour) }
-	if w := p.do(manual, "GET", "/api/apps", ""); w.Code != 401 || !strings.Contains(w.Body.String(), "dokk token create") {
+	if w := p.do(manual, "GET", "/api/apps", ""); w.Code != 401 || !strings.Contains(w.Body.String(), "API tokens") {
 		t.Fatalf("manual vencido = %d %s", w.Code, w.Body)
 	}
 }

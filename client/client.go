@@ -328,9 +328,10 @@ type RepoLink struct {
 
 // LinkGitHub vincula a app a um repositório que a GitHub App já enxerga
 // (POST /api/apps/{name}/github/link): operar a app basta.
-func (c *Client) LinkGitHub(ctx context.Context, name, repo string) (RepoLink, error) {
+// force (só admin) vincula mesmo um repo que já é de outra app.
+func (c *Client) LinkGitHub(ctx context.Context, name, repo string, force bool) (RepoLink, error) {
 	var l RepoLink
-	data, err := c.Do(ctx, http.MethodPost, "/api/apps/"+url.PathEscape(name)+"/github/link", map[string]string{"repo": repo})
+	data, err := c.Do(ctx, http.MethodPost, "/api/apps/"+url.PathEscape(name)+"/github/link", map[string]any{"repo": repo, "force": force})
 	if err == nil {
 		err = json.Unmarshal(data, &l)
 	}

@@ -88,6 +88,7 @@ export default {
     "settings.connect.linked": "Linked to {repo}",
     "settings.connect.current": "Releases are tagged in {repo}.",
     "settings.connect.none": "No new repository was granted. Pick one of the repositories already available, or try again.",
+    "settings.connect.taken": "Those repositories are already linked to other apps, so none was linked here.",
     "settings.connect.pending": "The installation is waiting for an organization owner to approve it.",
     "settings.connect.error": "Could not finish the GitHub connection. Try again.",
     "settings.connect.state": "The GitHub connection link expired or was already used. Try again.",

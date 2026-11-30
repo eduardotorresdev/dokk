@@ -20,8 +20,8 @@ import (
 // mandadas como "Authorization: Bearer …". No dokk.db fica só o sha256 de
 // cada uma; o valor em claro aparece uma única vez, na criação.
 //
-//   - Token manual (dokk_…): criado em Configurações, `dokk token create` ou
-//     pelo MCP, com escopo e validade (7, 30 ou 90 dias) obrigatórios.
+//   - Token manual (dokk_…): criado só em Configurações (sessão do navegador),
+//     com escopo e validade (7, 30 ou 90 dias) obrigatórios.
 //   - Sessão do OAuth (um `dokk login`): access token de 1 h (dokk_at_…) e
 //     refresh rotativo de uso único (dokk_rt_…). A sessão vale no máximo
 //     sessionMaxAge desde o login e cai com sessionIdle sem uso.
@@ -538,9 +538,10 @@ func tokenView(t apiToken) tokenJSON {
 	return tokenJSON{t.ID, t.Name, t.CreatedAt, t.LastUsedAt, t.ExpiresAt, sc, sc == nil}
 }
 
-// canMint: tokens manuais nascem (e tokens e sessões são revogados) pela
-// sessão do navegador ou por um login do OAuth, nunca por outro token manual:
-// um token de CI não se renova sozinho nem derruba as credenciais do dono.
+// canMint: tokens e sessões são revogados pela sessão do navegador ou por um
+// login do OAuth, nunca por um token manual: um token de CI não derruba as
+// credenciais do dono. Criar é só do navegador (POST /api/tokens): um access
+// token de 1 h vazado não pode virar uma credencial de 90 dias.
 func canMint(u *user) bool { return u.cred == nil || u.cred.session }
 
 func tokenRoutes(mux *http.ServeMux, a *auth, s *tokenStore) {
@@ -556,8 +557,8 @@ func tokenRoutes(mux *http.ServeMux, a *auth, s *tokenStore) {
 
 	mux.HandleFunc("POST /api/tokens", func(w http.ResponseWriter, r *http.Request) {
 		u := userOf(r)
-		if !canMint(u) {
-			writeError(w, r, http.StatusForbidden, "err.tokenMint")
+		if u.cred != nil { // qualquer Bearer: sessão do dokk login, MCP ou DOKK_TOKEN
+			writeError(w, r, http.StatusForbidden, "err.tokenCreateBrowser")
 			return
 		}
 		var body struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,21 +142,21 @@ func TestTokenScopeGrantable(t *testing.T) {
 			t.Errorf("%s %s = %d %s", c.who, c.body, w.Code, w.Body)
 		}
 	}
-	// A partir de um login do OAuth dá para criar, dentro do escopo dele.
-	pair, err := p.a.tokens.newSession(p.a.byEmail("admin@x.co"), "dokk-cli", tokenScope{Read: true, Apps: []string{"web"}})
+	// Criar token é só do navegador: nem a sessão do `dokk login` (um access de
+	// 1 h vazado viraria 90 dias) nem um token manual (DOKK_TOKEN) criam.
+	pair, err := p.a.tokens.newSession(p.a.byEmail("admin@x.co"), "dokk-cli", tokenScope{Read: true, Operate: true, Admin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := p.do(pair.Access, "POST", "/api/tokens", `{"name":"x","scope":{"levels":["read"],"apps":["web"]},"days":7}`); w.Code != 200 {
-		t.Errorf("sessão dentro do escopo = %d %s", w.Code, w.Body)
-	}
-	for _, body := range []string{
-		`{"name":"x","scope":{"levels":["read"]},"days":7}`,                   // todas as apps: mais que a sessão
-		`{"name":"x","scope":{"levels":["operate"],"apps":["web"]},"days":7}`, // operate: mais que a sessão
-	} {
-		if w := p.do(pair.Access, "POST", "/api/tokens", body); w.Code != 403 {
-			t.Errorf("sessão ampliando %s = %d", body, w.Code)
+	for who, cred := range map[string]string{"sessão do OAuth": pair.Access, "token manual": p.token("admin")} {
+		w := p.do(cred, "POST", "/api/tokens", `{"name":"x","scope":{"levels":["read"],"apps":["web"]},"days":7}`)
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "Settings") {
+			t.Errorf("%s criando token = %d %s", who, w.Code, w.Body)
 		}
+	}
+	// Listar e revogar continuam valendo pela sessão do OAuth.
+	if w := p.do(pair.Access, "GET", "/api/tokens", ""); w.Code != 200 {
+		t.Errorf("sessão do OAuth listando = %d", w.Code)
 	}
 }
 
@@ -174,5 +175,58 @@ func TestAdminOnlyScopeSeesNoApps(t *testing.T) {
 	rd := &user{Role: roleAdmin, scope: &tokenScope{Read: true}}
 	if n := len(visibleApps(rd, apps)); n != 2 {
 		t.Fatalf("read vê %d apps", n)
+	}
+}
+
+// 7b: GET /api/session com token ou sessão do OAuth mostra o escopo e o papel e
+// os níveis já cortados por ele: o agente decide pelo que vê ali.
+func TestSessionShowsEffectiveScope(t *testing.T) {
+	p := newPanel(t)
+	seen := func(owner string, sc tokenScope) map[string]any {
+		t.Helper()
+		_, raw, err := p.a.tokens.create("t", p.a.byEmail(owner+"@x.co"), sc, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := p.do(raw, "GET", "/api/session", "")
+		var out map[string]any
+		json.Unmarshal(w.Body.Bytes(), &out)
+		if w.Code != 200 {
+			t.Fatalf("session = %d %s", w.Code, w.Body)
+		}
+		return out
+	}
+	appsOf := func(m map[string]any) string {
+		b, _ := json.Marshal(m["apps"])
+		return string(b)
+	}
+	// Admin com read só na app web: vira membro com web em view.
+	m := seen("admin", tokenScope{Read: true, Apps: []string{"web"}})
+	if m["role"] != "member" || appsOf(m) != `{"web":"view"}` || m["scope"] == nil {
+		t.Errorf("admin read@web = %v", m)
+	}
+	// Admin com read de todas as apps: "*" em view, não admin.
+	if m := seen("admin", tokenScope{Read: true}); m["role"] != "member" || appsOf(m) != `{"*":"view"}` {
+		t.Errorf("admin read = %v", m)
+	}
+	// Escopo admin de um admin: continua admin, com o escopo à vista.
+	if m := seen("admin", tokenScope{Read: true, Operate: true, Admin: true}); m["role"] != "admin" || appsOf(m) != `{}` || m["scope"] == nil {
+		t.Errorf("admin completo = %v", m)
+	}
+	// Membro que opera web, token só read: view; operate: operate; app fora do escopo some.
+	if m := seen("operator", tokenScope{Read: true}); appsOf(m) != `{"web":"view"}` {
+		t.Errorf("operator read = %v", m)
+	}
+	if m := seen("operator", tokenScope{Read: true, Operate: true}); appsOf(m) != `{"web":"operate"}` {
+		t.Errorf("operator operate = %v", m)
+	}
+	if m := seen("operator", tokenScope{Read: true, Apps: []string{"db"}}); appsOf(m) != `{}` {
+		t.Errorf("operator read@db = %v", m)
+	}
+	// O navegador não muda: sem scope.
+	var cookie map[string]any
+	json.Unmarshal(p.do("operator", "GET", "/api/session", "").Body.Bytes(), &cookie)
+	if _, has := cookie["scope"]; has || appsOf(cookie) != `{"web":"operate"}` {
+		t.Errorf("cookie = %v", cookie)
 	}
 }

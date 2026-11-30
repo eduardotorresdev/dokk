@@ -70,7 +70,7 @@ var routePolicy = map[string]access{
 	"PUT /api/password":                 accAuth,
 	"POST /api/password/webauthn/begin": accAuth,
 	"GET /api/tokens":                   accAuth, // cada um os seus
-	"POST /api/tokens":                  accAuth, // escopo ≤ o de quem cria (canMint, grantable)
+	"POST /api/tokens":                  accAuth, // só pelo navegador; escopo ≤ o de quem cria (grantable)
 	"DELETE /api/tokens/{id}":           accAuth,
 	"GET /api/sessions":                 accAuth, // logins do OAuth, cada um os seus
 	"DELETE /api/sessions/{id}":         accAuth,

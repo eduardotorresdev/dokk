@@ -187,3 +187,41 @@ func TestLoopbackRedirect(t *testing.T) {
 		}
 	}
 }
+
+// 7b: os códigos do /oauth/token seguem o padrão do OAuth e a descrição vem em
+// inglês (ou no idioma pedido), não em português fixo.
+func TestOAuthTokenErrorDescriptions(t *testing.T) {
+	a, _ := newAuth(t.TempDir())
+	a.createSuperuser("", "a@b.co", "0123456789")
+	a.tokens, _ = loadTokens(t.TempDir())
+	mux := http.NewServeMux()
+	oauthRoutes(mux, a, http.NotFoundHandler())
+	post := func(lang, form string) (int, map[string]string) {
+		r := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(form))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if lang != "" {
+			r.Header.Set("Accept-Language", lang)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]string
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	code, out := post("", "grant_type=authorization_code&code=x&client_id=c&redirect_uri=http://127.0.0.1:1/cb&code_verifier="+strings.Repeat("a", 50))
+	if code != 400 || out["error"] != "invalid_grant" || out["error_description"] != "code invalid, expired or already used" {
+		t.Errorf("code inválido = %d %v", code, out)
+	}
+	if _, out := post("pt-BR", "grant_type=authorization_code&code=x&client_id=c&redirect_uri=http://127.0.0.1:1/cb&code_verifier="+strings.Repeat("a", 50)); out["error"] != "invalid_grant" || out["error_description"] != "code inválido, expirado ou já usado" {
+		t.Errorf("pt-BR = %v", out)
+	}
+	if code, out := post("", "grant_type=refresh_token&refresh_token=dokk_rt_nope&client_id=c"); code != 400 || out["error"] != "invalid_grant" || !strings.Contains(out["error_description"], "run `dokk login` again") {
+		t.Errorf("refresh inválido = %d %v", code, out)
+	}
+	if code, out := post("", "grant_type=password"); code != 400 || out["error"] != "unsupported_grant_type" || out["error_description"] != "use authorization_code or refresh_token" {
+		t.Errorf("grant_type = %d %v", code, out)
+	}
+	if _, out := post("", "grant_type=refresh_token"); out["error"] != "invalid_request" || out["error_description"] != "refresh_token and client_id are required" {
+		t.Errorf("sem parâmetros = %v", out)
+	}
+}

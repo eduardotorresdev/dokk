@@ -854,3 +854,15 @@ func TestCertOverHTTPAndMCPSafeguards(t *testing.T) {
 		t.Fatalf("só %d fontes da UI: a varredura quebrou", files)
 	}
 }
+
+// 7b: `dokk token create` não cria nada: aponta o painel (Configurações).
+func TestTokenCreateOnlyInThePanel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a CLI chamou %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	r := runCmd(t, srv, false, "token", "create", "ci", "--scope", "read", "--days", "7")
+	if r.code != 1 || !strings.Contains(r.stderr, "http://dokk.test/settings") || !strings.Contains(r.stderr, "navegador") {
+		t.Errorf("code %d, stderr %q", r.code, r.stderr)
+	}
+}

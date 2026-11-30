@@ -818,13 +818,13 @@ export function githubConnect(name, env, outcome, onLinked) {
             ui.error = err.message
         } finally { ui.busy = false }
     }
-    const NOTICE = { none: "settings.connect.none", pending: "settings.connect.pending", error: "settings.connect.error", state: "settings.connect.state" }
+    const NOTICE = { none: "settings.connect.none", taken: "settings.connect.taken", pending: "settings.connect.pending", error: "settings.connect.error", state: "settings.connect.state" }
     return t.div({ className: "github-connect" },
         () => ui.loading ? null : !ui.configured && !ui.canSetup
             ? t.p({ rid: "ask", className: "muted", textContent: () => tr("settings.connect.askAdmin") })
             : t.button({ rid: "go", type: "button", className: "btn btn-primary", disabled: () => ui.busy, onclick: connect },
                 () => ui.busy ? [t.span({ className: "spinner" }), t.span({ textContent: () => tr("settings.connect.busy") })] : [t.span({ textContent: () => tr("settings.connect.button") })]),
-        () => NOTICE[ui.kind] ? t.p({ rid: "notice", className: ui.kind === "none" || ui.kind === "pending" ? "muted" : "form-error", role: "status", textContent: () => tr(NOTICE[ui.kind]) }) : null,
+        () => NOTICE[ui.kind] ? t.p({ rid: "notice", className: ui.kind === "none" || ui.kind === "pending" || ui.kind === "taken" ? "muted" : "form-error", role: "status", textContent: () => tr(NOTICE[ui.kind]) }) : null,
         () => ui.kind === "linked" && ui.repo ? t.p({ rid: "linked", className: "muted", textContent: () => tr("settings.connect.linked", { repo: ui.repo }) }) : null,
         () => ui.choices.length ? t.div({ rid: "choose", className: "github-choose" },
             t.p({ className: "muted", textContent: () => tr("settings.connect.choose") }),

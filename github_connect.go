@@ -156,6 +156,18 @@ func repoSet(list []ghRepo) map[string]bool {
 	return out
 }
 
+// repoOwner: a outra app a que o repo (do GitHub) já está vinculado, ou "".
+func (g *github) repoOwner(repo, except string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for app, l := range g.links {
+		if app != except && (l.Provider == "" || l.Provider == providerGitHub) && strings.EqualFold(l.Repo, repo) {
+			return app
+		}
+	}
+	return ""
+}
+
 // linkRepo vincula a app ao repo do GitHub, mantendo o formato de tag.
 func (m *manifestFlow) linkRepo(app, repo string) error {
 	return m.g.setLink(app, providerGitHub, repo, m.g.link(app).TagFormat)
@@ -281,12 +293,20 @@ func connectRoutes(mux *http.ServeMux, m *manifestFlow, appExists func(context.C
 			return
 		}
 		var fresh []ghRepo
+		taken := false
 		for _, x := range list {
-			if !fl.before[strings.ToLower(x.FullName)] {
-				fresh = append(fresh, x)
+			if fl.before[strings.ToLower(x.FullName)] {
+				continue
 			}
+			if g.repoOwner(x.FullName, fl.app) != "" { // já é de outra app: não vincula sozinho
+				taken = true
+				continue
+			}
+			fresh = append(fresh, x)
 		}
 		switch {
+		case len(fresh) == 0 && taken:
+			http.Redirect(w, r, m.returnTo(fl.app, fl.env, "taken"), http.StatusFound)
 		case len(fresh) == 0:
 			http.Redirect(w, r, m.returnTo(fl.app, fl.env, "none"), http.StatusFound)
 		case len(fresh) == 1:
@@ -309,7 +329,8 @@ func connectRoutes(mux *http.ServeMux, m *manifestFlow, appExists func(context.C
 			return
 		}
 		var body struct {
-			Repo string `json:"repo"`
+			Repo  string `json:"repo"`
+			Force bool   `json:"force"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 			writeError(w, r, http.StatusBadRequest, "err.invalidBody")
@@ -324,6 +345,22 @@ func connectRoutes(mux *http.ServeMux, m *manifestFlow, appExists func(context.C
 		if !g.configured() {
 			writeError(w, r, http.StatusBadRequest, "err.githubNotConfigured")
 			return
+		}
+		// Um repo de outra app só com force, e force é do admin: quem opera X
+		// não toma o repo de Y (e não descobre o nome de Y se não o enxerga).
+		if other := g.repoOwner(repo, name); other != "" {
+			u := userOf(r)
+			switch {
+			case body.Force && !u.admin():
+				writeError(w, r, http.StatusForbidden, "err.forbidden")
+				return
+			case !body.Force && u.level(other) != "":
+				writeError(w, r, http.StatusConflict, "err.repoLinked", repo, other)
+				return
+			case !body.Force:
+				writeError(w, r, http.StatusConflict, "err.repoLinkedAnon", repo)
+				return
+			}
 		}
 		if err := g.access(r.Context(), repo); err != nil {
 			if ghStatus(err) == http.StatusNotFound {
