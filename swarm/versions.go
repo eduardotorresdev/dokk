@@ -88,10 +88,13 @@ func (c *Client) editHistory(fn func(h map[string][]Deploy)) {
 	writeJSON(c.historyPath(), h)
 }
 
+// record grava o registro; um com o mesmo ID (o rascunho pendente gravado
+// na troca, ver withDraft) é substituído.
 func (c *Client) record(r Ref, d Deploy) {
 	d.ID = strconv.FormatInt(d.StartedAt.UnixNano(), 36)
 	c.editHistory(func(h map[string][]Deploy) {
-		list := append(h[r.Service()], d)
+		list := slices.DeleteFunc(h[r.Service()], func(x Deploy) bool { return x.ID == d.ID })
+		list = append(list, d)
 		if len(list) > maxDeploys {
 			list = list[len(list)-maxDeploys:]
 		}
@@ -281,6 +284,38 @@ func (c *Client) settlePending(ctx context.Context, svc string, d Deploy) {
 				list[i].Log, list[i].Pending = list[i].Log+"; "+note, false
 			}
 			return
+		}
+	})
+}
+
+type draftKey struct{}
+
+// withDraft guarda no contexto o registro que a ação vai gravar ao fim. O
+// update o grava como pendente logo antes de mexer no serviço real: um painel
+// morto no meio da troca (kill -9) não a deixa fora do histórico, e a próxima
+// subida grava o resultado real (ReconcileHistory). O registro final o
+// substitui; uma ação que só registra falha o esquece (forget).
+func withDraft(ctx context.Context, d Deploy) context.Context {
+	return context.WithValue(ctx, draftKey{}, d)
+}
+
+func (c *Client) recordDraft(ctx context.Context, r Ref) {
+	if d, ok := ctx.Value(draftKey{}).(Deploy); ok {
+		msg := (&InterruptedError{Swapping: true}).Error()
+		if d.Log != "" {
+			msg = d.Log + ": " + msg // config: os nomes das variáveis
+		}
+		d.Status, d.Pending, d.Log = "failed", true, msg
+		c.record(r, d)
+	}
+}
+
+// forget tira o rascunho de uma ação que deu certo e não fica no histórico.
+func (c *Client) forget(r Ref, started time.Time) {
+	id := strconv.FormatInt(started.UnixNano(), 36)
+	c.editHistory(func(h map[string][]Deploy) {
+		if list, ok := h[r.Service()]; ok {
+			h[r.Service()] = slices.DeleteFunc(list, func(x Deploy) bool { return x.ID == id })
 		}
 	})
 }

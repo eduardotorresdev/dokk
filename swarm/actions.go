@@ -276,6 +276,9 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 		}
 	}
 	swapping = true
+	if wait {
+		c.recordDraft(ctx, r)
+	}
 	argv := []string{"service", "update", "--with-registry-auth", "--update-monitor", monitor}
 	if !contains(args, "--update-failure-action") {
 		argv = append(argv, "--update-failure-action", "rollback")
@@ -594,6 +597,7 @@ func (c *Client) install(ctx context.Context, r Ref, image, kind string) error {
 		return fmt.Errorf("imagem inválida: %q", image)
 	}
 	started := time.Now().UTC()
+	ctx = withDraft(ctx, Deploy{Image: image, Kind: kind, By: actor(ctx), StartedAt: started})
 	err := c.update(ctx, r, true, "--image", image, "--replicas", "1",
 		"--label-add", LabelImage+"="+image,
 		"--label-add", LabelDeployedAt+"="+started.Format(time.RFC3339))
@@ -623,6 +627,7 @@ func (c *Client) Rebuild(ctx context.Context, r Ref) error {
 		return err
 	}
 	started := time.Now().UTC()
+	ctx = withDraft(ctx, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", By: actor(ctx), StartedAt: started})
 	err = c.update(ctx, r, true, "--force", "--replicas", "1")
 	c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "rebuild", By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: deployStatus(err), Log: errText(err), Pending: interrupted(err)})
 	return err
@@ -675,16 +680,19 @@ func (c *Client) config(ctx context.Context, r Ref, keys []string, args ...strin
 		args = append(args, "--update-failure-action", "continue")
 	}
 	started := time.Now().UTC()
+	ctx = withDraft(ctx, Deploy{Image: s.Spec.Labels[LabelImage], Kind: "config", By: actor(ctx), StartedAt: started, Log: strings.Join(keys, " ")})
 	err = c.update(ctx, r, true, args...)
 	if err == nil {
 		// Serviço que estava num rollback (em curso ou pausado): sucesso só com
 		// o valor na spec, porque o Swarm pode ter engolido o update e o docker
 		// ainda sai 0.
 		if u := s.UpdateStatus; u == nil || u.State != "rollback_started" && u.State != "rollback_paused" {
+			c.forget(r, started)
 			return nil
 		}
 		now, e := c.get(ctx, r)
 		if e == nil && applied(now.env(), args) {
+			c.forget(r, started)
 			return nil
 		}
 		err = &ConfigSetError{Keys: keys}
@@ -732,6 +740,7 @@ func (c *Client) PsAction(ctx context.Context, r Ref, action string) error {
 			return err
 		}
 		started := time.Now().UTC()
+		ctx = withDraft(ctx, Deploy{Image: s.Spec.Labels[LabelImage], Kind: action, By: actor(ctx), StartedAt: started})
 		if action == "start" {
 			err = c.update(ctx, r, true, "--replicas", "1")
 		} else {
@@ -744,6 +753,8 @@ func (c *Client) PsAction(ctx context.Context, r Ref, action string) error {
 		var ie *InterruptedError
 		if errors.As(err, &rb) || errors.As(err, &df) || errors.As(err, &ie) {
 			c.record(r, Deploy{Image: s.Spec.Labels[LabelImage], Kind: action, By: actor(ctx), StartedAt: started, FinishedAt: time.Now().UTC(), Status: "failed", Log: err.Error(), Pending: interrupted(err)})
+		} else {
+			c.forget(r, started)
 		}
 		return err
 	case "stop":

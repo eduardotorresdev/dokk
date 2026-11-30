@@ -246,3 +246,35 @@ func TestSetPortRefusesClosedPort(t *testing.T) {
 		t.Fatalf("calls = %v", s.calls)
 	}
 }
+
+// A troca grava antes um registro pendente (um painel morto no meio não a
+// deixa fora do histórico); o fim o substitui, ou o esquece numa ação que só
+// registra falha.
+func TestDraftBeforeSwap(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+	var pending []Deploy
+	s.rules["docker service update"] = ""
+	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "service" && args[1] == "update" {
+			pending = c.deploys(r)
+		}
+		return s.Run(ctx, name, args...)
+	})
+	must(t, c.Install(context.Background(), r, "nginx:2"))
+	if len(pending) != 1 || !pending[0].Pending || pending[0].Image != "nginx:2" {
+		t.Fatalf("na troca = %+v", pending)
+	}
+	if h := c.deploys(r); len(h) != 1 || h[0].Pending || h[0].Status != "succeeded" {
+		t.Fatalf("depois = %+v", h)
+	}
+	must(t, c.SetConfig(context.Background(), r, "A", "1"))
+	if h := c.deploys(r); len(h) != 1 {
+		t.Fatalf("config que deu certo ficou no histórico: %+v", h)
+	}
+}
+
+type runFunc func(ctx context.Context, name string, args ...string) (string, error)
+
+func (f runFunc) Run(ctx context.Context, name string, args ...string) (string, error) {
+	return f(ctx, name, args...)
+}
