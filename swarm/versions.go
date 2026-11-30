@@ -291,8 +291,8 @@ func (c *Client) settlePending(ctx context.Context, svc string, d Deploy) {
 type draftKey struct{}
 
 // withDraft guarda no contexto o registro que a ação vai gravar ao fim. O
-// update o grava como pendente logo antes de mexer no serviço real: um painel
-// morto no meio da troca (kill -9) não a deixa fora do histórico, e a próxima
+// update o grava como pendente antes de começar: um painel morto no meio
+// (kill -9, no candidato ou na troca) não a deixa fora do histórico, e a próxima
 // subida grava o resultado real (ReconcileHistory). O registro final o
 // substitui; uma ação que só registra falha o esquece (forget).
 func withDraft(ctx context.Context, d Deploy) context.Context {
@@ -301,7 +301,7 @@ func withDraft(ctx context.Context, d Deploy) context.Context {
 
 func (c *Client) recordDraft(ctx context.Context, r Ref) {
 	if d, ok := ctx.Value(draftKey{}).(Deploy); ok {
-		msg := (&InterruptedError{Swapping: true}).Error()
+		msg := "interrupted: the panel stopped during this action; the result is checked when it comes back"
 		if d.Log != "" {
 			msg = d.Log + ": " + msg // config: os nomes das variáveis
 		}

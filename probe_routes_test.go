@@ -123,3 +123,12 @@ func TestDrainActions(t *testing.T) {
 	}
 	l.finish(other, nil)
 }
+
+// Candidato reprovado por crash numa app servida: a mensagem é o crash, não a
+// porta (a porta só quando o motivo é ela).
+func TestRejectedCandidateMessageKeepsReason(t *testing.T) {
+	got := errMsg(langEN, &swarm.DeployRolledBackError{Service: "web-prod", Message: "task: non-zero exit (1)"})
+	if !strings.Contains(got, "non-zero exit (1)") || strings.Contains(got, "port") {
+		t.Fatalf("mensagem = %q", got)
+	}
+}

@@ -259,6 +259,11 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 	}()
 	monitor := updateMonitor
 	old, running := c.tasks(ctx, r)
+	if wait {
+		// Antes de qualquer etapa: um painel morto no meio (candidato ou
+		// troca) não some com a tentativa do histórico.
+		c.recordDraft(ctx, r)
+	}
 	if wait && running > 0 && candidates {
 		if sp, ok := c.candidateFor(ctx, before, args); ok {
 			image, err := c.proveCandidate(ctx, r, sp, c.servedPort(ctx, r, sp))
@@ -276,9 +281,6 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 		}
 	}
 	swapping = true
-	if wait {
-		c.recordDraft(ctx, r)
-	}
 	argv := []string{"service", "update", "--with-registry-auth", "--update-monitor", monitor}
 	if !contains(args, "--update-failure-action") {
 		argv = append(argv, "--update-failure-action", "rollback")

@@ -103,6 +103,11 @@ func TestCandidateRejectedLeavesServiceAlone(t *testing.T) {
 			if !errors.As(err, &rb) || !strings.Contains(rb.Message, tc.want) {
 				t.Fatalf("erro = %v", err)
 			}
+			// App servida: só a porta fechada vira o texto da porta; o resto
+			// mostra o motivo real.
+			if (rb.Port != 0) != (name == "no port") {
+				t.Fatalf("Port = %d para %s", rb.Port, name)
+			}
 			if s.called("docker service update") || s.called("docker service rollback") {
 				t.Fatalf("o serviço real foi tocado: %v", s.calls)
 			}
@@ -277,4 +282,23 @@ type runFunc func(ctx context.Context, name string, args ...string) (string, err
 
 func (f runFunc) Run(ctx context.Context, name string, args ...string) (string, error) {
 	return f(ctx, name, args...)
+}
+
+// Painel morto ainda no candidato: o rascunho já está no histórico (pendente)
+// e a subida seguinte diz que nada mudou.
+func TestDraftBeforeCandidate(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Starting 1 second ago|\n")
+	var during []Deploy
+	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "service" && args[1] == "create" {
+			during = c.deploys(r)
+		}
+		return s.Run(ctx, name, args...)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	c.Install(ctx, r, "nginx:2")
+	if len(during) != 1 || !during[0].Pending {
+		t.Fatalf("no candidato = %+v", during)
+	}
 }

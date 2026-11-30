@@ -157,8 +157,10 @@ func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int) (
 	if _, err := c.Runner.Run(ctx, "docker", candidateArgs(r, sp)...); err != nil {
 		return "", err
 	}
+	// Port só quando o motivo é a porta: com ela o texto vira "port N never
+	// opened" e esconderia o motivo real (crash, imagem, HEALTHCHECK).
 	fail := func(msg string) (string, error) {
-		return "", &DeployRolledBackError{Service: r.Service(), Message: msg, Port: port}
+		return "", &DeployRolledBackError{Service: r.Service(), Message: msg}
 	}
 	deadline := time.Now().Add(deployTimeout)
 	var since time.Time
@@ -180,7 +182,7 @@ func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int) (
 			// enquanto isso é vista na próxima leitura do estado.
 			probed = c.ProbePort(ctx, name, port, 0)
 			if !probed && time.Since(since) >= probeTimeout {
-				return fail(fmt.Sprintf("port %d never opened", port))
+				return "", &DeployRolledBackError{Service: r.Service(), Message: fmt.Sprintf("port %d never opened", port), Port: port}
 			}
 		}
 		if probed && !since.IsZero() && time.Since(since) >= candidateHold {
