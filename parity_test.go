@@ -69,6 +69,8 @@ var cliTools = map[string]struct {
 	"config set":         {"config", []string{"action"}},
 	"config unset":       {"config", []string{"action"}},
 	"build-log":          {"build_log", nil},
+	"proxy show":         {"proxy_show", nil},
+	"proxy set":          {"proxy_set", nil},
 }
 
 // cliOnly: o que não faz sentido para um agente remoto, com o motivo. Só
@@ -90,7 +92,7 @@ var cliOnly = map[string]string{
 var cliArgParam = map[string]string{
 	"<app>": "app", "--app": "app", "--env": "env", "<amb>": "env",
 	"<rede>": "network", "<tag>": "tag", "<id>": "id", "<porta>": "port", "<duração>": "timeout", "<cmd…>": "command",
-	"[versão]": "version", "[domínio…]": "domains", "[host:container[:ro]…]": "mounts", "[url]": "url",
+	"[versão]": "version", "[domínio…]": "domains", "[host:container[:ro]…]": "mounts", "[url]": "url", "[ip|cidr…]": "trusted",
 	"builder": "key", "[valor]": "value",
 	"-n": "lines", "--run": "mode", "--process": "process", "--no-hooks": "skip_hooks",
 	"--version": "version", "--bump": "bump", "--install": "install", "--yes": "confirm",

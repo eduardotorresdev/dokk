@@ -165,7 +165,8 @@ Conceitos:
 - Variáveis: o painel espera o rollout de toda mudança. App no ar que não sobe com o valor novo: erro, o valor NÃO fica e a versão no ar não é tocada. App que já estava caída: o valor fica gravado mesmo que ela continue caída (dá para consertar uma variável por vez). App parada: o valor fica gravado sem ser testado e vale no próximo start.
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help; e "dokk user reset-password" e "dokk user reset-2fa", que só rodam no servidor).
 - Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
-- Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado). Não insista: diga ao usuário qual permissão falta.
+- Proxy reverso: o painel só lê X-Forwarded-For/-Host/-Proto de requisições vindas de um proxy listado (proxy_show / proxy_set {trusted:[ip|cidr]}, só admin; é o mesmo que "dokk proxy"). Sem nenhum, usa o endereço da conexão e o Host. Liste só o proxy, nunca uma faixa de clientes, e só com pedido explícito do usuário.
+- Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta.
 
 Fluxo de release:
 1. list_apps / app_status para achar a app e ver a imagem atual.
@@ -252,6 +253,8 @@ var mcpTools = []map[string]any{
 		"mode":    map[string]any{"type": "string", "enum": []string{"enter", "run"}, "description": "enter (padrão) ou run"},
 		"process": str("tipo de processo, ex. web (padrão: o do servidor)"),
 	}, "command")},
+	{"name": "proxy_show", "description": "Proxies reversos em que o painel confia (só admin): IPs/CIDRs de onde os cabeçalhos X-Forwarded-For/-Host/-Proto valem. Vazio = o painel ignora esses cabeçalhos e usa o endereço da conexão e o Host.", "inputSchema": schema(nil)},
+	{"name": "proxy_set", "description": "Troca a lista inteira de proxies confiáveis (só admin; lista vazia = nenhum). Ponha só o endereço do proxy reverso que fica na frente do painel: de um endereço na lista, qualquer um forja o IP do cliente, o endereço público (links, WebAuthn) e o cookie Secure. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"trusted": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os IPs ou CIDRs confiáveis, ex. [\"172.18.0.0/16\"]"}}, "trusted")},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
 	{"name": "set_port_timeout", "description": "Define o prazo que a porta do ambiente tem para abrir num deploy (padrão 30s; segundos inteiros de 5s a 300s, ex. 90s para uma JVM que demora a subir). Só o prazo: nada é reiniciado.", "inputSchema": appSchema(map[string]any{"timeout": str("prazo, ex. \"90s\" ou \"2m\"")}, "timeout")},
 	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios. Sem porta configurada, uma app com domínio recebe na 80 e o deploy reprova uma versão que não escuta nela.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
@@ -308,6 +311,7 @@ type toolArgs struct {
 	Port       int             `json:"port"`
 	Timeout    string          `json:"timeout"`
 	Mounts     *[]string       `json:"mounts"`
+	Trusted    *[]string       `json:"trusted"`
 	Cert       string          `json:"cert"`
 	CertFile   string          `json:"cert_file"`
 	KeyFile    string          `json:"key_file"`
@@ -691,6 +695,24 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		plainTerm.table(&b, []string{"", "id", "imagem", "data", "por"}, versionRows(plainTerm, l))
 		b.WriteString("\n● = atual\n")
 		return toolText(b.String(), false)
+	case "proxy_show", "proxy_set":
+		var list []string
+		var err error
+		if p.Name == "proxy_set" {
+			if a.Trusted == nil {
+				return toolText("Parâmetro obrigatório: trusted.", true)
+			}
+			list, err = c.SetTrustedProxies(ctx, *a.Trusted)
+		} else {
+			list, err = c.TrustedProxies(ctx)
+		}
+		if err != nil {
+			return toolErr("proxies confiáveis", err)
+		}
+		if len(list) == 0 {
+			return toolText("proxies confiáveis: nenhum (X-Forwarded-* ignorados)\n", false)
+		}
+		return toolText("proxies confiáveis: "+strings.Join(list, " ")+"\n", false)
 	case "set_domains":
 		if r := need("app"); r != nil {
 			return r

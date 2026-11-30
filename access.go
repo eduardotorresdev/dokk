@@ -122,6 +122,8 @@ var routePolicy = map[string]access{
 	"POST /api/registries":                 accAdmin,
 	"DELETE /api/registries":               accAdmin,
 	"PUT /api/prefs":                       accAdmin,
+	"GET /api/proxy":                       accAdmin,
+	"PUT /api/proxy":                       accAdmin,
 	"GET /api/onboarding":                  accAdmin,
 	"POST /api/onboarding/install":         accAdmin,
 	"POST /api/onboarding/configure":       accAdmin,

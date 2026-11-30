@@ -121,3 +121,26 @@ func (c *Client) AppAction(ctx context.Context, name, action string, every time.
 	}
 	return c.WaitAction(ctx, name, every, action != "stop", progress)
 }
+
+// TrustedProxies devolve os IPs/CIDRs dos proxies reversos em que o painel
+// confia (X-Forwarded-*); vazio = nenhum.
+func (c *Client) TrustedProxies(ctx context.Context) ([]string, error) {
+	var out struct{ Trusted []string }
+	err := c.getJSON(ctx, "/api/proxy", &out)
+	return out.Trusted, err
+}
+
+// SetTrustedProxies troca a lista inteira (vazia = nenhum proxy) e devolve
+// a forma canônica gravada.
+func (c *Client) SetTrustedProxies(ctx context.Context, list []string) ([]string, error) {
+	if list == nil {
+		list = []string{}
+	}
+	var out struct{ Trusted []string }
+	data, err := c.Do(ctx, http.MethodPut, "/api/proxy", map[string][]string{"trusted": list})
+	if err != nil {
+		return nil, err
+	}
+	err = json.Unmarshal(data, &out)
+	return out.Trusted, err
+}

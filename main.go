@@ -75,7 +75,6 @@ func main() {
 	interval := flag.Duration("interval", 5*time.Second, "intervalo entre checks")
 	base := flag.String("base-path", os.Getenv("DOKK_BASE_PATH"), "sub-caminho em que o painel é servido atrás de um proxy (ex.: /panel; vazio = raiz)")
 	gitlabInsecure := flag.Bool("gitlab-insecure-tls", envBool("DOKK_GITLAB_INSECURE_TLS"), "não verifica o certificado TLS do GitLab configurado (e subdomínios, ex.: registry); só para GitLab self-managed com certificado inválido")
-	flag.BoolVar(&trustProxy, "trust-proxy", envBool("DOKK_TRUST_PROXY"), "confia nos cabeçalhos X-Forwarded-Host, X-Forwarded-Proto e X-Real-IP; só quando o painel é alcançado apenas por um proxy reverso confiável")
 	showVersion := flag.Bool("version", false, "mostra a versão e sai")
 	flag.Parse()
 	if *showVersion {
@@ -161,6 +160,11 @@ func main() {
 	userRoutes(mux, a)
 	twoFactorRoutes(mux, a)
 	prefsRoutes(mux, p)
+	proxies, err := loadProxyConfig(filepath.Join(*dataDir, "proxy.json"))
+	if err != nil {
+		log.Fatalf("proxy: %v", err)
+	}
+	proxyRoutes(mux, proxies)
 	newOnboarding(*dataDir, client, monitor).routes(mux)
 	registryRoutes(mux, client, monitor)
 	if a.tokens, err = loadTokens(filepath.Join(*dataDir, "tokens.json")); err != nil {

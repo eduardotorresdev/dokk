@@ -63,6 +63,7 @@ var subcommands = map[string][]string{
 	"mounts":  {"set"},
 	"certs":   {"set", "remove", "show"},
 	"user":    {"reset-password", "reset-2fa"},
+	"proxy":   {"show", "set"},
 	"config":  {"get", "set", "unset", "list"},
 	"logs":    {"policy show", "policy set", "policy reset"},
 }
@@ -94,6 +95,7 @@ func init() {
 		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos. App com volume atualiza parando antes: alguns segundos fora do ar a cada deploy", setCmd("mounts")},
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
 		{"user", "reset-password|reset-2fa <email> [--data <dir>]", "reset-password redefine a senha de um usuário e mostra uma senha temporária; reset-2fa apaga o 2FA dele (TOTP, chaves de segurança e códigos de recuperação). Os dois encerram as sessões e os tokens do usuário e rodam NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existem pela API nem pelo MCP)", (*cli).user},
+		{"proxy", "show [--json] · set [ip|cidr…]", "proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum", (*cli).proxy},
 		{"config", "get|set|unset builder [valor] · list [--json]", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
 		{"build-log", "<app> <id> [--env <amb>] [--json]", "log de um build", (*cli).buildLog},
 		{"mcp", "", "servidor MCP por stdio (para agentes)", nil},
@@ -1180,6 +1182,42 @@ func (c *cli) user(_ context.Context, args []string) int {
 	c.ui().Success("Senha de %s redefinida; sessões e tokens dele foram encerrados", c.err.bold(u.Email))
 	fmt.Fprintln(c.stderr, "   senha temporária (troque em Configurações depois de entrar):")
 	fmt.Fprintln(c.stdout, temp)
+	return 0
+}
+
+// proxy mostra ou troca a lista de proxies confiáveis do painel.
+func (c *cli) proxy(ctx context.Context, args []string) int {
+	fs := c.flags("proxy")
+	asJSON := fs.Bool("json", false, "")
+	pos, _, err := parse(fs, args, -1)
+	if err != nil || len(pos) < 1 || !knownSub("proxy", pos[0]) || (pos[0] == "show" && len(pos) != 1) {
+		return c.usage("proxy", err)
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	var list []string
+	if pos[0] == "set" {
+		list, err = cl.SetTrustedProxies(ctx, pos[1:])
+	} else {
+		list, err = cl.TrustedProxies(ctx)
+	}
+	if err != nil {
+		return c.fail("Não consegui "+map[string]string{"show": "ler", "set": "gravar"}[pos[0]]+" os proxies confiáveis", err)
+	}
+	if *asJSON {
+		return c.printJSON(map[string][]string{"trusted": list})
+	}
+	what := strings.Join(list, " ")
+	if what == "" {
+		what = "(nenhum: X-Forwarded-* ignorados)"
+	}
+	if pos[0] == "set" {
+		c.ui().Success("proxies confiáveis: %s", c.err.accent(what))
+	} else {
+		fmt.Fprintln(c.stdout, what)
+	}
 	return 0
 }
 

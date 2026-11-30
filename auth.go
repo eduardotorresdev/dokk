@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/mail"
 	"path/filepath"
@@ -331,16 +330,6 @@ func (a *auth) session(w http.ResponseWriter, r *http.Request) {
 	body["twoFactor"], body["factors"], body["mustEnroll"] = u.has2FA(), factors, a.mustEnroll(u)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, body)
-}
-
-// clientIP usa o X-Real-IP do proxy só com -trust-proxy; senão o endereço
-// da conexão.
-func clientIP(r *http.Request) string {
-	if real := forwarded(r, "X-Real-IP"); real != "" {
-		return real
-	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return host
 }
 
 // loginLimiter: no máximo 8 tentativas erradas por IP a cada 15 minutos.

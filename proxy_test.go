@@ -3,18 +3,28 @@ package main
 import (
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func setTrustProxy(t *testing.T) {
+// setTrusted troca a lista global de proxies confiáveis durante o teste.
+func setTrusted(t *testing.T, list ...string) {
 	t.Helper()
-	old := trustProxy
-	trustProxy = true
-	t.Cleanup(func() { trustProxy = old })
+	pfx, _, ok := parseTrusted(list)
+	if !ok {
+		t.Fatalf("lista inválida: %v", list)
+	}
+	old := trusted.Load()
+	trusted.Store(&pfx)
+	t.Cleanup(func() { trusted.Store(old) })
 }
+
+// setTrustProxy confia no endereço de onde forged() e o httptest chegam.
+func setTrustProxy(t *testing.T) { setTrusted(t, "198.51.100.0/24", "192.0.2.1") }
 
 // forged é uma requisição para panel.example.com com cabeçalhos de proxy
 // que qualquer cliente pode mandar.
@@ -61,6 +71,7 @@ func inviteURL(t *testing.T, p *panel) string {
 }
 
 func TestForwardedHeadersIgnoredWithoutTrustProxy(t *testing.T) {
+	setTrusted(t)
 	if got := publicOrigin(forged("GET", "/", "", false)); got != "http://panel.example.com" {
 		t.Errorf("origem = %q", got)
 	}
@@ -105,5 +116,97 @@ func TestForwardedHeadersHonoredWithTrustProxy(t *testing.T) {
 	}
 	if c := loginCookie(t, p, false); !c.Secure {
 		t.Error("cookie sem Secure atrás do proxy em https")
+	}
+}
+
+// Com a lista configurada, mas a conexão vindo de outro endereço, os
+// cabeçalhos continuam ignorados.
+func TestForwardedHeadersIgnoredFromUntrustedAddress(t *testing.T) {
+	setTrusted(t, "10.0.0.0/8", "192.0.2.1")
+	if got := publicOrigin(forged("GET", "/", "", false)); got != "http://panel.example.com" {
+		t.Errorf("origem = %q", got)
+	}
+	if got := clientIP(forged("GET", "/", "", false)); got != "198.51.100.7" {
+		t.Errorf("IP = %q", got)
+	}
+	if _, rpid, ok := relyingParty(forged("GET", "/", "", true)); !ok || rpid != "panel.example.com" {
+		t.Errorf("RP ID = %q %v", rpid, ok)
+	}
+}
+
+// X-Forwarded-For é lido da direita: o primeiro endereço que não é proxy
+// confiável é o cliente; o que o cliente pôs à esquerda não conta.
+func TestClientIPFromForwardedFor(t *testing.T) {
+	setTrusted(t, "198.51.100.7", "10.0.0.0/8")
+	for xff, want := range map[string]string{
+		"203.0.113.9":                    "203.0.113.9",
+		"6.6.6.6, 203.0.113.9":           "203.0.113.9",
+		"6.6.6.6, 203.0.113.9, 10.1.2.3": "203.0.113.9",
+		"lixo, 10.1.2.3":                 "10.1.2.3",
+		"10.9.9.9, 10.1.2.3":             "10.9.9.9",
+	} {
+		r := forged("GET", "/", "", false)
+		r.Header.Set("X-Forwarded-For", xff)
+		if got := clientIP(r); got != want {
+			t.Errorf("XFF %q: IP = %q, quero %q", xff, got, want)
+		}
+	}
+}
+
+// Sem proxy confiável, trocar X-Forwarded-For/X-Real-IP a cada tentativa
+// não escapa do limite de logins por IP.
+func TestForgedForwardedForDoesNotBypassLimiter(t *testing.T) {
+	setTrusted(t)
+	p := newPanel(t)
+	code := 0
+	for i := 0; i <= maxLoginFails; i++ {
+		r := forged("POST", "/api/login", `{"email":"admin@x.co","password":"errada-errada"}`, false)
+		r.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i))
+		r.Header.Set("X-Real-IP", fmt.Sprintf("192.0.2.%d", i))
+		w := httptest.NewRecorder()
+		p.h.ServeHTTP(w, r)
+		code = w.Code
+	}
+	if code != http.StatusTooManyRequests {
+		t.Errorf("tentativa %d = %d, quero 429", maxLoginFails+1, code)
+	}
+}
+
+// A lista é só do admin, valida cada item e vale na hora.
+func TestProxyConfigAPI(t *testing.T) {
+	setTrusted(t)
+	p := newPanel(t)
+	for _, who := range []string{"operator", "viewer", "nobody"} {
+		if w := p.do(who, "PUT", "/api/proxy", `{"trusted":["0.0.0.0/0"]}`); w.Code == 200 {
+			t.Errorf("%s gravou a lista de proxies", who)
+		}
+		if w := p.do(who, "GET", "/api/proxy", ``); w.Code == 200 {
+			t.Errorf("%s leu a lista de proxies", who)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"trusted":["x"]}`, `{"trusted":["10.0.0.1/33"]}`, `{"trusted":["fe80::1%eth0"]}`} {
+		if w := p.do("admin", "PUT", "/api/proxy", bad); w.Code != 400 {
+			t.Errorf("%s = %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if clientIP(forged("GET", "/", "", false)) != "198.51.100.7" {
+		t.Fatal("lista inválida mudou algo")
+	}
+	w := p.do("admin", "PUT", "/api/proxy", `{"trusted":["198.51.100.7","10.1.2.3/8"]}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `["198.51.100.7/32","10.0.0.0/8"]`) {
+		t.Fatalf("PUT = %d %s", w.Code, w.Body)
+	}
+	if got := clientIP(forged("GET", "/", "", false)); got != "203.0.113.9" {
+		t.Errorf("depois do PUT, IP = %q", got)
+	}
+	if w := p.do("admin", "GET", "/api/proxy", ``); !strings.Contains(w.Body.String(), "10.0.0.0/8") {
+		t.Errorf("GET = %s", w.Body)
+	}
+	// Gravado no disco: o próximo start lê a mesma lista.
+	if _, err := loadProxyConfig(filepath.Join(filepath.Dir(p.a.path), "proxy.json")); err != nil || !isTrustedProxy("10.200.0.1") {
+		t.Errorf("recarga: %v", err)
+	}
+	if w := p.do("admin", "PUT", "/api/proxy", `{"trusted":[]}`); w.Code != 200 || isTrustedProxy("198.51.100.7") {
+		t.Errorf("limpar = %d %s", w.Code, w.Body)
 	}
 }
