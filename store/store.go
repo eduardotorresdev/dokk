@@ -206,6 +206,11 @@ func (db *DB) migrate(schema []string) error {
 
 // Tx roda fn numa transação de escrita (BEGIN IMMEDIATE); erro de fn desfaz.
 func (db *DB) Tx(fn func(*sql.Tx) error) error {
+	unlock, err := lockWrite(db.Path + ".wlock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tx, err := db.W.Begin()
 	if err != nil {
 		return err
@@ -219,7 +224,17 @@ func (db *DB) Tx(fn func(*sql.Tx) error) error {
 	}
 	if db.scrub {
 		// Melhor esforço: com um leitor no meio, o WAL esvazia no próximo.
-		db.W.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		// Sem esperar leitores: o TRUNCATE trava os outros escritores enquanto
+		// espera, e com vários processos isso passava do busy_timeout deles.
+		ctx := context.Background()
+		c, err := db.W.Conn(ctx)
+		if err != nil {
+			return nil
+		}
+		defer c.Close()
+		c.ExecContext(ctx, `PRAGMA busy_timeout = 0`)
+		c.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+		c.ExecContext(ctx, `PRAGMA busy_timeout = 10000`)
 	}
 	return nil
 }

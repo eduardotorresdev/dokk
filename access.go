@@ -211,14 +211,14 @@ func (a *auth) decide(pattern string, r *http.Request) (u *user, status int, key
 			return u, http.StatusForbidden, "err.forbidden"
 		}
 	default:
+		// Escopo só admin não lê apps (403); ler pede read, mexer pede operate.
+		if s := u.scope; s != nil && !s.Read {
+			return u, http.StatusForbidden, "err.forbidden"
+		}
 		// Fora das apps do escopo (ou não liberada ao membro): invisível.
 		level := u.level(routeApp(pattern, r))
 		if level == "" {
 			return u, http.StatusNotFound, "err.appNotFound"
-		}
-		// Escopo só admin não lê apps; ler pede read, mexer pede operate.
-		if s := u.scope; s != nil && !s.Read {
-			return u, http.StatusForbidden, "err.forbidden"
 		}
 		if need == accAppOperate && level != levelOperate {
 			return u, http.StatusForbidden, "err.forbidden"

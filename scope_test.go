@@ -158,3 +158,21 @@ func TestTokenScopeGrantable(t *testing.T) {
 		}
 	}
 }
+
+// Escopo só admin não enxerga app nenhuma: o conteúdo de visibleApps (lista,
+// SSE e redes usam o mesmo level) tem de ser vazio, não só o status das rotas.
+func TestAdminOnlyScopeSeesNoApps(t *testing.T) {
+	apps := []swarm.AppWithHistory{{}, {}}
+	apps[0].Name, apps[1].Name = "a", "b"
+	adm := &user{Role: roleAdmin, scope: &tokenScope{Admin: true}}
+	if n := len(visibleApps(adm, apps)); n != 0 {
+		t.Fatalf("admin-only vê %d apps", n)
+	}
+	if l := adm.level("a"); l != "" {
+		t.Fatalf("level = %q", l)
+	}
+	rd := &user{Role: roleAdmin, scope: &tokenScope{Read: true}}
+	if n := len(visibleApps(rd, apps)); n != 2 {
+		t.Fatalf("read vê %d apps", n)
+	}
+}

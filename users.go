@@ -103,7 +103,7 @@ func (u *user) level(app string) string {
 		l = levelOperate
 	}
 	if s := u.scope; s != nil && l != "" {
-		if !s.hasApp(app) {
+		if !s.Read || !s.hasApp(app) {
 			return ""
 		}
 		if !s.Operate {
