@@ -166,6 +166,7 @@ Conceitos:
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help; e "dokk user reset-password" e "dokk user reset-2fa", que só rodam no servidor).
 - Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
 - Proxy reverso: o painel só lê X-Forwarded-For/-Host/-Proto de requisições vindas de um proxy listado (proxy_show / proxy_set {trusted:[ip|cidr]}, só admin; é o mesmo que "dokk proxy"). Sem nenhum, usa o endereço da conexão e o Host. Liste só o proxy, nunca uma faixa de clientes, e só com pedido explícito do usuário.
+- mTLS por caminho (certificado de cliente, só admin): set_mtls {app, env?, ca_file, paths?, cn?, subject?}, show_mtls, remove_mtls; é o mesmo que "dokk mtls" rodado no servidor. O ambiente passa a aceitar certificado de cliente de forma opcional; os paths exigem um válido da CA (e o CN ou subject dado), senão o proxy responde 403 e nada chega à app. A app recebe X-Client-Verify (SUCCESS ou NONE; FAILED nunca chega, porque um certificado inválido derruba o handshake) e X-Client-S-DN, só do proxy: em TODA app o proxy apaga esses cabeçalhos do cliente. Sem pedido do usuário, não ligue nem mude.
 - Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta. O token também tem um escopo (níveis read/operate/admin e apps), escolhido no login: o efetivo é escopo ∩ permissões do dono, com os mesmos 404/403. 429 = limite de requisições por minuto: espere o Retry-After. Uma linha AVISO no resultado (token antigo que vai expirar) deve ser repassada ao usuário, com a data. Tokens de API manuais (para CI) não podem ser criados por aqui nem pela CLI: só o usuário os cria no painel, em Configurações → Tokens de API (exceção de propósito à paridade); se ele pedir um, diga onde. Listar e revogar tokens vale pelas tools token_list/token_revoke. GET /api/session mostra o escopo e o papel já cortados por ele.
 
 Fluxo de release:
@@ -175,7 +176,7 @@ Fluxo de release:
 4. install_release {app, tag, dir} ou rollback_release {app, version?|version_id?, dir} para trocar a versão instalada. Esperam até healthy. version é uma tag do registry; version_id é um deploy do histórico do ambiente (list_versions).
 
 Regras:
-- Não crie release, não instale, não mude domínios, porta, volumes, certificado, redes, ambientes nem a retenção dos logs sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
+- Não crie release, não instale, não mude domínios, porta, volumes, certificado, mTLS, redes, ambientes nem a retenção dos logs sem o usuário pedir. Prefira confirmar app, ambiente e versão antes de mexer em prod.
 - remove_env apaga o ambiente inteiro: só com pedido explícito do usuário, e confirm precisa ser "<app>-<env>". Os volumes nomeados e a pasta <dados>/storage/<app> (bind-mounts) FICAM no servidor (os dados não são apagados); para apagar: docker volume rm <nome> e rm -r /var/lib/dokk/storage/<app>, no servidor.
 - skip_hooks: NUNCA use sem o usuário pedir explicitamente, e só vale com confirm igual ao nome da app. Os hooks do dokk.yml (ex. backup antes do install) rodam nesta máquina, nunca no servidor.
 - exec roda DENTRO do container da app, não no host. mode "run" sobe um container descartável.
@@ -272,6 +273,15 @@ var mcpTools = []map[string]any{
 	})},
 	{"name": "remove_cert", "description": "Remove o certificado próprio: o ambiente volta ao certificado automático do Caddy (o DNS dos domínios precisa apontar para o servidor).", "inputSchema": appSchema(nil)},
 	{"name": "show_cert", "description": "Certificado do ambiente: tipo (auto ou custom), domínios, emissor e validade. Nunca mostra a chave.", "inputSchema": appSchema(nil)},
+	{"name": "set_mtls", "description": "Liga o mTLS por caminho no ambiente (só admin): o site passa a aceitar certificado de cliente de forma OPCIONAL (quem não manda continua acessando), e os caminhos em paths exigem um certificado válido da CA, com filtro opcional de CN exato (cn) ou de subject (subject, forma RFC 2253 como X-Client-S-DN, ex. CN=api.webhook.bb.com.br,O=Banco do Brasil). Sem certificado bom num caminho de paths: 403 do proxy e nada chega à app. A app recebe X-Client-Verify (SUCCESS ou NONE) e X-Client-S-DN (subject), definidos só pelo proxy (o que o cliente mandar nesses cabeçalhos é apagado em toda app). Um certificado inválido derruba o handshake TLS: FAILED nunca chega. A CA (PEM com uma ou mais CAs, cadeia intermediária aceita; validada inteira, sem verify depth) vai só no corpo, nunca na URL; prefira ca_file (caminho nesta máquina). Chave privada no arquivo é recusada.", "inputSchema": appSchema(map[string]any{
+		"ca_file": str("caminho absoluto do PEM da CA de cliente nesta máquina"),
+		"ca":      str("conteúdo PEM da CA de cliente (em vez de ca_file)"),
+		"paths":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "prefixos de caminho que exigem certificado, ex. [\"/api/pagamentos/\"] (prefixo de texto, como o location do nginx; sem *, % ou espaço)"},
+		"cn":      str("só aceita este CN exato nos caminhos (alternativa a subject)"),
+		"subject": str("só aceita este subject exato nos caminhos, forma RFC 2253 (alternativa a cn)"),
+	})},
+	{"name": "remove_mtls", "description": "Desliga o mTLS do ambiente (só admin): o site volta a não pedir certificado de cliente. Os cabeçalhos X-Client-* do cliente continuam sendo apagados.", "inputSchema": appSchema(nil)},
+	{"name": "show_mtls", "description": "Config de mTLS do ambiente: caminhos, filtro, CAs (assunto e validade) e os valores que a app pode receber em X-Client-Verify.", "inputSchema": appSchema(nil)},
 	{"name": "list_envs", "description": "Lista os ambientes da app.", "inputSchema": schema(map[string]any{"app": str("nome da app")}, "app")},
 	{"name": "create_env", "description": "Cria um ambiente na app (sem deploy: instale uma versão nele depois, com env; sem domínio: set_domains depois, se precisar).", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("nome do ambiente novo: minúsculas e dígitos, até 16")}, "app", "env")},
 	{"name": "remove_env", "description": "APAGA um ambiente da app (container, variáveis, histórico e logs guardados). Os volumes nomeados e a pasta <dados>/storage/<app> ficam no servidor, com os dados; para apagar, docker volume rm <nome> e rm -r /var/lib/dokk/storage/<app> no servidor. Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"app": str("nome da app"), "env": str("ambiente a apagar"), "confirm": str("precisa ser exatamente <app>-<env>, ex. web-qa")}, "app", "env", "confirm")},
@@ -319,6 +329,11 @@ type toolArgs struct {
 	Trusted    *[]string       `json:"trusted"`
 	Cert       string          `json:"cert"`
 	CertFile   string          `json:"cert_file"`
+	CAFile     string          `json:"ca_file"`
+	CA         string          `json:"ca"`
+	Paths      []string        `json:"paths"`
+	CN         string          `json:"cn"`
+	Subject    string          `json:"subject"`
 	KeyFile    string          `json:"key_file"`
 	Image      string          `json:"image"`
 	Platform   string          `json:"platform"`
@@ -868,6 +883,37 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 		}
 		dash := func(v string) string { return cmp.Or(v, "—") }
 		return toolText(fmt.Sprintf("certificado de %s-%s\ntipo: %s\ndomínios: %s\nemissor: %s\nvence: %s\n", a.App, cmp.Or(a.Env, "prod"), ssl.Kind, dash(strings.Join(ssl.Hostnames, " ")), dash(ssl.Issuer), dash(ssl.ExpiresAt)), false)
+	case "set_mtls", "remove_mtls", "show_mtls":
+		if r := need("app"); r != nil {
+			return r
+		}
+		var info swarm.MTLSInfo
+		var err error
+		switch p.Name {
+		case "set_mtls":
+			ca := []byte(a.CA)
+			if a.CAFile != "" {
+				if ca, err = os.ReadFile(a.CAFile); err != nil {
+					return toolErr("não consegui ler a CA", err)
+				}
+			}
+			if len(ca) == 0 {
+				return toolText("Parâmetro obrigatório: ca_file (ou ca).", true)
+			}
+			info, err = c.SetMTLS(ctx, a.App, string(ca), a.Paths, a.CN, a.Subject)
+		case "remove_mtls":
+			info, err = c.RemoveMTLS(ctx, a.App)
+		default:
+			info, err = c.ShowMTLS(ctx, a.App)
+		}
+		if err != nil {
+			return toolErr(strings.TrimSuffix(p.Name, "_mtls")+" do mTLS de "+on+" falhou", err)
+		}
+		var rows strings.Builder
+		for _, r := range mtlsRows(info) {
+			fmt.Fprintf(&rows, "%s: %s\n", r[0], r[1])
+		}
+		return toolText(fmt.Sprintf("mTLS de %s-%s\n%s", a.App, cmp.Or(a.Env, "prod"), rows.String()), false)
 	case "list_envs":
 		if r := need("app"); r != nil {
 			return r

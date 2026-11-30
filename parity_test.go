@@ -65,6 +65,9 @@ var cliTools = map[string]struct {
 	"certs set":          {"set_cert", nil},
 	"certs remove":       {"remove_cert", nil},
 	"certs show":         {"show_cert", nil},
+	"mtls set":           {"set_mtls", nil},
+	"mtls remove":        {"remove_mtls", nil},
+	"mtls show":          {"show_mtls", nil},
 	"config get":         {"config", []string{"action"}},
 	"config set":         {"config", []string{"action"}},
 	"config unset":       {"config", []string{"action"}},
@@ -103,6 +106,7 @@ var cliArgParam = map[string]string{
 	"--version": "version", "--bump": "bump", "--install": "install", "--yes": "confirm",
 	"--dir": "dir", "--notes": "notes", "--prerelease": "prerelease", "--image": "image", "--platform": "platform", "--builder": "builder",
 	"--cert": "cert_file", "--key": "key_file",
+	"--ca": "ca_file", "--path": "paths", "--cn": "cn", "--subject": "subject",
 	"[app]": "app", "--before": "before", "--max-age": "max_age", "--max-size": "max_size",
 	"<nome>": "name", "<repo>": "repo", "--force": "force", "<n>": "per_minute",
 	"--json": "", // formato de saída do terminal

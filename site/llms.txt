@@ -57,6 +57,24 @@ Let's Encrypt is automatic. A custom certificate has no screen in the panel; set
 
 The private key goes only in the request body (64 KiB at most; a key in the URL is refused), is stored as a `0600` file on the server and is never returned or logged. Prefer `cert_file`/`key_file` over pasting a key into a conversation. Removing a custom certificate makes Caddy ask Let's Encrypt for one, which needs the domain's DNS pointing to the server.
 
+## Client certificates (mTLS by path)
+
+An environment can ask callers for an OPTIONAL TLS client certificate and require a valid one on chosen path prefixes (admin only, no screen in the panel). Same three ways, same validation:
+
+- MCP: `set_mtls {app, env?, ca_file, paths?, cn?, subject?}` (`ca_file` is a path on the machine running `dokk mcp`; `ca` takes the PEM text instead), `show_mtls {app, env?}`, `remove_mtls {app, env?}`.
+- API: `PUT /api/apps/{name}/mtls[?env=]` with `{"ca":"<PEM>","paths":["/api/pagamentos/"],"cn":"api.webhook.bb.com.br"}` (or `"subject":"CN=…,O=…"` instead of `cn`), `GET` and `DELETE` on the same path. Answers `{enabled, paths, cn?, subject?, cas:[{subject,issuer,expires-at,root}], verify}`. The CA in the URL is refused.
+- On the server's shell: `dokk mtls set <app> --ca <file> [--path <prefix>…] [--cn <name> | --subject <dn>]`, `dokk mtls show <app>`, `dokk mtls remove <app>`, each with `[--env <env>] [--data <dir>]`.
+
+Behaviour, measured on the real Caddy:
+
+- No certificate: the request goes on, the app gets `X-Client-Verify: NONE`. A valid certificate (chains to the CA bundle; the whole chain is checked, there is no verify depth): `X-Client-Verify: SUCCESS` and `X-Client-S-DN: <subject>` (RFC 2253, e.g. `CN=api.webhook.bb.com.br,O=Banco do Brasil`).
+- A certificate that does not validate (other CA, expired, wrong chain) ENDS THE TLS HANDSHAKE (alert `unknown ca`, curl error 56): no HTTP response, the app sees nothing. So `FAILED` never reaches the app; its values are `SUCCESS` or `NONE` only.
+- On a `paths` prefix (plain text prefix, case-insensitive, after Caddy normalises `//`, `/./`, `/../`, `%`-escapes; no `*`, `%` or spaces; up to 32): without a valid certificate, or with a CN or subject that is not the one given (`cn` exact, or `subject` exact; only with at least one path), the proxy answers `403 client certificate required` and nothing reaches the app. Other paths need no certificate.
+- The CA is PEM, up to 20 certificates and 256 KiB; root and intermediates are accepted; every certificate must be a CA and unexpired; a leaf certificate or a private key in the file is refused (400).
+- ON EVERY APP, with or without mTLS: the proxy deletes `X-Client-Verify`, `X-Client-S-DN`, `X_Client_Verify` and `X_Client_S_DN` from incoming requests. An app that reads those headers can trust them only where mTLS is set.
+- Side effect on the whole proxy: while any environment has mTLS, a request whose `Host` header differs from its TLS server name gets `421` on every app.
+- Do not set or change mTLS unless the user asked.
+
 ## Logs
 
 - dokk stores each environment's log on the server (`<data>/logs.db`, SQLite, `0600`). The lines of a version stay readable after a new deploy, a rollback, a restart or a variable change. New lines are written in batches, so they appear within about a second.
@@ -123,6 +141,7 @@ The private key goes only in the request body (64 KiB at most; a key in the URL 
 | `proxy_show` / `proxy_set` | `trusted` (list of IP or CIDR, for set; empty = none) | Admin only. Reverse proxies whose `X-Forwarded-*` headers the panel trusts |
 | `set_domains` / `set_port` | `app`, `env?`, the domains / the port | Domains (HTTPS automatic) and container port of an environment |
 | `set_mounts` | `app`, `env?`, `mounts` (list of `host:/container/path[:ro]`; empty list removes all) | Replace the environment's volumes and wait for the container to be recreated |
+| `set_mtls` / `show_mtls` / `remove_mtls` | `app`, `env?` (+ `ca_file` or `ca`, `paths?`, `cn?`, `subject?` for set) | Client certificate (mTLS) by path (see Client certificates); admin only; the CA is public, a key in the file is refused |
 | `set_cert` / `show_cert` / `remove_cert` | `app`, `env?` (+ `cert_file` and `key_file`, or `cert` and `key`, for set) | Custom certificate of an environment (see Certificates); the key is never returned |
 | `config` | `action` get\|set\|unset, `key` "builder", `value?` | This machine's builder: docker, podman, auto or a binary path |
 
@@ -170,6 +189,7 @@ For each app from `dokku apps:list`, write down:
 - Container port: `dokku ports:report <app>` (older versions: `dokku proxy:ports <app>`). You need the container side of the mapping, e.g. `5000` in `http:80:5000`.
 - Volumes: `dokku storage:report <app>` (host path, container path, options).
 - Certificate: `dokku certs:report <app>`. Note whether it is a custom one (you need its `.crt` and `.key` files) or Let's Encrypt (nothing to carry).
+- Client certificates: look for `ssl_verify_client` in the app's `nginx.conf.sigil` (see step 5b).
 - Databases and other services: per plugin, `dokku <db>:list`, `dokku <db>:info <service>` (version, DSN), `dokku <db>:links <service>` (which apps use it). `<db>` is `postgres`, `mysql`, `redis`…
 - Processes: the new dokk routes traffic to one container port per environment. An app with several process types (web + worker) becomes one app per process, when the image can start each one by itself.
 
@@ -247,6 +267,28 @@ Nothing is copied for you. Decide with the user when writes stop on the old app:
 - Let's Encrypt: nothing to carry. Caddy issues a new certificate by itself when the domain is set on the app and its DNS points to the new server.
 - Custom certificate: copy the `.crt` and `.key` from the old server over SSH to the machine you work from, then `set_cert {app, env?, cert_file, key_file}` through the MCP (or `PUT /api/apps/{name}/cert`, or `dokk certs set <app> --cert <file> --key <file> [--env <env>]` on the new server's shell); check with `show_cert` / `dokk certs show <app>`. Set the app's domains first: the certificate is refused if it does not cover them. Delete the copies afterwards. Setting it before the DNS switch makes the first request after the switch already valid.
 - A domain set on an app while its public DNS does not point to this server (and with no custom certificate): Caddy redirects port 80 to HTTPS and the TLS handshake fails until a certificate exists. Only that domain is affected; other apps keep working. It resolves by itself after the DNS points here.
+
+### 5b. Client certificates (`ssl_verify_client` in `nginx.conf.sigil`)
+
+An old app that checks a TLS client certificate (a bank's webhook, for example) has it in a custom `nginx.conf.sigil` (or an nginx include) and in a CA file next to it. Inventory it: `grep -n "ssl_verify_client\|ssl_client_certificate\|ssl_verify_depth\|ssl_client_s_dn\|X-Client" nginx.conf.sigil`. Mapping:
+
+| nginx | dokk |
+| --- | --- |
+| `ssl_client_certificate bb.cer;` | `--ca bb.cer` (PEM with the root and the intermediates; every certificate must be a CA) |
+| `ssl_verify_client optional;` | always optional: the whole site accepts a client with no certificate |
+| `ssl_verify_depth 3;` | nothing to set: the whole chain is verified against the bundle, there is no depth |
+| `location /api/pagamentos/ { if ($ssl_client_verify != SUCCESS) { return 403; } … }` | `--path /api/pagamentos/` (repeat it for more paths); no valid certificate = `403` from the proxy, nothing reaches the app |
+| `if ($ssl_client_s_dn !~ "CN=api.webhook.bb.com.br") { return 403; }` | `--cn api.webhook.bb.com.br` (exact CN), or `--subject "CN=…,O=…"` (exact subject) |
+| `proxy_set_header X-Client-Verify $ssl_client_verify;` (only in that location; `""` elsewhere) | automatic on every request of the environment: `X-Client-Verify` and `X-Client-S-DN`; both are deleted from what the client sends, on every app |
+
+```sh
+# on the new server
+dokk mtls set seletivos --ca bb.cer --path /api/pagamentos/ --cn api.webhook.bb.com.br [--env prod]
+dokk mtls show seletivos
+# MCP: set_mtls {app:"seletivos", ca_file:"/path/bb.cer", paths:["/api/pagamentos/"], cn:"api.webhook.bb.com.br"}
+```
+
+The ONE difference to explain to the user: with nginx `optional`, a client that sends a certificate that does not validate gets `X-Client-Verify: FAILED` and the app decides. With dokk the TLS handshake is ended before any HTTP, so `FAILED` never reaches the app; it sees `SUCCESS` or `NONE`. An app that returns 403 on `FAILED` needs no change: the caller just gets a TLS error instead of a 403. Also: the paths are text prefixes like `location`; the CN filter is an exact CN (nginx's regex or substring match must be rewritten as the exact value); a subject filter uses the RFC 2253 form `dokk mtls show` prints.
 
 ### 6. Cutover
 

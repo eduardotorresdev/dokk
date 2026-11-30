@@ -33,6 +33,7 @@ type site struct {
 	Domains   []string
 	Port      string
 	Cert, Key string // caminhos dentro do container; vazio = ACME
+	MTLS      *MTLS  // mTLS por caminho do ambiente (nil = sem)
 }
 
 // GenerateCaddyfile monta o Caddyfile. Os labels podem ter sido editados
@@ -61,21 +62,45 @@ func GenerateCaddyfile(sites []site, email string) string {
 			port = defaultPort
 		}
 		fmt.Fprintf(&b, "\n%s {\n", strings.Join(domains, ", "))
-		if s.Cert != "" {
+		switch {
+		case s.MTLS != nil:
+			// Opcional: sem certificado o acesso segue (NONE); um certificado
+			// que não fecha com a CA do ambiente derruba o handshake.
+			b.WriteString("\ttls")
+			if s.Cert != "" {
+				fmt.Fprintf(&b, " %s %s", s.Cert, s.Key)
+			}
+			fmt.Fprintf(&b, " {\n\t\tclient_auth {\n\t\t\tmode verify_if_given\n\t\t\ttrust_pool file /certs/%s.ca.pem\n\t\t}\n\t}\n", s.Service)
+		case s.Cert != "":
 			fmt.Fprintf(&b, "\ttls %s %s\n", s.Cert, s.Key)
+		}
+		// Tudo dentro de um route: a ordem é a escrita (fora dele o Caddy
+		// ordena as diretivas iguais por matcher, e o apagar dos cabeçalhos
+		// viria depois de defini-los). Os cabeçalhos que só o proxy define
+		// saem de toda requisição, em todo site, antes de qualquer outra coisa.
+		b.WriteString("\troute {\n")
+		for _, h := range proxyHeaders {
+			fmt.Fprintf(&b, "\t\trequest_header -%s\n", h)
+		}
+		if s.MTLS != nil {
+			writeMTLSRules(&b, s.MTLS)
 		}
 		// O destino vem do arquivo de rota, lido a cada requisição (e a cada
 		// tentativa): na troca de versão ele aponta para o candidato sem
 		// reload do Caddy, que derruba conexões (ver route). Uma conexão
 		// recusada é tentada de novo por proxyTry.
-		fmt.Fprintf(&b, "\treverse_proxy {file.%s/%s}:%s {\n\t\tlb_try_duration %ds\n\t\tlb_try_interval 250ms\n\t}\n}\n", routesInCaddy, s.Service, port, int(proxyTry/time.Second))
+		fmt.Fprintf(&b, "\t\treverse_proxy {file.%s/%s}:%s {\n\t\t\tlb_try_duration %ds\n\t\t\tlb_try_interval 250ms\n\t\t}\n\t}\n}\n", routesInCaddy, s.Service, port, int(proxyTry/time.Second))
 	}
 	return b.String()
 }
 
 // sites lê os blocos a partir dos serviços; nets são as redes privadas que
 // o Caddy precisa alcançar.
-func (c *Client) sites(services []service) (sites []site, nets []string) {
+func (c *Client) sites(services []service) (sites []site, nets []string, err error) {
+	mtls, err := c.mtlsAll()
+	if err != nil {
+		return nil, nil, err
+	}
 	owners := domainOwners(services)
 	for _, s := range services {
 		r := s.ref()
@@ -93,10 +118,13 @@ func (c *Client) sites(services []service) (sites []site, nets []string) {
 		if fileExists(crt) && fileExists(key) {
 			st.Cert, st.Key = "/certs/"+filepath.Base(crt), "/certs/"+filepath.Base(key)
 		}
+		if m, ok := mtls[mtlsKey(r)]; ok {
+			st.MTLS = &m
+		}
 		sites = append(sites, st)
 		nets = append(nets, r.Network())
 	}
-	return sites, nets
+	return sites, nets, nil
 }
 
 // domainOwners resolve o domínio repetido em mais de um serviço (label
@@ -211,7 +239,14 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	if err != nil {
 		return err
 	}
-	sites, want := c.sites(snap.services)
+	sites, want, err := c.sites(snap.services)
+	if err != nil {
+		return err
+	}
+	// O arquivo da CA antes do validate, que o lê.
+	if err := c.writeMTLSFiles(sites); err != nil {
+		return err
+	}
 	text := GenerateCaddyfile(sites, c.Settings().AcmeEmail)
 	etc := filepath.Join(c.caddyDir(), "etc")
 	cf := filepath.Join(etc, "Caddyfile")

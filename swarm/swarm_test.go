@@ -97,6 +97,9 @@ func TestUpdateOrder(t *testing.T) {
 	}
 }
 
+// stripHeaders: M1, o que todo site apaga antes do reverse_proxy.
+const stripHeaders = "\t\trequest_header -X-Client-Verify\n\t\trequest_header -X-Client-S-DN\n\t\trequest_header -X_Client_Verify\n\t\trequest_header -X_Client_S_DN\n"
+
 func TestGenerateCaddyfile(t *testing.T) {
 	got := GenerateCaddyfile([]site{
 		{Service: "web-prod", Domains: []string{"web.example.com", "www.example.com"}, Port: "8080"},
@@ -112,16 +115,20 @@ func TestGenerateCaddyfile(t *testing.T) {
 
 api-qa.example.com {
 	tls /certs/api-qa.crt /certs/api-qa.key
-	reverse_proxy {file./etc/caddy/routes/api-qa}:80 {
-		lb_try_duration 5s
-		lb_try_interval 250ms
+	route {
+` + stripHeaders + `		reverse_proxy {file./etc/caddy/routes/api-qa}:80 {
+			lb_try_duration 5s
+			lb_try_interval 250ms
+		}
 	}
 }
 
 web.example.com, www.example.com {
-	reverse_proxy {file./etc/caddy/routes/web-prod}:8080 {
-		lb_try_duration 5s
-		lb_try_interval 250ms
+	route {
+` + stripHeaders + `		reverse_proxy {file./etc/caddy/routes/web-prod}:8080 {
+			lb_try_duration 5s
+			lb_try_interval 250ms
+		}
 	}
 }
 `

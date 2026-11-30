@@ -176,3 +176,32 @@ func (c *Client) NetworkAttach(ctx context.Context, network, app string, connect
 	_, err := c.Do(ctx, http.MethodPost, "/api/networks/"+url.PathEscape(network)+"/"+action, body)
 	return err
 }
+
+// SetMTLS liga o mTLS por caminho do ambiente (CA de cliente em PEM, caminhos
+// que exigem certificado e filtro opcional de CN ou de subject). A CA vai só
+// no corpo da requisição.
+func (c *Client) SetMTLS(ctx context.Context, app, ca string, paths []string, cn, subject string) (swarm.MTLSInfo, error) {
+	if paths == nil {
+		paths = []string{}
+	}
+	return c.mtls(ctx, http.MethodPut, app, map[string]any{"ca": ca, "paths": paths, "cn": cn, "subject": subject})
+}
+
+// RemoveMTLS desliga o mTLS do ambiente.
+func (c *Client) RemoveMTLS(ctx context.Context, app string) (swarm.MTLSInfo, error) {
+	return c.mtls(ctx, http.MethodDelete, app, nil)
+}
+
+// ShowMTLS devolve a config de mTLS do ambiente (sem a CA em PEM).
+func (c *Client) ShowMTLS(ctx context.Context, app string) (swarm.MTLSInfo, error) {
+	return c.mtls(ctx, http.MethodGet, app, nil)
+}
+
+func (c *Client) mtls(ctx context.Context, method, app string, body any) (swarm.MTLSInfo, error) {
+	var info swarm.MTLSInfo
+	data, err := c.Do(ctx, method, appPath(app, "mtls"), body)
+	if err != nil {
+		return info, err
+	}
+	return info, json.Unmarshal(data, &info)
+}

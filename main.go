@@ -707,6 +707,59 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	})
 	mux.HandleFunc("DELETE /api/apps/{name}/cert", func(w http.ResponseWriter, r *http.Request) { cert(w, r, client.RemoveCert) })
 
+	// mTLS por caminho do ambiente: CLI (no servidor), API e MCP, admin-only
+	// como o certificado. A CA (pública) vai só no corpo; na URL, recusada.
+	mtls := func(w http.ResponseWriter, r *http.Request, do func(context.Context, swarm.Ref) (swarm.MTLSInfo, error)) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		info, err := do(r.Context(), app.Ref())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+	}
+	mux.HandleFunc("GET /api/apps/{name}/mtls", func(w http.ResponseWriter, r *http.Request) { mtls(w, r, client.ShowMTLS) })
+	mux.HandleFunc("PUT /api/apps/{name}/mtls", func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Has("ca") || q.Has("cert") {
+			writeError(w, r, http.StatusBadRequest, "err.mtlsInQuery")
+			return
+		}
+		var body struct {
+			CA      string   `json:"ca"`
+			Paths   []string `json:"paths"`
+			CN      string   `json:"cn"`
+			Subject string   `json:"subject"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, swarm.MaxMTLSCA+16<<10))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil || body.CA == "" {
+			status := http.StatusBadRequest
+			if tooBig := new(*http.MaxBytesError); errors.As(err, tooBig) {
+				status = http.StatusRequestEntityTooLarge
+			} else if err != nil && strings.HasPrefix(err.Error(), "json: unknown field ") {
+				badBody(w, r, err)
+				return
+			}
+			writeError(w, r, status, "err.invalidBody")
+			return
+		}
+		mtls(w, r, func(c context.Context, ref swarm.Ref) (swarm.MTLSInfo, error) {
+			info, err := client.SetMTLS(c, ref, []byte(body.CA), body.Paths, body.CN, body.Subject)
+			monitor.Poke()
+			return info, err
+		})
+	})
+	mux.HandleFunc("DELETE /api/apps/{name}/mtls", func(w http.ResponseWriter, r *http.Request) {
+		mtls(w, r, func(c context.Context, ref swarm.Ref) (swarm.MTLSInfo, error) {
+			info, err := client.RemoveMTLS(c, ref)
+			monitor.Poke()
+			return info, err
+		})
+	})
+
 	// Volumes recriam o container: ação em segundo plano.
 	mux.HandleFunc("PUT /api/apps/{name}/mounts", func(w http.ResponseWriter, r *http.Request) {
 		app, ok := lookup(w, r)

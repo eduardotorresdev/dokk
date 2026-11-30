@@ -48,6 +48,11 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		_, err := os.Stat(filepath.Join(client.DataDir, "caddy", "certs", "web-"+env+".crt"))
 		return err == nil
 	}
+	mtlsBody, _ := json.Marshal(map[string]any{"ca": testClientCA(t, "BB Root", time.Now().Add(time.Hour)), "paths": []string{"/api/pagamentos/"}})
+	mtlsOn := func(env string) bool {
+		info, err := client.ShowMTLS(context.Background(), swarm.Ref{App: "web", Env: env})
+		return err == nil && info.Enabled
+	}
 	docker := func(parts ...string) func() bool {
 		return func() bool { return len(run.called(parts...)) > 0 }
 	}
@@ -73,6 +78,8 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		"DELETE /api/apps/{name}/logs/policy": {{"DELETE", "/api/apps/web/logs/policy?env=qa", ``, func() bool { return !logOverride(qa) }}},
 		"PUT /api/apps/{name}/cert":           {{"PUT", "/api/apps/web/cert?env=qa", string(pair), func() bool { return certFile("qa") }}},
 		"DELETE /api/apps/{name}/cert":        {{"DELETE", "/api/apps/web/cert?env=qa", ``, func() bool { return !certFile("qa") }}},
+		"PUT /api/apps/{name}/mtls":           {{"PUT", "/api/apps/web/mtls?env=qa", string(mtlsBody), func() bool { return mtlsOn("qa") && !mtlsOn("prod") }}},
+		"DELETE /api/apps/{name}/mtls":        {{"DELETE", "/api/apps/web/mtls?env=qa", ``, func() bool { return !mtlsOn("qa") }}},
 		"PUT /api/apps/{name}/mounts":         {{"PUT", "/api/apps/web/mounts?env=qa", `{"mounts":[{"host":"data","container":"/data"}]}`, docker("service update", "--mount-add", " web-qa")}},
 		"POST /api/apps/{name}/install":       {{"POST", "/api/apps/web/install?env=qa", `{"image":"nginx:2"}`, docker("service update", "--image nginx:2", " web-qa")}},
 		"POST /api/apps/{name}/deploy":        {{"POST", "/api/apps/web/deploy?env=qa", `{"image":"nginx:9"}`, docker("service update", "--image nginx:9", " web-qa")}},

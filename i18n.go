@@ -127,6 +127,7 @@ func errMsg(lang string, err error) string {
 		netNF  *swarm.NetworkNotFoundError
 		name   *swarm.InvalidNameError
 		cert   *swarm.CertError
+		mtls   *swarm.MTLSError
 		verNF  *swarm.VersionNotFoundError
 		logPol *swarm.InvalidLogPolicyError
 		logCur *swarm.InvalidLogCursorError
@@ -198,6 +199,15 @@ func errMsg(lang string, err error) string {
 			return msgLang(lang, key)
 		}
 		return msgLang(lang, key) + ": " + cert.Detail
+	case errors.As(err, &mtls):
+		key, ok := map[string]string{"empty": "err.mtlsEmpty", "key": "err.mtlsKey", "not-ca": "err.mtlsNotCA", "expired": "err.mtlsExpired", "not-yet-valid": "err.mtlsNotYetValid", "too-big": "err.mtlsTooBig", "too-many": "err.mtlsTooMany", "path": "err.mtlsPath", "paths-count": "err.mtlsPaths", "cn": "err.mtlsCN", "subject": "err.mtlsSubject", "filter": "err.mtlsFilter", "filter-both": "err.mtlsFilterBoth"}[mtls.Reason]
+		if !ok {
+			key = "err.mtlsParse"
+		}
+		if mtls.Detail == "" {
+			return msgLang(lang, key)
+		}
+		return msgLang(lang, key) + ": " + mtls.Detail
 	case errors.As(err, &verNF):
 		return msgLang(lang, "err.versionNotFound", verNF.ID)
 	case errors.As(err, &logPol):
@@ -220,7 +230,7 @@ func errStatus(err error) int {
 		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError), new(*swarm.DomainInUseError)},
 		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.PortClosedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
 		http.StatusServiceUnavailable:  {new(*swarm.InterruptedError)},
-		http.StatusBadRequest:          {new(*swarm.InvalidProbeWindowError), new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
+		http.StatusBadRequest:          {new(*swarm.InvalidProbeWindowError), new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.MTLSError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
 	} {
 		for _, t := range target {
 			if errors.As(err, t) {
@@ -418,6 +428,21 @@ var catalog = map[string]map[string]string{
 		"err.certDomains":             "the environment's custom certificate does not cover this domain; replace or remove the certificate first (dokk certs)",
 		"err.certParse":               "could not read the certificate or the key",
 		"err.certInQuery":             "send the certificate and the key in the request body, never in the URL",
+		"err.mtlsEmpty":               "the client CA is empty: send the PEM of one or more CA certificates",
+		"err.mtlsParse":               "could not read the client CA: send PEM CERTIFICATE blocks only",
+		"err.mtlsKey":                 "that file has a private key: send only the CA certificate (the key is never needed or stored)",
+		"err.mtlsNotCA":               "this certificate is not a CA (basicConstraints CA:TRUE); send the CA, not a client certificate",
+		"err.mtlsExpired":             "the client CA has expired",
+		"err.mtlsNotYetValid":         "the client CA is not valid yet",
+		"err.mtlsTooBig":              "the client CA is too large (256 KB at most)",
+		"err.mtlsTooMany":             "too many certificates in the client CA (20 at most)",
+		"err.mtlsPath":                "invalid path: start with / and use only letters, digits and . _ ~ : @ + , = / - (no *, %, spaces, // or .. segments)",
+		"err.mtlsPaths":               "too many paths (32 at most)",
+		"err.mtlsCN":                  "invalid CN: letters, digits, space and . _ @ - only (64 characters at most)",
+		"err.mtlsSubject":             "invalid subject: use the RFC 2253 form that `dokk mtls show` or X-Client-S-DN prints, e.g. CN=name,O=org",
+		"err.mtlsFilter":              "the CN and subject filters need at least one path",
+		"err.mtlsFilterBoth":          "use either the CN filter or the subject filter, not both",
+		"err.mtlsInQuery":             "send the client CA in the request body, never in the URL",
 		"err.versionNotFound":         "version %s not found in this environment's history",
 		"err.logPolicyAge":            "invalid max age %q: use a number and a unit, like 14d, 36h or 90m (at least 1m)",
 		"err.logPolicySize":           "invalid max size %q: use a number and a unit, like 200MB or 1GB (at least 1MB)",
@@ -594,6 +619,21 @@ var catalog = map[string]map[string]string{
 		"err.certDomains":             "el certificado propio del entorno no cubre este dominio; cambia o quita el certificado antes (dokk certs)",
 		"err.certParse":               "no se pudo leer el certificado o la clave",
 		"err.certInQuery":             "envía el certificado y la clave en el cuerpo de la solicitud, nunca en la URL",
+		"err.mtlsEmpty":               "la CA de cliente está vacía: envía el PEM de uno o más certificados de CA",
+		"err.mtlsParse":               "no se pudo leer la CA de cliente: envía solo bloques PEM CERTIFICATE",
+		"err.mtlsKey":                 "ese archivo tiene una clave privada: envía solo el certificado de la CA (la clave nunca hace falta ni se guarda)",
+		"err.mtlsNotCA":               "este certificado no es de una CA (basicConstraints CA:TRUE); envía la CA, no un certificado de cliente",
+		"err.mtlsExpired":             "la CA de cliente ha caducado",
+		"err.mtlsNotYetValid":         "la CA de cliente todavía no es válida",
+		"err.mtlsTooBig":              "la CA de cliente es demasiado grande (256 KB como máximo)",
+		"err.mtlsTooMany":             "demasiados certificados en la CA de cliente (20 como máximo)",
+		"err.mtlsPath":                "ruta inválida: empieza con / y usa solo letras, dígitos y . _ ~ : @ + , = / - (sin *, %, espacios, // ni segmentos ..)",
+		"err.mtlsPaths":               "demasiadas rutas (32 como máximo)",
+		"err.mtlsCN":                  "CN inválido: solo letras, dígitos, espacio y . _ @ - (64 caracteres como máximo)",
+		"err.mtlsSubject":             "subject inválido: usa la forma RFC 2253 que muestran `dokk mtls show` o X-Client-S-DN, p. ej. CN=nombre,O=org",
+		"err.mtlsFilter":              "los filtros de CN y de subject necesitan al menos una ruta",
+		"err.mtlsFilterBoth":          "usa el filtro de CN o el de subject, no los dos",
+		"err.mtlsInQuery":             "envía la CA de cliente en el cuerpo de la solicitud, nunca en la URL",
 		"err.versionNotFound":         "versión %s no encontrada en el historial de este entorno",
 		"err.logPolicyAge":            "edad máxima inválida %q: usa un número y una unidad, como 14d, 36h o 90m (mínimo 1m)",
 		"err.logPolicySize":           "tamaño máximo inválido %q: usa un número y una unidad, como 200MB o 1GB (mínimo 1MB)",
@@ -770,6 +810,21 @@ var catalog = map[string]map[string]string{
 		"err.certDomains":             "o certificado próprio do ambiente não cobre este domínio; troque ou remova o certificado antes (dokk certs)",
 		"err.certParse":               "não foi possível ler o certificado ou a chave",
 		"err.certInQuery":             "envie o certificado e a chave no corpo da requisição, nunca na URL",
+		"err.mtlsEmpty":               "a CA de cliente está vazia: envie o PEM de um ou mais certificados de CA",
+		"err.mtlsParse":               "não foi possível ler a CA de cliente: envie só blocos PEM CERTIFICATE",
+		"err.mtlsKey":                 "esse arquivo tem uma chave privada: envie só o certificado da CA (a chave nunca é necessária nem guardada)",
+		"err.mtlsNotCA":               "este certificado não é de uma CA (basicConstraints CA:TRUE); envie a CA, não um certificado de cliente",
+		"err.mtlsExpired":             "a CA de cliente expirou",
+		"err.mtlsNotYetValid":         "a CA de cliente ainda não é válida",
+		"err.mtlsTooBig":              "a CA de cliente é grande demais (256 KB no máximo)",
+		"err.mtlsTooMany":             "certificados demais na CA de cliente (20 no máximo)",
+		"err.mtlsPath":                "caminho inválido: comece com / e use só letras, dígitos e . _ ~ : @ + , = / - (sem *, %, espaços, // nem segmentos ..)",
+		"err.mtlsPaths":               "caminhos demais (32 no máximo)",
+		"err.mtlsCN":                  "CN inválido: só letras, dígitos, espaço e . _ @ - (64 caracteres no máximo)",
+		"err.mtlsSubject":             "subject inválido: use a forma RFC 2253 que `dokk mtls show` ou X-Client-S-DN mostram, ex. CN=nome,O=org",
+		"err.mtlsFilter":              "os filtros de CN e de subject precisam de pelo menos um caminho",
+		"err.mtlsFilterBoth":          "use o filtro de CN ou o de subject, não os dois",
+		"err.mtlsInQuery":             "envie a CA de cliente no corpo da requisição, nunca na URL",
 		"err.versionNotFound":         "versão %s não encontrada no histórico deste ambiente",
 		"err.logPolicyAge":            "idade máxima inválida %q: use um número e uma unidade, como 14d, 36h ou 90m (mínimo 1m)",
 		"err.logPolicySize":           "tamanho máximo inválido %q: use um número e uma unidade, como 200MB ou 1GB (mínimo 1MB)",

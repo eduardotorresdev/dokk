@@ -221,6 +221,40 @@ An agent uses the MCP tools `set_cert {app, env?, cert_file, key_file}` (paths o
 
 The `dokk certs` commands read the files and talk to the local Docker, so they work on the server itself, not through `dokk login`; from another machine use the API or the MCP tools.
 
+### Client certificates (mTLS by path)
+
+Some callers (a bank's payment webhook, a partner API) authenticate with a TLS **client certificate**. dokk can ask for one on an environment and require a valid one on chosen paths, without touching the other paths or the other apps. It is an admin-only setting, like custom certificates, with no screen in the panel:
+
+```sh
+# on the server (reads the CA file, talks to the local Docker)
+dokk mtls set seletivos --ca bb.cer --path /api/pagamentos/ --cn api.webhook.bb.com.br [--env prod] [--data /var/lib/dokk]
+dokk mtls show seletivos [--env prod] [--json]
+dokk mtls remove seletivos [--env prod]
+
+# from anywhere, over the API (admin session or API token); the CA goes in the body, never in the URL
+jq -n --rawfile ca bb.cer '{ca:$ca, paths:["/api/pagamentos/"], cn:"api.webhook.bb.com.br"}' |
+  curl -fsS -X PUT "$DOKK_URL/api/apps/seletivos/mtls" -H "Authorization: Bearer $DOKK_TOKEN" -H "Content-Type: application/json" -d @-
+curl -fsS "$DOKK_URL/api/apps/seletivos/mtls" -H "Authorization: Bearer $DOKK_TOKEN"
+curl -fsS -X DELETE "$DOKK_URL/api/apps/seletivos/mtls" -H "Authorization: Bearer $DOKK_TOKEN"
+```
+
+MCP: `set_mtls {app, env?, ca_file, paths?, cn?, subject?}` (or `ca` with the PEM text), `show_mtls`, `remove_mtls`.
+
+What it does, as measured on the real Caddy (not as documented elsewhere):
+
+- **The client certificate is optional on the whole site** (`client_auth` with `verify_if_given`, only on the domains of that app and environment). A browser or a caller with no certificate keeps working: the app receives `X-Client-Verify: NONE`.
+- **`FAILED` never happens.** nginx's `ssl_verify_client optional` lets a client with a bad certificate through with `FAILED`; Caddy's `verify_if_given` instead **ends the TLS handshake** when the client sends a certificate that does not validate (TLS alert `unknown ca`; curl exits with error 56, a browser shows a connection error). No HTTP response exists, so the app sees nothing, on any path. The values the app can receive are only `SUCCESS` and `NONE`.
+- **A valid certificate** is one that chains to the CA you gave. The whole chain is verified against that bundle; there is no "verify depth" (nginx's `ssl_verify_depth`). The bundle may hold a root and intermediates (PEM, up to 20 certificates, 256 KiB); the client may send only its own certificate or the leaf plus intermediates. Every certificate must be a CA (`basicConstraints CA:TRUE`) and unexpired; a client certificate or a private key in the file is refused (a key is never stored or echoed).
+- **Paths** (`--path`, repeatable, up to 32): a text prefix, like nginx's `location` (`/api/pagamentos/` covers everything below it; `/api/pagamentos` also covers `/api/pagamentosX`). The match ignores case and is made after Caddy normalises the path, so `//`, `/./`, `/../` and `%`-escapes do not get around it. Only letters, digits and `. _ ~ : @ + , = / -` are accepted (no `*`, `%`, spaces).
+- On a protected path, **no valid certificate (or the wrong CN or subject) gives `403 client certificate required` from the proxy, and nothing reaches the app.** Other paths do not need a certificate. Without `--path` the site only forwards the headers below and enforces nothing.
+- **Filter** (only with at least one `--path`; one of the two): `--cn` is an exact CN (letters, digits, space and `. _ @ -`); `--subject` is the exact subject in the form shown by `dokk mtls show` and by `X-Client-S-DN` (RFC 2253, most specific first, e.g. `CN=api.webhook.bb.com.br,O=Banco do Brasil`).
+- **Headers for the app**, set by the proxy only, on every request of an environment that has mTLS: `X-Client-Verify` (`SUCCESS` or `NONE`) and, with a certificate, `X-Client-S-DN` (its subject).
+- **Always, on every app, with or without mTLS**: Caddy deletes `X-Client-Verify` and `X-Client-S-DN` from the incoming request before it reaches the app, and also `X_Client_Verify` and `X_Client_S_DN` (servers that turn `_` into `-`, such as CGI and WSGI, would read those as the real ones). A client can no longer forge them.
+- **One side effect on the whole server.** As soon as one environment has client authentication, Caddy turns on strict SNI/Host matching for the entire proxy: a request whose `Host` header differs from the TLS server name now gets `421` on every app. Browsers and normal clients never do that; `curl -H 'Host: other' https://this-app/` does.
+- Everything else is as for custom certificates: the Caddyfile is validated before the reload and the old configuration comes back if Caddy refuses; it works with a custom certificate and with Let's Encrypt; a rename moves it, removing the environment or the app deletes it, and a zero-downtime switch applies the same rules to the candidate (the proxy is in front of both).
+
+The configuration lives in `dokk.db` (document `mtls`, one entry per `<app>/<env>`); the CA file Caddy reads is derived from it on every sync, in `<data>/caddy/certs/<app>-<env>.ca.pem` (`0600`). If that document cannot be read, the Caddyfile is not generated (a protected path is never opened by accident).
+
 ## Users and permissions
 
 There are two roles. An **admin** can do everything. A **member** only sees the apps an admin shared with them, each at one level that is valid for every environment of that app:
@@ -378,7 +412,7 @@ API tokens created before scoped tokens existed stop working 7 days after the up
 
 ### Migrating from the Dokku-based dokk
 
-Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
+Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. An nginx `ssl_verify_client` (a client certificate required on some paths) becomes `dokk mtls`; the guide has the mapping and the one behaviour that differs (`FAILED` never reaches the app). The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
 
 ## Uninstall
 
@@ -400,6 +434,7 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 - Turn on [two-factor authentication](#two-factor-authentication), and require it from everyone if more people have access. The TOTP secret, the recovery codes and the QR code never appear in a URL or in the logs; the QR image is served only to the user who is enrolling.
 - Give members the lowest level that works: `operate` lets them read the app's variable values and run commands inside its containers. Sessions and tokens are tied to the user's password: changing it, resetting 2FA or removing the user revokes them immediately. Give each token the smallest scope and validity that works (see [Sessions and API tokens](#sessions-and-api-tokens)).
 - Registry credentials stay on the server and are never sent back to the browser.
+- The proxy deletes `X-Client-Verify` and `X-Client-S-DN` (and the `X_Client_…` spellings) from every incoming request, on every app; only the proxy sets them, and only on environments with mTLS (see [Client certificates](#client-certificates-mtls-by-path)).
 - Certificate private keys go in only (`dokk certs set` on the server, `PUT /api/apps/{name}/cert`, the MCP tool `set_cert`): accepted in the request body, stored as a `0600` file, never logged and never returned by any endpoint or tool.
 - The panel's state (`<data>/dokk.db`) and the stored app logs (`<data>/logs.db`) are `0600` files, with their `-wal` and `-shm` companions, in a `0700` directory: readable by root only. Deleted secrets do not linger in the database file: `dokk.db` zeroes what it frees (`secure_delete`) and empties its write-ahead log after every change, so a TOTP secret removed by `reset-2fa` or a replaced GitHub App key is gone from the disk. The `*.migrated` files left by the upgrade still hold the old copies; delete them once you no longer need a downgrade.
 - Reading stored app logs takes the same login as the rest of the app; the retention policy is changed on the server, over the API or the MCP, never from a screen of the panel.
@@ -472,6 +507,7 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (a manual API token, `dokk_...`, with a s
 | `dokk port set <app> <port> [--env e]` | `set_port` | Container port that receives the traffic |
 | `dokk mounts set <app> [host:container[:ro]…] [--env e]` | `set_mounts {app, mounts, env?}` | Replaces the environment's volumes (recreates the container) |
 | `dokk certs set <app> --cert <file> --key <file>` / `certs remove <app>` / `certs show <app>`, each with `[--env e] [--data <dir>]` | `set_cert {app, cert_file, key_file, env?}` / `remove_cert` / `show_cert` | Custom certificate (see [HTTPS](#https-and-certificates)). The CLI command runs on the server; the tools go through the API |
+| `dokk mtls set <app> --ca <file> [--path <p>…] [--cn <name> \| --subject <dn>]` / `mtls remove <app>` / `mtls show <app>`, each with `[--env e] [--data <dir>]` | `set_mtls {app, ca_file, paths?, cn?, subject?, env?}` / `remove_mtls` / `show_mtls` | Optional client certificate on the environment, required on the paths given (see [Client certificates](#client-certificates-mtls-by-path)). Admin only; the CLI command runs on the server, the tools go through the API |
 | `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)); not the app's variables |
 | `dokk token list` / `token revoke <id>` | `token_list` / `token_revoke {id}` | Manual API tokens (see [Sessions and API tokens](#sessions-and-api-tokens)). Creating one is only possible in the panel (Settings → API tokens), by design |
 | `dokk github link <app> <repo> [--force]` | `github_link {app, repo, force?}` | Links the app to a GitHub repository the GitHub App already sees (operate permission is enough); a repository already linked to another app is refused with `409` (admin only: `--force`); the error carries the install address when the App does not see it |

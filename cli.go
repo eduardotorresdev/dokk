@@ -62,6 +62,7 @@ var subcommands = map[string][]string{
 	"port":       {"set", "timeout"},
 	"mounts":     {"set"},
 	"certs":      {"set", "remove", "show"},
+	"mtls":       {"set", "remove", "show"},
 	"user":       {"reset-password", "reset-2fa"},
 	"proxy":      {"show", "set"},
 	"github":     {"link"},
@@ -97,6 +98,7 @@ func init() {
 		{"port", "set <app> <porta> · timeout <app> <duração>   [--env <amb>]", "porta do container que recebe o tráfego (sem ela, com domínio, é a 80, e o deploy exige que ela abra); timeout é o prazo para ela abrir num deploy (padrão 30s, de 5s a 300s, ex. 90s para uma JVM)", setCmd("port")},
 		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos. App com volume atualiza parando antes: alguns segundos fora do ar a cada deploy", setCmd("mounts")},
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
+		{"mtls", "set <app> --ca <arq> [--path <caminho>…] [--cn <nome> | --subject <dn>] · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "mTLS por caminho do ambiente (certificado de cliente opcional no site inteiro; os --path exigem um válido, com filtro opcional de CN exato ou de subject): sem certificado o acesso segue (X-Client-Verify: NONE); com um válido da CA, SUCCESS e o subject em X-Client-S-DN; certificado inválido derruba o handshake (FAILED nunca chega à app); caminho protegido sem certificado bom: 403 do proxy. A CA (PEM, uma ou mais, com cadeia) é validada inteira, sem \"verify depth\". Só admin; roda NO SERVIDOR. De fora: GET/PUT/DELETE /api/apps/<app>/mtls ou as tools set_mtls/remove_mtls/show_mtls do MCP", (*cli).mtls},
 		{"user", "reset-password|reset-2fa <email> [--data <dir>]", "reset-password redefine a senha de um usuário e mostra uma senha temporária; reset-2fa apaga o 2FA dele (TOTP, chaves de segurança e códigos de recuperação). Os dois encerram as sessões e os tokens do usuário e rodam NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existem pela API nem pelo MCP)", (*cli).user},
 		{"proxy", "show [--json] · set [ip|cidr…]", "proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum", (*cli).proxy},
 		{"github", "link <app> <repo> [--force] [--json]", "vincula a app a um repositório (owner/repo) que a GitHub App já enxerga; precisa só de operar a app. Um repositório que já é de outra app é recusado (409); --force, só de admin, vincula mesmo assim. Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório. No navegador, o botão \"Conectar GitHub\" da app faz o caminho todo", (*cli).github},
@@ -1164,6 +1166,85 @@ func (c *cli) certs(ctx context.Context, args []string) int {
 		return c.usage("certs", nil)
 	}
 	return 0
+}
+
+// mtls roda NO SERVIDOR, como o certs. De fora, o mesmo SetMTLS/RemoveMTLS/
+// ShowMTLS é alcançado pela API (/api/apps/{name}/mtls) e pelas tools do MCP.
+func (c *cli) mtls(ctx context.Context, args []string) int {
+	fs := c.flags("mtls")
+	data := fs.String("data", defaultDataDir, "")
+	caFile := fs.String("ca", "", "")
+	cn := fs.String("cn", "", "")
+	subject := fs.String("subject", "", "")
+	asJSON := fs.Bool("json", false, "")
+	var paths []string
+	fs.Func("path", "", func(v string) error { paths = append(paths, v); return nil })
+	pos, _, err := parse(fs, args, 2)
+	if err != nil || len(pos) != 2 || !knownSub("mtls", pos[0]) {
+		return c.usage("mtls", err)
+	}
+	ref := swarm.Ref{App: pos[1], Env: cmp.Or(c.env, swarm.DefaultEnv)}
+	if !ref.Valid() {
+		return c.usage("mtls", errors.New("app ou ambiente inválido"))
+	}
+	run := c.swarmRunner
+	if run == nil {
+		run = swarm.LocalRunner{}
+	}
+	sc := swarm.NewClient(run, *data)
+	fail := func(title string, err error) int { return c.fail(title, errors.New(errMsg(langPT, err))) }
+	var info swarm.MTLSInfo
+	switch pos[0] {
+	case "set":
+		if *caFile == "" {
+			return c.usage("mtls", errors.New("informe --ca"))
+		}
+		ca, err := os.ReadFile(*caFile)
+		if err != nil {
+			return c.fail("Não consegui ler a CA", err)
+		}
+		if info, err = sc.SetMTLS(ctx, ref, ca, paths, *cn, *subject); err != nil {
+			return fail("mTLS de "+ref.Service()+" recusado", err)
+		}
+		c.ui().Success("mTLS ligado em %s", c.err.bold(ref.Service()))
+	case "remove":
+		if info, err = sc.RemoveMTLS(ctx, ref); err != nil {
+			return fail("Não consegui remover o mTLS de "+ref.Service(), err)
+		}
+		c.ui().Success("%s sem mTLS", c.err.bold(ref.Service()))
+	default:
+		if info, err = sc.ShowMTLS(ctx, ref); err != nil {
+			return fail("Não consegui ler o mTLS de "+ref.Service(), err)
+		}
+	}
+	if *asJSON {
+		return c.printJSON(info)
+	}
+	if pos[0] == "remove" {
+		return 0
+	}
+	c.out.box(c.stdout, ref.Service(), mtlsRows(info))
+	return 0
+}
+
+// mtlsRows: as linhas do `dokk mtls show` (também usadas pelo MCP).
+func mtlsRows(info swarm.MTLSInfo) [][2]string {
+	dash := func(v string) string { return cmp.Or(v, "—") }
+	if !info.Enabled {
+		return [][2]string{{"mtls", "desligado"}}
+	}
+	filter := "qualquer certificado válido da CA"
+	switch {
+	case info.CN != "":
+		filter = "CN=" + info.CN
+	case info.Subject != "":
+		filter = "subject " + info.Subject
+	}
+	rows := [][2]string{{"mtls", "ligado"}, {"caminhos", dash(strings.Join(info.Paths, " "))}, {"filtro", filter}, {"X-Client-Verify", strings.Join(info.Verify, " | ")}}
+	for _, ca := range info.CAs {
+		rows = append(rows, [2]string{"CA", ca.Subject + " (vence " + ca.ExpiresAt + ")"})
+	}
+	return rows
 }
 
 // user roda NO SERVIDOR, direto no dokk.db: redefinir a senha ou o 2FA de

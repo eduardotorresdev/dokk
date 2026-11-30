@@ -1013,6 +1013,7 @@ func (c *Client) removeEnv(ctx context.Context, r Ref) error {
 	c.removeNetwork(ctx, r.Network())
 	c.dropHistory(r)
 	c.removeCertFiles(r)
+	c.dropMTLS(r)
 	c.dropLogs(r)
 	return nil
 }
@@ -1084,6 +1085,7 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 	// passam para o novo (o cert valeria para os domínios dele).
 	c.dropHistory(r)
 	c.removeCertFiles(r)
+	c.dropMTLS(r)
 	if err := c.createNetwork(ctx, r); err != nil {
 		return err
 	}
@@ -1155,11 +1157,13 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		}
 		c.renameHistory(from, next)
 		c.renameCertFiles(from, next)
+		c.copyMTLS(from, next)
 		if !stopFirst {
 			if _, err := c.Runner.Run(ctx, "docker", "service", "rm", from.Service()); err != nil {
 				return err
 			}
 		}
+		c.dropMTLS(from) // o serviço antigo já saiu
 		// Só depois do rm: o serviço antigo já não escreve mais.
 		c.renameLogs(from, next)
 		if err := c.SyncProxy(ctx); err != nil {
