@@ -64,7 +64,7 @@ var subcommands = map[string][]string{
 	"certs":      {"set", "remove", "show"},
 	"mtls":       {"set", "remove", "show"},
 	"user":       {"reset-password", "reset-2fa"},
-	"proxy":      {"show", "set"},
+	"proxy":      {"show", "set", "body-limit"},
 	"github":     {"link"},
 	"token":      {"list", "revoke"},
 	"rate-limit": {"show", "set"},
@@ -100,7 +100,7 @@ func init() {
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
 		{"mtls", "set <app> --ca <arq> [--path <caminho>…] [--cn <nome> | --subject <dn>] · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "mTLS por caminho do ambiente (certificado de cliente opcional no site inteiro; os --path exigem um válido, com filtro opcional de CN exato ou de subject): sem certificado o acesso segue (X-Client-Verify: NONE); com um válido da CA, SUCCESS e o subject em X-Client-S-DN; certificado inválido derruba o handshake (FAILED nunca chega à app); caminho protegido sem certificado bom: 403 do proxy. A CA (PEM, uma ou mais, com cadeia) é validada inteira, sem \"verify depth\". Só admin; roda NO SERVIDOR. De fora: GET/PUT/DELETE /api/apps/<app>/mtls ou as tools set_mtls/remove_mtls/show_mtls do MCP", (*cli).mtls},
 		{"user", "reset-password|reset-2fa <email> [--data <dir>]", "reset-password redefine a senha de um usuário e mostra uma senha temporária; reset-2fa apaga o 2FA dele (TOTP, chaves de segurança e códigos de recuperação). Os dois encerram as sessões e os tokens do usuário e rodam NO SERVIDOR, com o mesmo usuário do sistema que roda o painel (não existem pela API nem pelo MCP)", (*cli).user},
-		{"proxy", "show [--json] · set [ip|cidr…]", "proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum", (*cli).proxy},
+		{"proxy", "show [--json] · set [ip|cidr…] · body-limit <app> <tamanho> | show <app> | remove <app> [--json] [--env <amb>]", "show/set: proxies reversos em que o painel confia (só admin): só de um destes endereços os cabeçalhos X-Forwarded-For/-Host/-Proto valem (IP do cliente, endereço público, cookie Secure); sem nenhum, o painel usa o endereço da conexão e o Host. set troca a lista inteira; sem endereço, não confia em nenhum. body-limit: limite do corpo das requisições de uma app (ex. 50MB, unidades binárias; precisa de operar a app): acima dele o proxy responde 413 e a app não recebe; sem limite configurado o Caddy não impõe nenhum; show mostra, remove volta ao padrão", (*cli).proxy},
 		{"github", "link <app> <repo> [--force] [--json]", "vincula a app a um repositório (owner/repo) que a GitHub App já enxerga; precisa só de operar a app. Um repositório que já é de outra app é recusado (409); --force, só de admin, vincula mesmo assim. Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório. No navegador, o botão \"Conectar GitHub\" da app faz o caminho todo", (*cli).github},
 		{"token", "list [--json] · revoke <id>", "tokens de API para CI (use em DOKK_TOKEN): lista e revoga. Criar é só no painel, em Configurações → Tokens de API (sessão do navegador); `dokk token create` mostra o endereço", (*cli).token},
 		{"rate-limit", "show [--json] · set <n>", "requisições por minuto por token de API ou sessão do `dokk login` (só admin; padrão 300); acima, HTTP 429 com Retry-After", (*cli).rateLimit},
@@ -1295,6 +1295,9 @@ func (c *cli) proxy(ctx context.Context, args []string) int {
 	if err != nil || len(pos) < 1 || !knownSub("proxy", pos[0]) || (pos[0] == "show" && len(pos) != 1) {
 		return c.usage("proxy", err)
 	}
+	if pos[0] == "body-limit" {
+		return c.bodyLimit(ctx, pos[1:], *asJSON)
+	}
 	cl, ok := c.connect()
 	if !ok {
 		return 1
@@ -1319,6 +1322,60 @@ func (c *cli) proxy(ctx context.Context, args []string) int {
 		c.ui().Success("proxies confiáveis: %s", c.err.accent(what))
 	} else {
 		fmt.Fprintln(c.stdout, what)
+	}
+	return 0
+}
+
+// bodyLimit: `dokk proxy body-limit <app> <tamanho> | show <app> | remove <app>`.
+func (c *cli) bodyLimit(ctx context.Context, pos []string, asJSON bool) int {
+	verb, app, size := "set", "", ""
+	switch {
+	case len(pos) == 2 && (pos[0] == "show" || pos[0] == "remove"):
+		verb, app = pos[0], pos[1]
+	case len(pos) == 2:
+		app, size = pos[0], pos[1]
+	case len(pos) == 3 && pos[0] == "set":
+		app, size = pos[1], pos[2]
+	default:
+		return c.usage("proxy", errors.New("body-limit <app> <tamanho> | show <app> | remove <app>"))
+	}
+	ref := swarm.Ref{App: app, Env: cmp.Or(c.env, swarm.DefaultEnv)}
+	if !ref.Valid() {
+		return c.usage("proxy", errors.New("app ou ambiente inválido"))
+	}
+	if verb == "set" {
+		if _, err := swarm.ParseBodySize(size); err != nil {
+			return c.usage("proxy", errors.New("tamanho inválido: de 1KB a 1TB, ex. 50MB"))
+		}
+	}
+	cl, ok := c.connect()
+	if !ok {
+		return 1
+	}
+	var info swarm.BodyLimitInfo
+	var err error
+	switch verb {
+	case "set":
+		info, err = cl.SetBodyLimit(ctx, app, size)
+	case "remove":
+		info, err = cl.RemoveBodyLimit(ctx, app)
+	default:
+		info, err = cl.ShowBodyLimit(ctx, app)
+	}
+	if err != nil {
+		return c.fail("Não consegui "+map[string]string{"set": "gravar", "remove": "remover", "show": "ler"}[verb]+" o limite de corpo de "+c.target(app), err)
+	}
+	if asJSON {
+		return c.printJSON(info)
+	}
+	what := "sem limite (padrão do Caddy)"
+	if info.Enabled {
+		what = info.Size + " (" + strconv.FormatInt(info.Bytes, 10) + " bytes); acima disso, 413"
+	}
+	if verb == "show" {
+		fmt.Fprintln(c.stdout, what)
+	} else {
+		c.ui().Success("limite de corpo de %s: %s", c.err.bold(c.target(app)), c.err.accent(what))
 	}
 	return 0
 }

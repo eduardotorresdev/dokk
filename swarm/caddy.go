@@ -34,6 +34,7 @@ type site struct {
 	Port      string
 	Cert, Key string // caminhos dentro do container; vazio = ACME
 	MTLS      *MTLS  // mTLS por caminho do ambiente (nil = sem)
+	BodyLimit int64  // bytes; 0 = sem limite (padrão do Caddy)
 }
 
 // GenerateCaddyfile monta o Caddyfile. Os labels podem ter sido editados
@@ -88,6 +89,9 @@ func GenerateCaddyfile(sites []site, email string) string {
 		// Sem o arquivo de rota (ou vazio) o destino viraria ":80", o próprio
 		// Caddy, que responde 200 vazio ou 308: um webhook acharia que entregou.
 		fmt.Fprintf(&b, "\t\tmap {file.%s/%s} {dokk_route} {\n\t\t\t~^$ no\n\t\t\tdefault yes\n\t\t}\n\t\t@dokk_noroute vars {dokk_route} no\n\t\trespond @dokk_noroute \"service unavailable\" 503\n", routesInCaddy, s.Service)
+		if s.BodyLimit > 0 {
+			fmt.Fprintf(&b, "\t\trequest_body {\n\t\t\tmax_size %d\n\t\t}\n", s.BodyLimit)
+		}
 		// O destino vem do arquivo de rota, lido a cada requisição (e a cada
 		// tentativa): na troca de versão ele aponta para o candidato sem
 		// reload do Caddy, que derruba conexões (ver route). Uma conexão
@@ -106,6 +110,10 @@ func GenerateCaddyfile(sites []site, email string) string {
 // o Caddy precisa alcançar.
 func (c *Client) sites(services []service) (sites []site, nets []string, err error) {
 	mtls, err := c.mtlsAll()
+	if err != nil {
+		return nil, nil, err
+	}
+	limits, err := docMap[int64](c, "body-limit")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -129,6 +137,7 @@ func (c *Client) sites(services []service) (sites []site, nets []string, err err
 		if m, ok := mtls[mtlsKey(r)]; ok {
 			st.MTLS = &m
 		}
+		st.BodyLimit = limits[mtlsKey(r)]
 		sites = append(sites, st)
 		nets = append(nets, r.Network())
 	}

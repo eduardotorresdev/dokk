@@ -256,6 +256,20 @@ What it does, as measured on the real Caddy (not as documented elsewhere):
 
 The configuration lives in `dokk.db` (document `mtls`, one entry per `<app>/<env>`); the CA file Caddy reads is derived from it on every sync, in `<data>/caddy/certs/<app>-<env>.ca.pem` (`0600`). If that document cannot be read, the Caddyfile is not generated (a protected path is never opened by accident).
 
+### Request body limit
+
+By default Caddy puts **no limit** on the size of a request body (measured: a 300 MB POST goes through to the app), unlike nginx's 1 MB `client_max_body_size`. To cap an environment, from anywhere you are logged in (operating the app is enough):
+
+```sh
+dokk proxy body-limit web 50MB [--env qa]        # also: body-limit set web 50MB
+dokk proxy body-limit show web [--env qa] [--json]
+dokk proxy body-limit remove web [--env qa]       # back to Caddy's default: no limit
+# API: PUT /api/apps/web/body-limit?env=qa {"size":"50MB"}, GET and DELETE on the same path
+# MCP: set_body_limit {app, env?, size}, show_body_limit, remove_body_limit
+```
+
+Sizes run from `1KB` to `1TB` and use binary units like nginx's `50m`: `50MB` is 52,428,800 bytes. Above the limit the proxy answers `413` and the app does not receive the request when the size is known up front (a `Content-Length`). A body sent in chunks (`Transfer-Encoding: chunked`, no length) is only discovered to be too big while it is read: the app receives the request and its first N bytes, then the connection is cut and the client gets `413`. Measured with a 50 MB limit: 49 MB passes and 51 MB gets `413` both ways (the app never saw the 51 MB one with a `Content-Length`); other apps are unaffected. The limit is kept in `dokk.db` (document `body-limit`), follows a rename and goes away with the environment.
+
 ## Users and permissions
 
 There are two roles. An **admin** can do everything. A **member** only sees the apps an admin shared with them, each at one level that is valid for every environment of that app:
@@ -413,7 +427,7 @@ API tokens created before scoped tokens existed stop working 7 days after the up
 
 ### Migrating from the Dokku-based dokk
 
-Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. An nginx `ssl_verify_client` (a client certificate required on some paths) becomes `dokk mtls`; the guide has the mapping and the one behaviour that differs (`FAILED` never reaches the app). The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
+Earlier versions of dokk were a panel over Dokku; this one runs apps on Docker Swarm behind Caddy and never calls `dokku`. There is no importer. Migration is manual, one app at a time: take the inventory of the old server (image, variables, domains, port, volumes, databases, certificates), recreate each app here (a database becomes an app with a volume, a link becomes a variable plus a shared network), carry dumps and files by hand, then switch ports 80/443 or the DNS. Deploy history, git-push and buildpack deploys and plugins do not come along. An nginx `client_max_body_size` becomes `dokk proxy body-limit` and an `ssl_verify_client` (a client certificate required on some paths) becomes `dokk mtls`; the guide has the mapping and the one behaviour that differs (`FAILED` never reaches the app). The step-by-step guide, written for an agent to follow, is the section "Migrating from the Dokku-based dokk" of [`llms.txt`](https://eduardotorresdev.github.io/dokk/llms.txt). The old apps' logs are not imported: the stored log of each app starts at its first deploy on the new dokk.
 
 ## Uninstall
 
@@ -512,6 +526,7 @@ In CI, set `DOKK_URL` and `DOKK_TOKEN` (a manual API token, `dokk_...`, with a s
 | `dokk config get\|set\|unset builder [value]` / `config list` | `config {action, key, value?}` | This machine's config (the builder, see [Builder](#builder)); not the app's variables |
 | `dokk token list` / `token revoke <id>` | `token_list` / `token_revoke {id}` | Manual API tokens (see [Sessions and API tokens](#sessions-and-api-tokens)). Creating one is only possible in the panel (Settings → API tokens), by design |
 | `dokk github link <app> <repo> [--force]` | `github_link {app, repo, force?}` | Links the app to a GitHub repository the GitHub App already sees (operate permission is enough); a repository already linked to another app is refused with `409` (admin only: `--force`); the error carries the install address when the App does not see it |
+| `dokk proxy body-limit <app> <size>` / `proxy body-limit show <app>` / `proxy body-limit remove <app>`, each with `[--env e]` | `set_body_limit {app, size, env?}` / `show_body_limit` / `remove_body_limit` | Request body limit of the environment (see [Request body limit](#request-body-limit)); operate permission |
 | `dokk rate-limit show` / `rate-limit set <n>` | `rate_limit_show` / `rate_limit_set {per_minute}` | Requests per minute per token (admin) |
 | `dokk user reset-password <email> [--data <dir>]` / `user reset-2fa <email> [--data <dir>]` | none, on purpose | On the server only: sets a temporary password, or removes the user's two-factor authentication; both revoke the user's sessions and tokens (see [Users and permissions](#users-and-permissions)) |
 | `dokk help` | `tools/list` | List of commands |

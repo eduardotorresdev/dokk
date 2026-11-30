@@ -166,7 +166,7 @@ Conceitos:
 - Paridade: tudo que a CLI dokk faz tem tool aqui (as exceções são só o que é desta máquina: logout/whoami, version, help; e "dokk user reset-password" e "dokk user reset-2fa", que só rodam no servidor).
 - Parâmetro desconhecido é erro (ex.: environment no lugar de env): nada é aplicado. Toda resposta de escrita diz o ambiente em que agiu.
 - Proxy reverso: o painel só lê X-Forwarded-For/-Host/-Proto de requisições vindas de um proxy listado (proxy_show / proxy_set {trusted:[ip|cidr]}, só admin; é o mesmo que "dokk proxy"). Sem nenhum, usa o endereço da conexão e o Host. Liste só o proxy, nunca uma faixa de clientes, e só com pedido explícito do usuário.
-- mTLS por caminho (certificado de cliente, só admin): set_mtls {app, env?, ca_file, paths?, cn?, subject?}, show_mtls, remove_mtls; é o mesmo que "dokk mtls" rodado no servidor. O ambiente passa a aceitar certificado de cliente de forma opcional; os paths exigem um válido da CA (e o CN ou subject dado), senão o proxy responde 403 e nada chega à app. A app recebe X-Client-Verify (SUCCESS ou NONE; FAILED nunca chega, porque um certificado inválido derruba o handshake) e X-Client-S-DN, só do proxy: em TODA app o proxy apaga esses cabeçalhos do cliente. Sem pedido do usuário, não ligue nem mude.
+- Limite de corpo (set_body_limit {app, env?, size}, show_body_limit, remove_body_limit; é o \"dokk proxy body-limit\"; precisa de operar a app): acima do limite o proxy responde 413. Só com pedido do usuário.\n- mTLS por caminho (certificado de cliente, só admin): set_mtls {app, env?, ca_file, paths?, cn?, subject?}, show_mtls, remove_mtls; é o mesmo que "dokk mtls" rodado no servidor. O ambiente passa a aceitar certificado de cliente de forma opcional; os paths exigem um válido da CA (e o CN ou subject dado), senão o proxy responde 403 e nada chega à app. A app recebe X-Client-Verify (SUCCESS ou NONE; FAILED nunca chega, porque um certificado inválido derruba o handshake) e X-Client-S-DN, só do proxy: em TODA app o proxy apaga esses cabeçalhos do cliente. Sem pedido do usuário, não ligue nem mude.
 - Permissões: as tools agem como o usuário dono do token. Admin pode tudo; membro só enxerga as apps liberadas para ele, em ver (status, logs, versões) ou operar (também deploy, start/stop/restart, exec, domínios, porta). "app not found" (404) pode ser uma app que existe mas não foi liberada para este usuário; 403 é permissão insuficiente (ou tool só de admin: criar/remover app, ambiente, rede, volume, certificado, política de logs, proxies confiáveis). Não insista: diga ao usuário qual permissão falta. O token também tem um escopo (níveis read/operate/admin e apps), escolhido no login: o efetivo é escopo ∩ permissões do dono, com os mesmos 404/403. 429 = limite de requisições por minuto: espere o Retry-After. Uma linha AVISO no resultado (token antigo que vai expirar) deve ser repassada ao usuário, com a data. Tokens de API manuais (para CI) não podem ser criados por aqui nem pela CLI: só o usuário os cria no painel, em Configurações → Tokens de API (exceção de propósito à paridade); se ele pedir um, diga onde. Listar e revogar tokens vale pelas tools token_list/token_revoke. GET /api/session mostra o escopo e o papel já cortados por ele.
 
 Fluxo de release:
@@ -261,6 +261,9 @@ var mcpTools = []map[string]any{
 	{"name": "github_link", "description": "Vincula a app a um repositório do GitHub (owner/repo) que a GitHub App já enxerga (basta operar a app). Um repositório que já é de outra app dá 409 (só admin força, force:true). Se a App não está instalada nele, o erro traz o endereço para instalá-la ou adicionar o repositório: peça ao usuário para abri-lo (ou para usar o botão \"Conectar GitHub\" da app no painel) e tente de novo.", "inputSchema": appSchema(map[string]any{"repo": str("owner/repo"), "force": map[string]any{"type": "boolean", "description": "só admin: vincular mesmo que o repositório já seja de outra app (sem isso, 409)"}}, "repo")},
 	{"name": "rate_limit_show", "description": "Limite de requisições por minuto por token de API ou sessão do login (só admin; padrão 300). Acima dele a API responde 429 com Retry-After.", "inputSchema": schema(nil)},
 	{"name": "rate_limit_set", "description": "Troca o limite de requisições por minuto por token (só admin; de 10 a 100000). Só com pedido explícito do usuário.", "inputSchema": schema(map[string]any{"per_minute": map[string]any{"type": "integer", "description": "requisições por minuto por token"}}, "per_minute")},
+	{"name": "set_body_limit", "description": "Define o limite de corpo das requisições do ambiente (precisa de operar a app): acima dele o proxy responde 413 e, quando o tamanho vem no Content-Length, a app nem recebe o pedido (num envio em pedaços a app recebe os primeiros bytes antes do corte). Unidades binárias: 50MB = 52428800 bytes; de 1KB a 1TB. Sem limite configurado o Caddy não impõe nenhum. Não mude sem o usuário pedir.", "inputSchema": appSchema(map[string]any{"size": str("tamanho, ex. \"50MB\", \"512KB\", \"2GB\"")}, "size")},
+	{"name": "show_body_limit", "description": "Limite de corpo das requisições do ambiente (e o padrão sem configuração: nenhum limite).", "inputSchema": appSchema(nil)},
+	{"name": "remove_body_limit", "description": "Remove o limite de corpo do ambiente: volta ao padrão do Caddy (sem limite).", "inputSchema": appSchema(nil)},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
 	{"name": "set_port_timeout", "description": "Define o prazo que a porta do ambiente tem para abrir num deploy (padrão 30s; segundos inteiros de 5s a 300s, ex. 90s para uma JVM que demora a subir). Só o prazo: nada é reiniciado.", "inputSchema": appSchema(map[string]any{"timeout": str("prazo, ex. \"90s\" ou \"2m\"")}, "timeout")},
 	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios. Sem porta configurada, uma app com domínio recebe na 80 e o deploy reprova uma versão que não escuta nela.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
@@ -334,6 +337,7 @@ type toolArgs struct {
 	Paths      []string        `json:"paths"`
 	CN         string          `json:"cn"`
 	Subject    string          `json:"subject"`
+	Size       string          `json:"size"`
 	KeyFile    string          `json:"key_file"`
 	Image      string          `json:"image"`
 	Platform   string          `json:"platform"`
@@ -796,6 +800,30 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) (res map[stri
 			return toolText("proxies confiáveis: nenhum (X-Forwarded-* ignorados)\n", false)
 		}
 		return toolText("proxies confiáveis: "+strings.Join(list, " ")+"\n", false)
+	case "set_body_limit", "show_body_limit", "remove_body_limit":
+		if r := need("app"); r != nil {
+			return r
+		}
+		var info swarm.BodyLimitInfo
+		var err error
+		switch p.Name {
+		case "set_body_limit":
+			if a.Size == "" {
+				return toolText("Parâmetro obrigatório: size.", true)
+			}
+			info, err = c.SetBodyLimit(ctx, a.App, a.Size)
+		case "remove_body_limit":
+			info, err = c.RemoveBodyLimit(ctx, a.App)
+		default:
+			info, err = c.ShowBodyLimit(ctx, a.App)
+		}
+		if err != nil {
+			return toolErr("limite de corpo de "+on+" falhou", err)
+		}
+		if !info.Enabled {
+			return toolText(fmt.Sprintf("limite de corpo de %s-%s: nenhum (padrão do Caddy)\n", a.App, cmp.Or(a.Env, "prod")), false)
+		}
+		return toolText(fmt.Sprintf("limite de corpo de %s-%s: %s (%d bytes); acima disso, 413\n", a.App, cmp.Or(a.Env, "prod"), info.Size, info.Bytes), false)
 	case "set_domains":
 		if r := need("app"); r != nil {
 			return r

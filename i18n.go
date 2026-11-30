@@ -128,6 +128,7 @@ func errMsg(lang string, err error) string {
 		name   *swarm.InvalidNameError
 		cert   *swarm.CertError
 		mtls   *swarm.MTLSError
+		bodyLm *swarm.BodyLimitError
 		verNF  *swarm.VersionNotFoundError
 		logPol *swarm.InvalidLogPolicyError
 		logCur *swarm.InvalidLogCursorError
@@ -208,6 +209,8 @@ func errMsg(lang string, err error) string {
 			return msgLang(lang, key)
 		}
 		return msgLang(lang, key) + ": " + mtls.Detail
+	case errors.As(err, &bodyLm):
+		return msgLang(lang, "err.bodyLimit", bodyLm.Value)
 	case errors.As(err, &verNF):
 		return msgLang(lang, "err.versionNotFound", verNF.ID)
 	case errors.As(err, &logPol):
@@ -230,7 +233,7 @@ func errStatus(err error) int {
 		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError), new(*swarm.DomainInUseError)},
 		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.PortClosedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
 		http.StatusServiceUnavailable:  {new(*swarm.InterruptedError)},
-		http.StatusBadRequest:          {new(*swarm.InvalidProbeWindowError), new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.MTLSError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
+		http.StatusBadRequest:          {new(*swarm.InvalidProbeWindowError), new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.MTLSError), new(*swarm.BodyLimitError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
 	} {
 		for _, t := range target {
 			if errors.As(err, t) {
@@ -443,6 +446,7 @@ var catalog = map[string]map[string]string{
 		"err.mtlsFilter":              "the CN and subject filters need at least one path",
 		"err.mtlsFilterBoth":          "use either the CN filter or the subject filter, not both",
 		"err.mtlsInQuery":             "send the client CA in the request body, never in the URL",
+		"err.bodyLimit":               "invalid body limit %q: use a size from 1KB to 1TB, such as 50MB (binary units: 50MB = 52428800 bytes)",
 		"err.versionNotFound":         "version %s not found in this environment's history",
 		"err.logPolicyAge":            "invalid max age %q: use a number and a unit, like 14d, 36h or 90m (at least 1m)",
 		"err.logPolicySize":           "invalid max size %q: use a number and a unit, like 200MB or 1GB (at least 1MB)",
@@ -634,6 +638,7 @@ var catalog = map[string]map[string]string{
 		"err.mtlsFilter":              "los filtros de CN y de subject necesitan al menos una ruta",
 		"err.mtlsFilterBoth":          "usa el filtro de CN o el de subject, no los dos",
 		"err.mtlsInQuery":             "envía la CA de cliente en el cuerpo de la solicitud, nunca en la URL",
+		"err.bodyLimit":               "límite de cuerpo %q inválido: usa un tamaño de 1KB a 1TB, como 50MB (unidades binarias: 50MB = 52428800 bytes)",
 		"err.versionNotFound":         "versión %s no encontrada en el historial de este entorno",
 		"err.logPolicyAge":            "edad máxima inválida %q: usa un número y una unidad, como 14d, 36h o 90m (mínimo 1m)",
 		"err.logPolicySize":           "tamaño máximo inválido %q: usa un número y una unidad, como 200MB o 1GB (mínimo 1MB)",
@@ -825,6 +830,7 @@ var catalog = map[string]map[string]string{
 		"err.mtlsFilter":              "os filtros de CN e de subject precisam de pelo menos um caminho",
 		"err.mtlsFilterBoth":          "use o filtro de CN ou o de subject, não os dois",
 		"err.mtlsInQuery":             "envie a CA de cliente no corpo da requisição, nunca na URL",
+		"err.bodyLimit":               "limite de corpo %q inválido: use um tamanho de 1KB a 1TB, como 50MB (unidades binárias: 50MB = 52428800 bytes)",
 		"err.versionNotFound":         "versão %s não encontrada no histórico deste ambiente",
 		"err.logPolicyAge":            "idade máxima inválida %q: use um número e uma unidade, como 14d, 36h ou 90m (mínimo 1m)",
 		"err.logPolicySize":           "tamanho máximo inválido %q: use um número e uma unidade, como 200MB ou 1GB (mínimo 1MB)",

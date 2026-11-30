@@ -205,3 +205,27 @@ func (c *Client) mtls(ctx context.Context, method, app string, body any) (swarm.
 	}
 	return info, json.Unmarshal(data, &info)
 }
+
+// SetBodyLimit define o limite de corpo das requisições do ambiente (ex. "50MB").
+func (c *Client) SetBodyLimit(ctx context.Context, app, size string) (swarm.BodyLimitInfo, error) {
+	return c.bodyLimit(ctx, http.MethodPut, app, map[string]string{"size": size})
+}
+
+// RemoveBodyLimit volta ao padrão do Caddy (sem limite).
+func (c *Client) RemoveBodyLimit(ctx context.Context, app string) (swarm.BodyLimitInfo, error) {
+	return c.bodyLimit(ctx, http.MethodDelete, app, nil)
+}
+
+// ShowBodyLimit devolve o limite do ambiente.
+func (c *Client) ShowBodyLimit(ctx context.Context, app string) (swarm.BodyLimitInfo, error) {
+	return c.bodyLimit(ctx, http.MethodGet, app, nil)
+}
+
+func (c *Client) bodyLimit(ctx context.Context, method, app string, body any) (swarm.BodyLimitInfo, error) {
+	var info swarm.BodyLimitInfo
+	data, err := c.Do(ctx, method, appPath(app, "body-limit"), body)
+	if err != nil {
+		return info, err
+	}
+	return info, json.Unmarshal(data, &info)
+}

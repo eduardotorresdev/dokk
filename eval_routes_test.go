@@ -53,6 +53,10 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		info, err := client.ShowMTLS(context.Background(), swarm.Ref{App: "web", Env: env})
 		return err == nil && info.Enabled
 	}
+	bodyLimitOn := func(env string) bool {
+		info, err := client.ShowBodyLimit(context.Background(), swarm.Ref{App: "web", Env: env})
+		return err == nil && info.Enabled && info.Bytes == 50<<20
+	}
 	docker := func(parts ...string) func() bool {
 		return func() bool { return len(run.called(parts...)) > 0 }
 	}
@@ -78,6 +82,8 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		"DELETE /api/apps/{name}/logs/policy": {{"DELETE", "/api/apps/web/logs/policy?env=qa", ``, func() bool { return !logOverride(qa) }}},
 		"PUT /api/apps/{name}/cert":           {{"PUT", "/api/apps/web/cert?env=qa", string(pair), func() bool { return certFile("qa") }}},
 		"DELETE /api/apps/{name}/cert":        {{"DELETE", "/api/apps/web/cert?env=qa", ``, func() bool { return !certFile("qa") }}},
+		"PUT /api/apps/{name}/body-limit":     {{"PUT", "/api/apps/web/body-limit?env=qa", `{"size":"50MB"}`, func() bool { return bodyLimitOn("qa") && !bodyLimitOn("prod") }}},
+		"DELETE /api/apps/{name}/body-limit":  {{"DELETE", "/api/apps/web/body-limit?env=qa", ``, func() bool { return !bodyLimitOn("qa") }}},
 		"PUT /api/apps/{name}/mtls":           {{"PUT", "/api/apps/web/mtls?env=qa", string(mtlsBody), func() bool { return mtlsOn("qa") && !mtlsOn("prod") }}},
 		"DELETE /api/apps/{name}/mtls":        {{"DELETE", "/api/apps/web/mtls?env=qa", ``, func() bool { return !mtlsOn("qa") }}},
 		"PUT /api/apps/{name}/mounts":         {{"PUT", "/api/apps/web/mounts?env=qa", `{"mounts":[{"host":"data","container":"/data"}]}`, docker("service update", "--mount-add", " web-qa")}},

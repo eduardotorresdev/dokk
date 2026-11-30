@@ -707,6 +707,47 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 	})
 	mux.HandleFunc("DELETE /api/apps/{name}/cert", func(w http.ResponseWriter, r *http.Request) { cert(w, r, client.RemoveCert) })
 
+	// Limite de corpo do ambiente (operar a app): 413 do proxy acima dele.
+	bodyLimit := func(w http.ResponseWriter, r *http.Request, do func(context.Context, swarm.Ref) (swarm.BodyLimitInfo, error)) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		info, err := do(r.Context(), app.Ref())
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		monitor.Poke()
+		writeJSON(w, http.StatusOK, info)
+	}
+	mux.HandleFunc("GET /api/apps/{name}/body-limit", func(w http.ResponseWriter, r *http.Request) { bodyLimit(w, r, client.ShowBodyLimit) })
+	mux.HandleFunc("PUT /api/apps/{name}/body-limit", func(w http.ResponseWriter, r *http.Request) {
+		// A app antes do corpo: app inexistente e app sem acesso respondem igual.
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Size string `json:"size"`
+		}
+		if err := decodeBody(r, 4<<10, &body); err != nil || body.Size == "" {
+			if err == nil {
+				err = errors.New("size")
+			}
+			badBody(w, r, err)
+			return
+		}
+		info, err := client.SetBodyLimit(r.Context(), app.Ref(), body.Size)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		monitor.Poke()
+		writeJSON(w, http.StatusOK, info)
+	})
+	mux.HandleFunc("DELETE /api/apps/{name}/body-limit", func(w http.ResponseWriter, r *http.Request) { bodyLimit(w, r, client.RemoveBodyLimit) })
+
 	// mTLS por caminho do ambiente: CLI (no servidor), API e MCP, admin-only
 	// como o certificado. A CA (pública) vai só no corpo; na URL, recusada.
 	mtls := func(w http.ResponseWriter, r *http.Request, do func(context.Context, swarm.Ref) (swarm.MTLSInfo, error)) {

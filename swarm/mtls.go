@@ -383,7 +383,7 @@ func caddyPathPattern(p string) string { return p + "*" }
 
 // rawPathRe (RE2, dentro de uma string CEL): ";" , "\\", "%5c" ou um segmento
 // "." / ".." (também %2e) no caminho cru, antes do "?".
-const rawPathRe = `(?i)^[^?]*(;|\\\\|%5c)|^([^?]*/)?(\\.|%2e)(\\.|%2e)?(/|\\?|$)`
+const rawPathRe = `(?i)^[^?]*(;|%3b|\\\\|%5c)|^([^?]*/)?(\\.|%2e)(\\.|%2e)?(/|\\?|$)`
 
 // writeMTLSRules escreve, dentro do route, o que o proxy define e exige.
 func writeMTLSRules(b *strings.Builder, m *MTLS) {

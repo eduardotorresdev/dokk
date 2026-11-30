@@ -1013,7 +1013,7 @@ func (c *Client) removeEnv(ctx context.Context, r Ref) error {
 	c.removeNetwork(ctx, r.Network())
 	c.dropHistory(r)
 	c.removeCertFiles(r)
-	c.dropMTLS(r)
+	c.dropProxyConf(r)
 	c.dropLogs(r)
 	return nil
 }
@@ -1085,7 +1085,7 @@ func (c *Client) CreateEnv(ctx context.Context, r Ref) error {
 	// passam para o novo (o cert valeria para os domínios dele).
 	c.dropHistory(r)
 	c.removeCertFiles(r)
-	c.dropMTLS(r)
+	c.dropProxyConf(r)
 	if err := c.createNetwork(ctx, r); err != nil {
 		return err
 	}
@@ -1134,8 +1134,8 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 		// O cert e o mTLS do nome novo antes de o serviço existir (ver
 		// copyCertFiles); se ele nem chega a existir, a cópia sai.
 		c.copyCertFiles(from, next)
-		c.copyMTLS(from, next)
-		undo := func() { c.removeCertFiles(next); c.dropMTLS(next) }
+		c.copyProxyConf(from, next)
+		undo := func() { c.removeCertFiles(next); c.dropProxyConf(next) }
 		if stopFirst {
 			if err := c.stopService(ctx, from); err != nil {
 				undo()
@@ -1170,7 +1170,7 @@ func (c *Client) Rename(ctx context.Context, app, to string) error {
 			}
 		}
 		c.removeCertFiles(from) // o serviço antigo já saiu
-		c.dropMTLS(from)
+		c.dropProxyConf(from)
 		// Só depois do rm: o serviço antigo já não escreve mais.
 		c.renameLogs(from, next)
 		if err := c.SyncProxy(ctx); err != nil {
