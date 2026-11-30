@@ -177,11 +177,11 @@ func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int) (
 			since = time.Now()
 		}
 		if !since.IsZero() && !probed {
-			// A porta tem até probeTimeout para abrir, contado de quando a
+			// A porta tem o prazo do ambiente para abrir, contado de quando a
 			// task ficou de pé. Uma tentativa por volta: uma task que morre
 			// enquanto isso é vista na próxima leitura do estado.
 			probed = c.ProbePort(ctx, name, port, 0)
-			if !probed && time.Since(since) >= probeTimeout {
+			if !probed && time.Since(since) >= probeWindow(sp.Labels) {
 				return "", &DeployRolledBackError{Service: r.Service(), Message: fmt.Sprintf("port %d never opened", port), Port: port}
 			}
 		}

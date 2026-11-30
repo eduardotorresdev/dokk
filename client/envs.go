@@ -90,6 +90,13 @@ func (c *Client) SetDomains(ctx context.Context, app string, domains []string) e
 	return err
 }
 
+// SetPortTimeout define o prazo que a porta tem para abrir num deploy
+// ("90s", "2m"; de 5s a 300s).
+func (c *Client) SetPortTimeout(ctx context.Context, app, timeout string) error {
+	_, err := c.Do(ctx, http.MethodPut, appPath(app, "port-timeout"), map[string]string{"timeout": timeout})
+	return err
+}
+
 // SetPort define a porta do container que o Caddy alcança.
 func (c *Client) SetPort(ctx context.Context, app string, port int) error {
 	_, err := c.Do(ctx, http.MethodPut, appPath(app, "port"), map[string]int{"port": port})

@@ -23,10 +23,13 @@ type Detail struct {
 	Containers []Container `json:"containers"`
 	Ports      []string    `json:"ports"`
 	Port       int         `json:"port,omitempty"` // label dokk.port; ausente = 80
-	Storage    []Mount     `json:"storage"`
-	SSL        SSL         `json:"ssl"`
-	ConfigKeys []string    `json:"config-keys"`
-	Builds     []Build     `json:"builds"`
+	// PortTimeout: prazo para a porta abrir num deploy (label
+	// dokk.port-timeout; ausente = 30s).
+	PortTimeout string   `json:"portTimeout"`
+	Storage     []Mount  `json:"storage"`
+	SSL         SSL      `json:"ssl"`
+	ConfigKeys  []string `json:"config-keys"`
+	Builds      []Build  `json:"builds"`
 	// Services são as apps numa rede em comum que esta referencia nas
 	// variáveis (host = nome do serviço); UsedBy é o caminho inverso.
 	Services []Link   `json:"services"`
@@ -172,6 +175,7 @@ func (c *Client) BuildDetail(src *DetailSource, r Ref) Detail {
 	}
 	d.Ports = portsOf(s)
 	d.Port, _ = strconv.Atoi(s.Spec.Labels[LabelPort])
+	d.PortTimeout = strconv.Itoa(int(probeWindow(s.Spec.Labels)/time.Second)) + "s"
 	d.Storage = mountsOf(s)
 	d.SSL = c.sslInfo(r, s.domains())
 	for _, n := range s.Spec.TaskTemplate.Networks {

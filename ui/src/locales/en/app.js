@@ -27,7 +27,7 @@ export default {
     "app.ssl.custom": "Custom cert",
     "app.ssl.hint": "Custom certificate: no screen for it; use the API, the MCP (set_cert) or, on the server, {cmd}",
     "app.actions.failed": "The last action failed",
-    "app.actions.step.port": "Checking the port (up to 30 s)…",
+    "app.actions.step.port": "Checking the port…",
     "app.actions.step.candidate": "Testing the new version next to the current one (about 30 s)…",
     "app.actions.step.swap": "Switching to the new version…",
     "app.events.shutdown": "The panel is restarting; reconnecting…",

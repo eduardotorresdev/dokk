@@ -63,6 +63,7 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 		"POST /api/apps/{name}/rollback":       {{"POST", "/api/apps/web/rollback?env=qa", `{"version":"v1"}`, docker("service update", "--image nginx:0", " web-qa")}},
 		"PUT /api/apps/{name}/domains":         {{"PUT", "/api/apps/web/domains?env=qa", `{"domains":["qa.example.com"]}`, docker("service update", "dokk.domains=qa.example.com", " web-qa")}},
 		"PUT /api/apps/{name}/port":            {{"PUT", "/api/apps/web/port?env=qa", `{"port":8080}`, docker("service update", "dokk.port=8080", " web-qa")}},
+		"PUT /api/apps/{name}/port-timeout":    {{"PUT", "/api/apps/web/port-timeout?env=qa", `{"timeout":"90s"}`, docker("service update", "dokk.port-timeout=90s", " web-qa")}},
 		"PUT /api/apps/{name}/cert":            {{"PUT", "/api/apps/web/cert?env=qa", string(pair), func() bool { return certFile("qa") }}},
 		"DELETE /api/apps/{name}/cert":         {{"DELETE", "/api/apps/web/cert?env=qa", ``, func() bool { return !certFile("qa") }}},
 		"PUT /api/apps/{name}/mounts":          {{"PUT", "/api/apps/web/mounts?env=qa", `{"mounts":[{"host":"data","container":"/data"}]}`, docker("service update", "--mount-add", " web-qa")}},

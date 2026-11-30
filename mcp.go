@@ -252,6 +252,7 @@ var mcpTools = []map[string]any{
 		"process": str("tipo de processo, ex. web (padrão: o do servidor)"),
 	}, "command")},
 	{"name": "set_domains", "description": "Troca a lista de domínios do ambiente (lista vazia tira todos). O HTTPS de cada domínio é automático, pelo Caddy; o DNS precisa apontar para o servidor.", "inputSchema": appSchema(map[string]any{"domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os domínios do ambiente, ex. [\"app.example.com\"]"}}, "domains")},
+	{"name": "set_port_timeout", "description": "Define o prazo que a porta do ambiente tem para abrir num deploy (padrão 30s; segundos inteiros de 5s a 300s, ex. 90s para uma JVM que demora a subir). Só o prazo: nada é reiniciado.", "inputSchema": appSchema(map[string]any{"timeout": str("prazo, ex. \"90s\" ou \"2m\"")}, "timeout")},
 	{"name": "set_port", "description": "Define a porta do container que recebe o tráfego dos domínios.", "inputSchema": appSchema(map[string]any{"port": map[string]any{"type": "integer", "description": "porta do container (1 a 65535)"}}, "port")},
 	{"name": "set_mounts", "description": "Troca a lista de volumes do ambiente (lista vazia tira todos) e espera o container ser recriado. Cada item é host:/caminho/no/container[:ro]; host é um caminho absoluto no servidor ou o nome de um volume Docker.", "inputSchema": appSchema(map[string]any{"mounts": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "todos os volumes do ambiente, ex. [\"pgdata:/var/lib/postgresql/data\", \"/srv/conf:/etc/app:ro\"]"}}, "mounts")},
 	{"name": "set_cert", "description": "Instala um certificado próprio no ambiente (no lugar do automático do Caddy). O painel recusa par trocado, certificado que não cobre os domínios do ambiente, que ainda não vale ou vencido. Use cert_file e key_file (caminhos dos arquivos PEM nesta máquina): assim a chave privada não passa pela conversa. cert/key com o conteúdo existem só para quando não há arquivo, e a chave colada fica no histórico do agente. A chave vai só no corpo da requisição e nunca é devolvida.", "inputSchema": appSchema(map[string]any{
@@ -304,6 +305,7 @@ type toolArgs struct {
 	Network    string          `json:"network"`
 	Domains    *[]string       `json:"domains"` // nil = não veio (lista vazia é válida)
 	Port       int             `json:"port"`
+	Timeout    string          `json:"timeout"`
 	Mounts     *[]string       `json:"mounts"`
 	Cert       string          `json:"cert"`
 	CertFile   string          `json:"cert_file"`
@@ -699,6 +701,17 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 			return toolErr("não consegui gravar os domínios de "+on, err)
 		}
 		return toolText(fmt.Sprintf("Domínios de %s: %s.", on, cmp.Or(strings.Join(*a.Domains, ", "), "nenhum")), false)
+	case "set_port_timeout":
+		if r := need("app"); r != nil {
+			return r
+		}
+		if _, err := swarm.ParseProbeWindow(a.Timeout); err != nil {
+			return toolText("Parâmetro timeout inválido: segundos inteiros de 5s a 300s (ex. 90s, 2m). Nada foi feito.", true)
+		}
+		if err := c.SetPortTimeout(ctx, a.App, a.Timeout); err != nil {
+			return toolErr("não consegui gravar o prazo da porta de "+on, err)
+		}
+		return toolText(fmt.Sprintf("Prazo da porta de %s: %s.", on, a.Timeout), false)
 	case "set_port":
 		if r := need("app"); r != nil {
 			return r

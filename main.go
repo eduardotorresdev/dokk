@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -556,6 +557,32 @@ func appRoutes(ctx context.Context, mux *http.ServeMux, client *swarm.Client, mo
 			return
 		}
 		writeError(w, r, http.StatusBadRequest, "err.invalidDomain")
+	})
+
+	// Prazo que a porta tem para abrir num deploy (5s a 300s; só o label).
+	mux.HandleFunc("PUT /api/apps/{name}/port-timeout", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := lookup(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Timeout string `json:"timeout"`
+		}
+		if err := decodeBody(r, 4096, &body); err != nil {
+			badBody(w, r, err)
+			return
+		}
+		d, err := swarm.ParseProbeWindow(body.Timeout)
+		if err == nil {
+			err = client.SetProbeWindow(r.Context(), app.Ref(), d)
+		}
+		monitor.RefreshConfig(r.Context(), app.Ref())
+		monitor.Poke()
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"timeout": strconv.Itoa(int(d/time.Second)) + "s"})
 	})
 
 	mux.HandleFunc("PUT /api/apps/{name}/port", func(w http.ResponseWriter, r *http.Request) {

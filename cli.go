@@ -57,7 +57,7 @@ var subcommands = map[string][]string{
 	"env":     {"list", "create", "remove"},
 	"network": {"list", "create", "remove", "connect", "disconnect"},
 	"domains": {"set"},
-	"port":    {"set"},
+	"port":    {"set", "timeout"},
 	"mounts":  {"set"},
 	"certs":   {"set", "remove", "show"},
 	"config":  {"get", "set", "unset", "list"},
@@ -87,7 +87,7 @@ func init() {
 		{"env", "list <app> [--json] · create <app> <amb> · remove <app> <amb> [--yes]", "ambientes da app (prod é o padrão); remove apaga o ambiente (os volumes nomeados ficam) e pede confirmação", (*cli).envCmd},
 		{"network", "list [--json] · create|remove <rede> · connect|disconnect <rede> <app> [--env <amb>]", "redes entre apps: só se alcançam (pelo nome <app>-<amb>) as que estão na mesma rede", (*cli).network},
 		{"domains", "set <app> [domínio…] [--env <amb>]", "troca os domínios do ambiente (HTTPS automático pelo Caddy); sem domínio, tira todos", setCmd("domains")},
-		{"port", "set <app> <porta> [--env <amb>]", "porta do container que recebe o tráfego", setCmd("port")},
+		{"port", "set <app> <porta> · timeout <app> <duração>   [--env <amb>]", "porta do container que recebe o tráfego; timeout é o prazo para ela abrir num deploy (padrão 30s, de 5s a 300s, ex. 90s para uma JVM)", setCmd("port")},
 		{"mounts", "set <app> [host:container[:ro]…] [--env <amb>]", "troca os volumes do ambiente (recria o container); sem volume, tira todos. App com volume atualiza parando antes: alguns segundos fora do ar a cada deploy", setCmd("mounts")},
 		{"certs", "set <app> --cert <arq> --key <arq> · remove <app> · show <app> [--json]   [--env <amb>] [--data <dir>]", "certificado próprio do ambiente; roda NO SERVIDOR (lê os arquivos e fala com o Docker local). De fora: PUT/DELETE/GET /api/apps/<app>/cert ou as tools set_cert/remove_cert/show_cert do MCP", (*cli).certs},
 		{"config", "get|set|unset builder [valor] · list [--json]", "config desta máquina (~/.config/dokk/config.json): builder = auto|docker|podman|caminho", (*cli).config},
@@ -445,6 +445,7 @@ func statusRows(t term, s client.Status) [][2]string {
 		{"commit", dash(commit)},
 		{"url", dash(u)},
 		{"processos", dash(strings.Join(procs, "  "))},
+		{"prazo da porta", dash(s.PortTimeout)},
 	}
 	if s.Release != "" {
 		rows = append(rows, [2]string{"release", s.Release})
@@ -1019,6 +1020,15 @@ func setCmd(name string) func(*cli, context.Context, []string) int {
 		var mounts []swarm.Mount
 		switch name {
 		case "port":
+			if pos[0] == "timeout" {
+				if len(vals) != 1 {
+					return c.usage(name, errors.New("informe o prazo (ex. 90s)"))
+				}
+				if _, err := swarm.ParseProbeWindow(vals[0]); err != nil {
+					return c.usage(name, errors.New("prazo inválido: segundos inteiros de 5s a 300s (ex. 90s, 2m)"))
+				}
+				break
+			}
 			if len(vals) == 1 {
 				port, err = strconv.Atoi(vals[0])
 			}
@@ -1042,7 +1052,12 @@ func setCmd(name string) func(*cli, context.Context, []string) int {
 		case "domains":
 			err = cl.SetDomains(ctx, app, vals)
 		case "port":
-			err = cl.SetPort(ctx, app, port)
+			if pos[0] == "timeout" {
+				err = cl.SetPortTimeout(ctx, app, vals[0])
+				name = "prazo da porta"
+			} else {
+				err = cl.SetPort(ctx, app, port)
+			}
 		case "mounts":
 			err = cl.SetMounts(ctx, app, mounts)
 		}

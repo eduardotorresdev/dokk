@@ -44,11 +44,48 @@ var stableFor = 5 * time.Second
 // waitPoll é o intervalo entre as leituras das tasks no waitRunning.
 var waitPoll = 2 * time.Second
 
-// A sondagem da porta (ProbePort) depois de um rollout: prazo e intervalo.
+// A sondagem da porta (ProbePort) depois de um rollout: prazo padrão e
+// intervalo. O prazo é por ambiente (label LabelProbe, ver ProbeWindow).
 var (
 	probeTimeout = 30 * time.Second
 	probeEvery   = time.Second
 )
+
+// Faixa aceita para o prazo da porta de um ambiente.
+const (
+	MinProbeWindow = 5 * time.Second
+	MaxProbeWindow = 300 * time.Second
+)
+
+// ParseProbeWindow lê o prazo ("90s", "2m"): fora da faixa é
+// InvalidProbeWindowError.
+func ParseProbeWindow(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(v)
+	if err != nil || d < MinProbeWindow || d > MaxProbeWindow || d%time.Second != 0 {
+		return 0, &InvalidProbeWindowError{Value: v}
+	}
+	return d, nil
+}
+
+// probeWindow: o prazo do ambiente, ou o padrão se o label falta ou é inválido.
+func probeWindow(labels map[string]string) time.Duration {
+	if d, err := ParseProbeWindow(labels[LabelProbe]); err == nil {
+		return d
+	}
+	return probeTimeout
+}
+
+// SetProbeWindow grava o prazo que a porta do ambiente tem para abrir num
+// deploy (só o label: nada é reiniciado).
+func (c *Client) SetProbeWindow(ctx context.Context, r Ref, d time.Duration) error {
+	if _, err := ParseProbeWindow(d.String()); err != nil {
+		return err
+	}
+	if _, err := c.get(ctx, r); err != nil {
+		return err
+	}
+	return c.update(ctx, r, false, "--label-add", LabelProbe+"="+strconv.Itoa(int(d/time.Second))+"s")
+}
 
 // StepPort é a etapa "conferindo a porta" de uma ação (ver WithProgress).
 const StepPort = "port"
@@ -259,6 +296,7 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 	}()
 	monitor := updateMonitor
 	old, running := c.tasks(ctx, r)
+	served := 0
 	if wait {
 		// Antes de qualquer etapa: um painel morto no meio (candidato ou
 		// troca) não some com a tentativa do histórico.
@@ -266,7 +304,8 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 	}
 	if wait && running > 0 && candidates {
 		if sp, ok := c.candidateFor(ctx, before, args); ok {
-			image, err := c.proveCandidate(ctx, r, sp, c.servedPort(ctx, r, sp))
+			served = c.servedPort(ctx, r, sp)
+			image, err := c.proveCandidate(ctx, r, sp, served)
 			if err != nil {
 				return err
 			}
@@ -403,7 +442,7 @@ func (c *Client) probe(ctx context.Context, r Ref) error {
 		return nil
 	}
 	progress(ctx, StepPort)
-	if c.ProbePort(ctx, r.Service(), port, probeTimeout) {
+	if c.ProbePort(ctx, r.Service(), port, probeWindow(s.Spec.Labels)) {
 		return nil
 	}
 	return &DeployFailedError{Service: r.Service(), Message: fmt.Sprintf("port %d never opened", port), Port: port}

@@ -302,3 +302,14 @@ func TestDraftBeforeCandidate(t *testing.T) {
 		t.Fatalf("no candidato = %+v", during)
 	}
 }
+
+func TestParseProbeWindow(t *testing.T) {
+	for v, ok := range map[string]bool{"5s": true, "90s": true, "2m": true, "300s": true, "4s": false, "301s": false, "1.5s": false, "abc": false, "": false, "-10s": false} {
+		if _, err := ParseProbeWindow(v); (err == nil) != ok {
+			t.Errorf("%q: err = %v", v, err)
+		}
+	}
+	if probeWindow(map[string]string{LabelProbe: "120s"}) != 120*time.Second || probeWindow(map[string]string{LabelProbe: "9999s"}) != probeTimeout {
+		t.Fatal("probeWindow")
+	}
+}

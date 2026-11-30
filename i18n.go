@@ -132,8 +132,11 @@ func errMsg(lang string, err error) string {
 		logCur *swarm.InvalidLogCursorError
 		intr   *swarm.InterruptedError
 		closed *swarm.PortClosedError
+		pwin   *swarm.InvalidProbeWindowError
 	)
 	switch {
+	case errors.As(err, &pwin):
+		return msgLang(lang, "err.invalidPortTimeout", pwin.Value)
 	case errors.As(err, &closed):
 		return msgLang(lang, "err.portNotOpen", closed.Port)
 	case errors.As(err, &intr):
@@ -217,7 +220,7 @@ func errStatus(err error) int {
 		http.StatusConflict:            {new(*swarm.EnvExistsError), new(*swarm.NetworkInUseError), new(*swarm.NetworkExistsError), new(*swarm.DomainInUseError)},
 		http.StatusUnprocessableEntity: {new(*swarm.DeployRolledBackError), new(*swarm.DeployFailedError), new(*swarm.PortClosedError), new(*swarm.CaddyConfigError), new(*swarm.ConfigStoredError)},
 		http.StatusServiceUnavailable:  {new(*swarm.InterruptedError)},
-		http.StatusBadRequest:          {new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
+		http.StatusBadRequest:          {new(*swarm.InvalidProbeWindowError), new(*swarm.InvalidNameError), new(*swarm.CertError), new(*swarm.InvalidLogPolicyError), new(*swarm.InvalidLogCursorError)},
 	} {
 		for _, t := range target {
 			if errors.As(err, t) {
@@ -259,6 +262,7 @@ func hostReasonKey(code string) string {
 
 var catalog = map[string]map[string]string{
 	langEN: {
+		"err.invalidPortTimeout":      "invalid port timeout %q: use whole seconds from 5s to 300s (e.g. 90s, 2m)",
 		"err.portNotOpen":             "port %d is not open in the running app; the port was not changed",
 		"err.appBeingRemoved":         "an app with this name is being removed; try again in a few seconds",
 		"err.envBeingRemoved":         "an environment with this name is being removed; try again in a few seconds",
@@ -382,6 +386,7 @@ var catalog = map[string]map[string]string{
 		"joblog.done":                 "Configuration complete",
 	},
 	langES: {
+		"err.invalidPortTimeout":      "plazo del puerto %q inválido: segundos enteros de 5s a 300s (p. ej. 90s, 2m)",
 		"err.portNotOpen":             "el puerto %d no está abierto en la app en ejecución; el puerto no se cambió",
 		"err.appBeingRemoved":         "una app con ese nombre se está eliminando; inténtalo de nuevo en unos segundos",
 		"err.envBeingRemoved":         "un entorno con ese nombre se está eliminando; inténtalo de nuevo en unos segundos",
@@ -505,6 +510,7 @@ var catalog = map[string]map[string]string{
 		"joblog.done":                 "Configuración completada",
 	},
 	langPT: {
+		"err.invalidPortTimeout":      "prazo da porta %q inválido: segundos inteiros de 5s a 300s (ex. 90s, 2m)",
 		"err.portNotOpen":             "a porta %d não está aberta na app no ar; a porta não foi trocada",
 		"err.appBeingRemoved":         "uma app com esse nome está sendo removida; tente de novo em alguns segundos",
 		"err.envBeingRemoved":         "um ambiente com esse nome está sendo removido; tente de novo em alguns segundos",

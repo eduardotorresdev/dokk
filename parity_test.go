@@ -60,6 +60,7 @@ var cliTools = map[string]struct {
 	"network disconnect": {"disconnect_network", nil},
 	"domains set":        {"set_domains", nil},
 	"port set":           {"set_port", nil},
+	"port timeout":       {"set_port_timeout", nil},
 	"mounts set":         {"set_mounts", nil},
 	"certs set":          {"set_cert", nil},
 	"certs remove":       {"remove_cert", nil},
@@ -88,7 +89,7 @@ var cliOnly = map[string]string{
 // da tool ("" = não se aplica a um agente, com o motivo ao lado).
 var cliArgParam = map[string]string{
 	"<app>": "app", "--app": "app", "--env": "env", "<amb>": "env",
-	"<rede>": "network", "<tag>": "tag", "<id>": "id", "<porta>": "port", "<cmd…>": "command",
+	"<rede>": "network", "<tag>": "tag", "<id>": "id", "<porta>": "port", "<duração>": "timeout", "<cmd…>": "command",
 	"[versão]": "version", "[domínio…]": "domains", "[host:container[:ro]…]": "mounts", "[url]": "url",
 	"builder": "key", "[valor]": "value",
 	"-n": "lines", "--run": "mode", "--process": "process", "--no-hooks": "skip_hooks",

@@ -33,7 +33,8 @@ const (
 	LabelPort       = "dokk.port"    // porta do container para onde o Caddy manda
 	LabelImage      = "dokk.image"   // imagem como o usuário pediu (sem digest)
 	LabelDeployedAt = "dokk.deployed-at"
-	LabelNetwork    = "dokk.network" // redes criadas pelo usuário
+	LabelProbe      = "dokk.port-timeout" // prazo da porta abrir no deploy (ver ProbeWindow)
+	LabelNetwork    = "dokk.network"      // redes criadas pelo usuário
 )
 
 // DefaultEnv é o ambiente criado junto com a app e o padrão das rotas.

@@ -178,6 +178,9 @@ type Action struct {
 type AppStatus struct {
 	App    App     `json:"app"`
 	Action *Action `json:"action"`
+	Detail struct {
+		PortTimeout string `json:"portTimeout"` // prazo da porta abrir num deploy
+	} `json:"detail"`
 }
 
 // RepoRelease é uma release (tag do formato da app, com a Release do
@@ -359,7 +362,7 @@ func (c *Client) WaitAction(ctx context.Context, name string, every time.Duratio
 			case "swap":
 				state = s.Action.Name + ": trocando para a versão nova…"
 			case "port":
-				state = s.Action.Name + ": conferindo a porta (até 30 s)…"
+				state = s.Action.Name + ": conferindo a porta…"
 			}
 		}
 		if state != last && progress != nil && state != "" {

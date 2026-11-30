@@ -92,6 +92,13 @@ func (e *DeployRolledBackError) Error() string {
 	return "deploy of " + e.Service + " rolled back: " + e.Message
 }
 
+// InvalidProbeWindowError: prazo da porta fora de 5s..300s (segundos inteiros).
+type InvalidProbeWindowError struct{ Value string }
+
+func (e *InvalidProbeWindowError) Error() string {
+	return fmt.Sprintf("invalid port timeout %q: use whole seconds from 5s to 300s", e.Value)
+}
+
 // PortClosedError: a porta pedida não está aberta na app no ar; nada mudou.
 type PortClosedError struct {
 	Service string

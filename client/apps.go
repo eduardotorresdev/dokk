@@ -136,6 +136,8 @@ type Status struct {
 	Version string  `json:"version,omitempty"` // tag da imagem atual (por digest: a tag resolvida ou o digest curto)
 	Commit  string  `json:"commit,omitempty"`  // sha da release dessa tag no repo vinculado
 	Release string  `json:"release,omitempty"` // URL da release
+	// PortTimeout: prazo que a porta tem para abrir num deploy (ex. 30s).
+	PortTimeout string `json:"portTimeout,omitempty"`
 }
 
 // Status junta o detalhe da app e, quando há, a release da tag instalada
@@ -145,7 +147,7 @@ func (c *Client) Status(ctx context.Context, name string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{App: st.App, Action: st.Action, Version: c.CurrentVersion(ctx, st.App)}
+	out := Status{App: st.App, Action: st.Action, Version: c.CurrentVersion(ctx, st.App), PortTimeout: st.Detail.PortTimeout}
 	if out.Version != "" {
 		if rels, err := c.RepoReleases(ctx, name); err == nil {
 			for _, r := range rels {
