@@ -104,15 +104,15 @@ func TestGenerateCaddyfile(t *testing.T) {
 
 api-qa.example.com {
 	tls /certs/api-qa.crt /certs/api-qa.key
-	reverse_proxy api-qa:80 {
-		lb_try_duration 30s
+	reverse_proxy {file./etc/caddy/routes/api-qa}:80 {
+		lb_try_duration 5s
 		lb_try_interval 250ms
 	}
 }
 
 web.example.com, www.example.com {
-	reverse_proxy web-prod:8080 {
-		lb_try_duration 30s
+	reverse_proxy {file./etc/caddy/routes/web-prod}:8080 {
+		lb_try_duration 5s
 		lb_try_interval 250ms
 	}
 }
@@ -163,7 +163,7 @@ func TestSyncProxyKeepsPreviousOnInvalid(t *testing.T) {
 			t.Errorf("faltou %q: %v", want, s.calls)
 		}
 	}
-	if b, _ := os.ReadFile(cf); !strings.Contains(string(b), "reverse_proxy web-prod:80") {
+	if b, _ := os.ReadFile(cf); !strings.Contains(string(b), "reverse_proxy {file./etc/caddy/routes/web-prod}:80") {
 		t.Fatalf("Caddyfile: %s", b)
 	}
 }
@@ -270,7 +270,7 @@ func TestEnsureProxyRestartsOldAdmin(t *testing.T) {
 	if n != 1 || s.called("docker run") || s.called("docker start") {
 		t.Fatalf("calls: %v", s.calls)
 	}
-	if b, _ := os.ReadFile(cf); !strings.Contains(string(b), "admin "+caddyAdmin) || !strings.Contains(string(b), "reverse_proxy web-prod:3000") {
+	if b, _ := os.ReadFile(cf); !strings.Contains(string(b), "admin "+caddyAdmin) || !strings.Contains(string(b), "reverse_proxy {file./etc/caddy/routes/web-prod}:3000") {
 		t.Fatalf("Caddyfile: %s", b)
 	}
 	// O restart também falhou: o arquivo anterior volta.

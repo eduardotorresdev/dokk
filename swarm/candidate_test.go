@@ -3,6 +3,9 @@ package swarm
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,8 +50,8 @@ func candidateFixture(t *testing.T, state string) (*Client, *script, Ref) {
 }
 
 // Aprovado: o candidato sobe com a spec nova (sem os labels do dokk, sem
-// portas), passa na porta e na janela, sai, e só então o serviço real troca,
-// com a imagem que o candidato rodou e a janela curta.
+// portas), passa na porta e na janela, e o serviço real troca com a imagem
+// que o candidato rodou e a janela curta; o candidato só sai depois.
 func TestCandidateProvesThenSwaps(t *testing.T) {
 	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
 	var steps []string
@@ -66,9 +69,9 @@ func TestCandidateProvesThenSwaps(t *testing.T) {
 	if !s.called("docker exec dokk-caddy nc -z -w 2 web-prod_candidate 8080") {
 		t.Fatalf("porta do candidato não conferida: %v", s.calls)
 	}
-	rm, up := index(s.calls, "docker service rm c1"), index(s.calls, "docker service update")
-	if rm < 0 || up < rm {
-		t.Fatalf("o candidato tem de sair antes da troca: %v", s.calls)
+	up := index(s.calls, "docker service update")
+	if rm := lastIndex(s.calls, "docker service rm c1"); rm < up {
+		t.Fatalf("o candidato tem de sair depois da troca: %v", s.calls)
 	}
 	if u := s.calls[up]; !strings.Contains(u, "--image nginx:2@sha256:new") || !strings.Contains(u, "--update-monitor 5s") || !strings.Contains(u, "--label-add dokk.image=nginx:2") {
 		t.Fatalf("troca: %s", u)
@@ -311,5 +314,104 @@ func TestParseProbeWindow(t *testing.T) {
 	}
 	if probeWindow(map[string]string{LabelProbe: "120s"}) != 120*time.Second || probeWindow(map[string]string{LabelProbe: "9999s"}) != probeTimeout {
 		t.Fatal("probeWindow")
+	}
+}
+
+func lastIndex(calls []string, prefix string) int {
+	for i := len(calls) - 1; i >= 0; i-- {
+		if strings.HasPrefix(calls[i], prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Com domínio servido, o candidato aprovado recebe o tráfego durante a troca
+// (pelo arquivo de rota, sem reload do Caddy); a rota volta ao serviço depois
+// que a porta dele abre, e só então o candidato sai.
+func TestCandidateRoutedDuringSwap(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+	route := func() string { b, _ := os.ReadFile(filepath.Join(c.routesDir(), r.Service())); return string(b) }
+	var during string
+	var order []string
+	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
+		cmd := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(cmd, "service update"):
+			during = route()
+		case strings.HasPrefix(cmd, "service rm"):
+			order = append(order, "rm:"+route())
+		case strings.HasPrefix(cmd, "exec dokk-caddy caddy reload"):
+			order = append(order, "reload")
+		}
+		return s.Run(ctx, name, args...)
+	})
+	must(t, c.Install(context.Background(), r, "nginx:2"))
+	if during != "web-prod_candidate" {
+		t.Fatalf("rota na troca = %q", during)
+	}
+	if route() != "web-prod" {
+		t.Fatalf("rota depois = %q", route())
+	}
+	// A primeira remoção é a sobra de antes do candidato; a última, depois da rota voltar.
+	if len(order) == 0 || order[len(order)-1] != "rm:web-prod" || slices.Contains(order, "reload") {
+		t.Fatalf("ordem = %v", order)
+	}
+}
+
+// Um dokk morto com o candidato roteado: na subida a rota volta ao serviço
+// antes de o candidato ser removido.
+func TestCleanCandidatesResetsRoutes(t *testing.T) {
+	c, s, r := candidateFixture(t, "")
+	must(t, c.route(r, candidateName(r)))
+	c.routes = nil // processo novo
+	var atRemove string
+	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "service" && args[1] == "rm" {
+			b, _ := os.ReadFile(filepath.Join(c.routesDir(), r.Service()))
+			atRemove = string(b)
+		}
+		return s.Run(ctx, name, args...)
+	})
+	must(t, c.CleanCandidates(context.Background()))
+	if atRemove != "web-prod" {
+		t.Fatalf("rota ao remover o candidato = %q", atRemove)
+	}
+}
+
+// Sem domínio não há rota: o candidato sai antes da troca, como antes.
+func TestCandidateNotRoutedWithoutDomain(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+	svc := replicated(mkService(r, nil), 1)
+	svc.Spec.TaskTemplate.ContainerSpec.Image = "nginx:1@sha256:old"
+	s.rules["docker service inspect"] = "[" + mustJSON(t, svc) + "]"
+	must(t, c.Install(context.Background(), r, "nginx:2"))
+	if rm, up := lastIndex(s.calls, "docker service rm c1"), index(s.calls, "docker service update"); rm > up {
+		t.Fatalf("sem domínio o candidato sai antes da troca: %v", s.calls)
+	}
+	if _, err := os.Stat(filepath.Join(c.routesDir(), r.Service())); err == nil {
+		t.Fatal("rota criada sem domínio")
+	}
+}
+
+// Um teste mais longo que o prazo da limpeza (prazo da porta alto) ainda
+// remove o candidato: o prazo conta de quando a limpeza começa.
+func TestCandidateRemovedAfterLongProbe(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+	s.rules["docker exec dokk-caddy nc"] = "ERR:refused"
+	candidateCleanup, probeTimeout = 30*time.Millisecond, 60*time.Millisecond
+	t.Cleanup(func() { candidateCleanup = time.Minute })
+	var live []bool
+	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "service" && args[1] == "rm" {
+			live = append(live, ctx.Err() == nil)
+		}
+		return s.Run(ctx, name, args...)
+	})
+	if err := c.Install(context.Background(), r, "nginx:2"); err == nil {
+		t.Fatal("porta fechada passou")
+	}
+	if len(live) < 2 || !live[len(live)-1] {
+		t.Fatalf("remoção final com o prazo vencido: %v", live)
 	}
 }

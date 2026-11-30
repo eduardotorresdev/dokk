@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,9 +117,57 @@ func candidateArgs(r Ref, sp Spec) []string {
 }
 
 // CleanCandidates remove os candidatos que sobraram de um dokk que morreu no
-// meio de um deploy (chamado na subida).
+// meio de um deploy (chamado na subida). Antes, as rotas voltam aos serviços:
+// um candidato roteado recebia o tráfego até aqui.
 func (c *Client) CleanCandidates(ctx context.Context) error {
+	changed, err := c.resetRoutes()
+	if err != nil {
+		return err
+	}
+	if changed {
+		// O que já estava no candidato termina antes de ele sair.
+		select {
+		case <-ctx.Done():
+		case <-time.After(candidateDrain):
+		}
+	}
 	return c.removeCandidates(ctx, "")
+}
+
+// dropCandidate guarda o log do candidato e o remove.
+func (c *Client) dropCandidate(ctx context.Context, r Ref, image string) {
+	c.keepCandidateLogs(ctx, r, candidateName(r), image)
+	c.removeCandidates(ctx, r.Service())
+}
+
+// candidateCleanup: prazo de cada limpeza do candidato (log e remoção).
+var candidateCleanup = time.Minute
+
+// candidateDrain: quanto o candidato fica de pé depois que a rota volta ao
+// serviço, para terminar as requisições que já estavam nele.
+var candidateDrain = 5 * time.Second
+
+// unroute devolve o tráfego ao serviço real e remove o candidato. Antes, a
+// porta do serviço precisa abrir (dentro do prazo da porta): uma troca que
+// falhou ou foi revertida pode ter deixado a task subindo. Com o painel
+// desligando (parent cancelado), não espera: rota de volta e remove.
+func (c *Client) unroute(parent context.Context, r Ref, sp Spec, port int) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), probeWindow(sp.Labels)+time.Minute)
+	defer cancel()
+	stopping := parent.Err() != nil
+	if !stopping {
+		c.ProbePort(parent, r.Service(), port, probeWindow(sp.Labels))
+	}
+	if err := c.route(r, ""); err != nil {
+		log.Printf("proxy: rota de %s de volta ao serviço: %v", r.Service(), err)
+	}
+	if !stopping {
+		select {
+		case <-parent.Done():
+		case <-time.After(candidateDrain):
+		}
+	}
+	c.dropCandidate(ctx, r, sp.Image)
 }
 
 // removeCandidates remove os candidatos do serviço real (todos, com "").
@@ -140,19 +189,27 @@ func (c *Client) removeCandidates(ctx context.Context, real string) error {
 // proveCandidate sobe o candidato e espera ele aguentar candidateHold de pé
 // e (com domínio servido) abrir a porta pelo Caddy. Devolve a imagem que ele
 // rodou, presa no digest, para a troca usar a mesma. Reprovado, devolve
-// DeployRolledBackError: a versão no ar não foi tocada.
-func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int) (image string, err error) {
+// DeployRolledBackError: a versão no ar não foi tocada. Aprovado com keep, o
+// candidato fica de pé (quem chamou o remove, ver unroute).
+func (c *Client) proveCandidate(ctx context.Context, r Ref, sp Spec, port int, keep bool) (image string, err error) {
 	progress(ctx, StepCandidate)
 	name := candidateName(r)
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	c.removeCandidates(cleanup, r.Service()) // sobra de um deploy interrompido
+	// A limpeza tem o próprio prazo, contado de quando ela começa: o teste
+	// pode durar mais que ele (prazo da porta de até 300 s).
+	cleanup := func(f func(context.Context)) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), candidateCleanup)
+		defer cancel()
+		f(cctx)
+	}
+	cleanup(func(cctx context.Context) { c.removeCandidates(cctx, r.Service()) }) // sobra de um deploy interrompido
 	defer func() {
-		c.keepCandidateLogs(cleanup, r, name, sp.Image)
-		c.removeCandidates(cleanup, r.Service())
 		if ctx.Err() != nil {
 			err = &InterruptedError{}
 		}
+		if err == nil && keep {
+			return
+		}
+		cleanup(func(cctx context.Context) { c.dropCandidate(cctx, r, sp.Image) })
 	}()
 	if _, err := c.Runner.Run(ctx, "docker", candidateArgs(r, sp)...); err != nil {
 		return "", err

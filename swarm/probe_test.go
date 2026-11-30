@@ -114,7 +114,7 @@ func TestFirstDeployPortNeverOpens(t *testing.T) {
 }
 
 // Os testes da troca rodam sem candidato (candidate_test.go cobre ele).
-func init() { stableFor, candidates = 0, false }
+func init() { stableFor, candidates, candidateDrain = 0, false, 0 }
 
 // Imagem boa instalada sobre um serviço em laço de queda: uma task passando
 // por "Running" não basta, o sucesso só sai quando o Swarm dá o rollout por

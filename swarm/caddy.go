@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // O proxy é um container Caddy avulso (fora do Swarm): sem socket do Docker
@@ -63,10 +64,11 @@ func GenerateCaddyfile(sites []site, email string) string {
 		if s.Cert != "" {
 			fmt.Fprintf(&b, "\ttls %s %s\n", s.Cert, s.Key)
 		}
-		// Na troca de versão a task nova entra no balanceamento ao subir,
-		// antes de abrir a porta, e a antiga sai: o Caddy tenta de novo em vez
-		// de responder 502. 30s é o prazo que a porta do candidato teve.
-		fmt.Fprintf(&b, "\treverse_proxy %s:%s {\n\t\tlb_try_duration 30s\n\t\tlb_try_interval 250ms\n\t}\n}\n", s.Service, port)
+		// O destino vem do arquivo de rota, lido a cada requisição (e a cada
+		// tentativa): na troca de versão ele aponta para o candidato sem
+		// reload do Caddy, que derruba conexões (ver route). Uma conexão
+		// recusada é tentada de novo por proxyTry.
+		fmt.Fprintf(&b, "\treverse_proxy {file.%s/%s}:%s {\n\t\tlb_try_duration %ds\n\t\tlb_try_interval 250ms\n\t}\n}\n", routesInCaddy, s.Service, port, int(proxyTry/time.Second))
 	}
 	return b.String()
 }
@@ -213,6 +215,12 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	text := GenerateCaddyfile(sites, c.Settings().AcmeEmail)
 	etc := filepath.Join(c.caddyDir(), "etc")
 	cf := filepath.Join(etc, "Caddyfile")
+	// As rotas antes do Caddyfile que as lê: sem o arquivo o destino fica vazio.
+	for _, s := range sites {
+		if err := c.writeRoute(s.Service, c.routeOf(s.Service)); err != nil {
+			return err
+		}
+	}
 
 	current, err := c.caddyNetworks(ctx)
 	if err != nil {
@@ -320,4 +328,80 @@ func (c *Client) caddyNetworks(ctx context.Context) (map[string]bool, error) {
 		nets[k] = true
 	}
 	return nets, nil
+}
+
+// Rotas: o arquivo <data>/caddy/etc/routes/<serviço> diz para onde o Caddy
+// manda o tráfego do ambiente (o próprio serviço, ou o candidato durante a
+// troca). O Caddy lê o arquivo a cada requisição: trocar a rota não precisa
+// de reload, e um reload derruba ~1 conexão em andamento (o Linux reseta a
+// fila do socket que o Caddy fecha).
+const routesInCaddy = "/etc/caddy/routes"
+
+// proxyTry: por quanto tempo o Caddy tenta de novo uma conexão recusada. Com
+// o candidato roteado na troca, 5 s, 10 s e 30 s deram as mesmas 0 falhas
+// (bateria do 3c); fica o menor, que é o que espera quem acessa uma app caída.
+var proxyTry = 5 * time.Second
+
+func (c *Client) routesDir() string { return filepath.Join(c.caddyDir(), "etc", "routes") }
+
+// routeOf: o destino atual do serviço (o candidato, se roteado). Exige proxyMu.
+func (c *Client) routeOf(svc string) string {
+	if to, ok := c.routes[svc]; ok {
+		return to
+	}
+	return svc
+}
+
+// writeRoute grava o destino (sem quebra de linha: o Caddy usa o conteúdo
+// como está), só se mudou.
+func (c *Client) writeRoute(svc, to string) error {
+	path := filepath.Join(c.routesDir(), svc)
+	if b, err := os.ReadFile(path); err == nil && string(b) == to {
+		return nil
+	}
+	return writeFile(path, []byte(to))
+}
+
+// route aponta o tráfego do serviço do ambiente para host ("" = de volta
+// para o próprio serviço), sem recarregar o Caddy.
+func (c *Client) route(r Ref, host string) error {
+	unlock, err := c.lockProxy()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	svc := r.Service()
+	if host == "" {
+		delete(c.routes, svc)
+	} else {
+		if c.routes == nil {
+			c.routes = map[string]string{}
+		}
+		c.routes[svc] = host
+	}
+	return c.writeRoute(svc, c.routeOf(svc))
+}
+
+// resetRoutes devolve todo arquivo de rota ao próprio serviço: um dokk que
+// morreu com o candidato roteado deixa a rota apontando para ele. changed:
+// alguma rota apontava para outro lugar.
+func (c *Client) resetRoutes() (changed bool, err error) {
+	unlock, err := c.lockProxy()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	entries, _ := os.ReadDir(c.routesDir())
+	for _, e := range entries {
+		if svc := e.Name(); e.Type().IsRegular() && ValidAppName(svc) {
+			if b, err := os.ReadFile(filepath.Join(c.routesDir(), svc)); err == nil && string(b) == svc {
+				continue
+			}
+			changed = true
+			if err := c.writeRoute(svc, svc); err != nil {
+				return changed, err
+			}
+		}
+	}
+	return changed, nil
 }

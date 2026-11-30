@@ -305,9 +305,17 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 	if wait && running > 0 && candidates {
 		if sp, ok := c.candidateFor(ctx, before, args); ok {
 			served = c.servedPort(ctx, r, sp)
-			image, err := c.proveCandidate(ctx, r, sp, served)
+			image, err := c.proveCandidate(ctx, r, sp, served, served > 0)
 			if err != nil {
 				return err
+			}
+			if served > 0 {
+				// Aprovado, o candidato recebe o tráfego durante a troca: a task
+				// velha sai e a nova abre a porta sem ninguém esperando por ela.
+				defer c.unroute(parent, r, sp, served)
+				if err := c.route(r, candidateName(r)); err != nil {
+					return err
+				}
 			}
 			if contains(args, "--image") {
 				args = withImage(args, image)

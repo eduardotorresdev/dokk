@@ -105,9 +105,10 @@ type Client struct {
 	DockerConfig string
 
 	mu      sync.Mutex
-	snap    *snapshot     // último service inspect (ListApps)
-	details *DetailSource // última coleta da página interna
-	proxyMu sync.Mutex    // uma regeneração do Caddyfile por vez
+	snap    *snapshot         // último service inspect (ListApps)
+	details *DetailSource     // última coleta da página interna
+	proxyMu sync.Mutex        // uma regeneração do Caddyfile por vez
+	routes  map[string]string // serviço → candidato roteado na troca (ver route); exige proxyMu
 	histMu  sync.Mutex
 
 	// Logs persistidos (logstore.go, logcollect.go).
