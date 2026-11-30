@@ -109,7 +109,10 @@ type Client struct {
 	details *DetailSource     // última coleta da página interna
 	proxyMu sync.Mutex        // uma regeneração do Caddyfile por vez
 	routes  map[string]string // serviço → candidato roteado na troca (ver route); exige proxyMu
-	histMu  sync.Mutex
+	// recovering: serviço → fecha quando a volta da rota de uma troca
+	// interrompida termina (ver recoverRoute); exige mu.
+	recovering map[string]chan struct{}
+	histMu     sync.Mutex
 
 	// Logs persistidos (logstore.go, logcollect.go).
 	logMu    sync.Mutex

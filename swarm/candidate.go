@@ -117,21 +117,127 @@ func candidateArgs(r Ref, sp Spec) []string {
 }
 
 // CleanCandidates remove os candidatos que sobraram de um dokk que morreu no
-// meio de um deploy (chamado na subida). Antes, as rotas voltam aos serviços:
-// um candidato roteado recebia o tráfego até aqui.
+// meio de um deploy (chamado na subida). Um candidato roteado (o painel caiu
+// ou foi desligado na troca) recebe o tráfego até aqui: ele fica, e a volta é
+// feita em segundo plano como no fim de uma troca (ver recoverRoute); os
+// outros saem na hora.
 func (c *Client) CleanCandidates(ctx context.Context) error {
-	changed, err := c.resetRoutes()
+	routed := c.routedFiles()
+	unlock, err := c.lockProxy()
 	if err != nil {
 		return err
 	}
-	if changed {
-		// O que já estava no candidato termina antes de ele sair.
-		select {
-		case <-ctx.Done():
-		case <-time.After(candidateDrain):
+	for svc, to := range routed {
+		if c.routes == nil {
+			c.routes = map[string]string{}
+		}
+		c.routes[svc] = to // o Caddyfile refeito na subida mantém a rota
+	}
+	unlock()
+	out, err := c.Runner.Run(ctx, "docker", "service", "ls", "--filter", "label="+LabelCandidate, "--format", "{{.ID}} {{.Name}}")
+	if err != nil {
+		return err
+	}
+	var drop []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if id, name, ok := strings.Cut(l, " "); ok && routed[strings.TrimSuffix(name, "_candidate")] != name {
+			drop = append(drop, id)
 		}
 	}
-	return c.removeCandidates(ctx, "")
+	if len(drop) > 0 {
+		if _, err := c.Runner.Run(ctx, "docker", append([]string{"service", "rm"}, drop...)...); err != nil {
+			return err
+		}
+	}
+	for svc := range routed {
+		done := make(chan struct{})
+		c.mu.Lock()
+		if c.recovering == nil {
+			c.recovering = map[string]chan struct{}{}
+		}
+		c.recovering[svc] = done
+		c.mu.Unlock()
+		go func() {
+			defer func() {
+				c.mu.Lock()
+				delete(c.recovering, svc)
+				c.mu.Unlock()
+				close(done)
+			}()
+			c.recoverRoute(ctx, svc)
+		}()
+	}
+	return nil
+}
+
+// recoverRoute termina a troca de um painel que caiu com o candidato
+// roteado: espera o Swarm acabar a atualização do serviço, a porta dele abrir
+// (no prazo da porta) e só então devolve a rota e remove o candidato.
+func (c *Client) recoverRoute(ctx context.Context, svc string) {
+	deadline := time.Now().Add(deployTimeout)
+	var s service
+	for {
+		var ok bool
+		var err error
+		s, ok, err = c.inspect(ctx, svc)
+		if err == nil && !ok {
+			break // o serviço sumiu: não há para onde voltar, a rota sai com ele
+		}
+		if err == nil && (s.UpdateStatus == nil || (s.UpdateStatus.State != "updating" && s.UpdateStatus.State != "rollback_started")) || time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return // desligando de novo: fica como está para a próxima subida
+		case <-time.After(waitPoll):
+		}
+	}
+	r := Ref{App: s.Spec.Labels[LabelApp], Env: s.Spec.Labels[LabelEnv]}
+	if port, _ := strconv.Atoi(s.Spec.Labels[LabelPort]); port > 0 && s.replicas() > 0 {
+		c.ProbePort(ctx, svc, port, probeWindow(s.Spec.Labels))
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	unlock, err := c.lockProxy()
+	if err != nil {
+		log.Printf("proxy: rota de %s: %v", svc, err)
+		return
+	}
+	delete(c.routes, svc)
+	err = c.writeRoute(svc, svc)
+	unlock()
+	if err != nil {
+		log.Printf("proxy: rota de %s de volta ao serviço: %v", svc, err)
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(candidateDrain):
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), candidateCleanup)
+	defer cancel()
+	if r.Valid() {
+		c.keepCandidateLogs(cctx, r, svc+"_candidate", "")
+	}
+	c.removeCandidates(cctx, svc)
+}
+
+// waitRecovery: uma ação no ambiente espera a volta da rota de uma troca
+// interrompida (ver recoverRoute) antes de mexer no candidato.
+func (c *Client) waitRecovery(ctx context.Context, r Ref) error {
+	c.mu.Lock()
+	done := c.recovering[r.Service()]
+	c.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return nil
+	}
 }
 
 // dropCandidate guarda o log do candidato e o remove.
@@ -150,23 +256,25 @@ var candidateDrain = 5 * time.Second
 // unroute devolve o tráfego ao serviço real e remove o candidato. Antes, a
 // porta do serviço precisa abrir (dentro do prazo da porta): uma troca que
 // falhou ou foi revertida pode ter deixado a task subindo. Com o painel
-// desligando (parent cancelado), não espera: rota de volta e remove.
+// desligando (parent cancelado) não mexe em nada: o candidato segue servindo
+// e a próxima subida faz a volta (ver CleanCandidates).
 func (c *Client) unroute(parent context.Context, r Ref, sp Spec, port int) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), probeWindow(sp.Labels)+time.Minute)
-	defer cancel()
-	stopping := parent.Err() != nil
-	if !stopping {
-		c.ProbePort(parent, r.Service(), port, probeWindow(sp.Labels))
+	if parent.Err() != nil {
+		return
+	}
+	c.ProbePort(parent, r.Service(), port, probeWindow(sp.Labels))
+	if parent.Err() != nil {
+		return
 	}
 	if err := c.route(r, ""); err != nil {
 		log.Printf("proxy: rota de %s de volta ao serviço: %v", r.Service(), err)
 	}
-	if !stopping {
-		select {
-		case <-parent.Done():
-		case <-time.After(candidateDrain):
-		}
+	select {
+	case <-parent.Done():
+	case <-time.After(candidateDrain):
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), candidateCleanup)
+	defer cancel()
 	c.dropCandidate(ctx, r, sp.Image)
 }
 

@@ -216,9 +216,19 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	etc := filepath.Join(c.caddyDir(), "etc")
 	cf := filepath.Join(etc, "Caddyfile")
 	// As rotas antes do Caddyfile que as lê: sem o arquivo o destino fica vazio.
+	// A de um serviço que saiu (removido, renomeado, sem domínio) é apagada.
+	served := map[string]bool{}
 	for _, s := range sites {
+		served[s.Service] = true
 		if err := c.writeRoute(s.Service, c.routeOf(s.Service)); err != nil {
 			return err
+		}
+	}
+	if entries, err := os.ReadDir(c.routesDir()); err == nil {
+		for _, e := range entries {
+			if _, routed := c.routes[e.Name()]; e.Type().IsRegular() && !served[e.Name()] && !routed && !strings.HasPrefix(e.Name(), ".") {
+				os.Remove(filepath.Join(c.routesDir(), e.Name()))
+			}
 		}
 	}
 
@@ -382,26 +392,17 @@ func (c *Client) route(r Ref, host string) error {
 	return c.writeRoute(svc, c.routeOf(svc))
 }
 
-// resetRoutes devolve todo arquivo de rota ao próprio serviço: um dokk que
-// morreu com o candidato roteado deixa a rota apontando para ele. changed:
-// alguma rota apontava para outro lugar.
-func (c *Client) resetRoutes() (changed bool, err error) {
-	unlock, err := c.lockProxy()
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
+// routedFiles: os arquivos de rota que apontam para outro lugar que o próprio
+// serviço (um dokk que morreu com o candidato roteado), serviço → destino.
+func (c *Client) routedFiles() map[string]string {
+	out := map[string]string{}
 	entries, _ := os.ReadDir(c.routesDir())
 	for _, e := range entries {
 		if svc := e.Name(); e.Type().IsRegular() && ValidAppName(svc) {
-			if b, err := os.ReadFile(filepath.Join(c.routesDir(), svc)); err == nil && string(b) == svc {
-				continue
-			}
-			changed = true
-			if err := c.writeRoute(svc, svc); err != nil {
-				return changed, err
+			if b, err := os.ReadFile(filepath.Join(c.routesDir(), svc)); err == nil && string(b) != svc {
+				out[svc] = string(b)
 			}
 		}
 	}
-	return changed, nil
+	return out
 }

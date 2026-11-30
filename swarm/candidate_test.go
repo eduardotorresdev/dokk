@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -188,9 +189,9 @@ func TestCandidateSpec(t *testing.T) {
 
 // Na subida, os candidatos que sobraram são achados pelo label, não pelo nome.
 func TestCleanCandidates(t *testing.T) {
-	s := &script{rules: map[string]string{"docker service ls -q --filter label=dokk.candidate": "c1\nc2\n"}}
+	s := &script{rules: map[string]string{"docker service ls --filter label=dokk.candidate": "c1 a-prod_candidate\nc2 b-prod_candidate\n"}}
 	must(t, NewClient(s, t.TempDir()).CleanCandidates(context.Background()))
-	if !s.called("docker service ls -q --filter label=dokk.candidate") || !s.called("docker service rm c1 c2") {
+	if !s.called("docker service ls --filter label=dokk.candidate") || !s.called("docker service rm c1 c2") {
 		t.Fatalf("calls = %v", s.calls)
 	}
 }
@@ -359,23 +360,49 @@ func TestCandidateRoutedDuringSwap(t *testing.T) {
 	}
 }
 
-// Um dokk morto com o candidato roteado: na subida a rota volta ao serviço
-// antes de o candidato ser removido.
-func TestCleanCandidatesResetsRoutes(t *testing.T) {
+// Um dokk que caiu (ou foi desligado) com o candidato roteado: na subida o
+// candidato roteado fica servindo; a rota só volta depois que o Swarm acaba a
+// atualização e a porta do serviço abre, e só então ele sai. Os outros saem
+// na hora, e uma ação no ambiente espera essa volta.
+func TestCleanCandidatesRecoversRoute(t *testing.T) {
 	c, s, r := candidateFixture(t, "")
 	must(t, c.route(r, candidateName(r)))
 	c.routes = nil // processo novo
-	var atRemove string
+	s.rules["docker service ls --filter label=dokk.candidate"] = "c1 web-prod_candidate\nc2 old-prod_candidate\n"
+	s.rules["docker service ls -q --filter label=dokk.candidate=web-prod"] = "c1\n"
+	updating := mkService(r, nil)
+	updating.Spec.Labels[LabelPort] = "8080"
+	updating.UpdateStatus = &struct {
+		State     string
+		StartedAt *time.Time
+		Message   string
+	}{State: "updating"}
+	var mu sync.Mutex
+	var order []string
+	inspects := 0
+	route := func() string { b, _ := os.ReadFile(filepath.Join(c.routesDir(), r.Service())); return string(b) }
 	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "service" && args[1] == "rm" {
-			b, _ := os.ReadFile(filepath.Join(c.routesDir(), r.Service()))
-			atRemove = string(b)
+		cmd := strings.Join(args, " ")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case cmd == "service inspect web-prod":
+			if inspects++; inspects < 3 {
+				order = append(order, "updating:"+route())
+				return "[" + mustJSON(t, updating) + "]", nil
+			}
+		case strings.HasPrefix(cmd, "exec dokk-caddy nc"):
+			order = append(order, "probe:"+route())
+		case strings.HasPrefix(cmd, "service rm"):
+			order = append(order, "rm "+strings.Join(args[2:], " ")+":"+route())
 		}
 		return s.Run(ctx, name, args...)
 	})
 	must(t, c.CleanCandidates(context.Background()))
-	if atRemove != "web-prod" {
-		t.Fatalf("rota ao remover o candidato = %q", atRemove)
+	must(t, c.waitRecovery(context.Background(), r))
+	want := []string{"rm c2:web-prod_candidate", "updating:web-prod_candidate", "updating:web-prod_candidate", "probe:web-prod_candidate", "rm c1:web-prod"}
+	if strings.Join(order, ",") != strings.Join(want, ",") {
+		t.Fatalf("ordem = %v", order)
 	}
 }
 
@@ -413,5 +440,74 @@ func TestCandidateRemovedAfterLongProbe(t *testing.T) {
 	}
 	if len(live) < 2 || !live[len(live)-1] {
 		t.Fatalf("remoção final com o prazo vencido: %v", live)
+	}
+}
+
+// Painel desligando no meio da troca roteada: nada é mexido, o candidato
+// segue servindo e a próxima subida faz a volta.
+func TestUnrouteLeavesRouteWhenStopping(t *testing.T) {
+	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Runner = runFunc(func(cctx context.Context, name string, args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "service" && args[1] == "update" {
+			cancel()
+		}
+		return s.Run(cctx, name, args...)
+	})
+	c.Install(ctx, r, "nginx:2")
+	if b, _ := os.ReadFile(filepath.Join(c.routesDir(), r.Service())); string(b) != "web-prod_candidate" {
+		t.Fatalf("rota = %q", b)
+	}
+	if lastIndex(s.calls, "docker service rm") > index(s.calls, "docker service update") {
+		t.Fatalf("candidato removido desligando: %v", s.calls)
+	}
+}
+
+// A rota de um serviço que saiu (removido, renomeado) é apagada; a de um
+// servido ou roteado fica.
+func TestSyncProxyPrunesRoutes(t *testing.T) {
+	c, s, r := candidateFixture(t, "")
+	s.rules["docker service ls --filter label=dokk.app"] = "web-prod 1/1\n"
+	must(t, writeFile(filepath.Join(c.routesDir(), "gone-prod"), []byte("gone-prod")))
+	must(t, c.route(Ref{"moving", "prod"}, "moving-prod_candidate"))
+	must(t, c.SyncProxy(context.Background()))
+	for name, want := range map[string]bool{"gone-prod": false, "moving-prod": true, r.Service(): true} {
+		if _, err := os.Stat(filepath.Join(c.routesDir(), name)); (err == nil) != want {
+			t.Errorf("%s: existe=%v, queria %v", name, err == nil, want)
+		}
+	}
+}
+
+// Domínio sem porta configurada: vale a padrão (80). O candidato não é
+// obrigado a abri-la; se abre, recebe a rota na troca; se não, sai antes da
+// troca e ela é direta, como antes.
+func TestCandidateDefaultPort(t *testing.T) {
+	for name, listens := range map[string]bool{"escuta": true, "não escuta": false} {
+		t.Run(name, func(t *testing.T) {
+			c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
+			svc := replicated(mkService(r, map[string]string{"SECRET": "s3cr3t"}), 1)
+			svc.Spec.TaskTemplate.ContainerSpec.Image = "nginx:1@sha256:old"
+			svc.Spec.Labels[LabelImage], svc.Spec.Labels[LabelDomains] = "nginx:1", "web.example.com"
+			s.rules["docker service inspect"] = "[" + mustJSON(t, svc) + "]"
+			if !listens {
+				s.rules["docker exec dokk-caddy nc -z -w 2 web-prod_candidate 80"] = "ERR:refused"
+			}
+			var during string
+			c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
+				if len(args) > 1 && args[0] == "service" && args[1] == "update" {
+					b, _ := os.ReadFile(filepath.Join(c.routesDir(), r.Service()))
+					during = string(b)
+				}
+				return s.Run(ctx, name, args...)
+			})
+			must(t, c.Install(context.Background(), r, "nginx:2"))
+			rm, up := lastIndex(s.calls, "docker service rm c1"), index(s.calls, "docker service update")
+			if listens && (during != "web-prod_candidate" || rm < up) {
+				t.Fatalf("rota na troca = %q, rm=%d up=%d", during, rm, up)
+			}
+			if !listens && (during == "web-prod_candidate" || rm > up) {
+				t.Fatalf("rota na troca = %q, rm=%d up=%d", during, rm, up)
+			}
+		})
 	}
 }

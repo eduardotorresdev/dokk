@@ -282,6 +282,9 @@ func (c *Client) Config(ctx context.Context, r Ref) (map[string]string, error) {
 // (proveCandidate): reprovado, o serviço real não é tocado. Aprovado, a troca
 // usa a mesma imagem (pelo digest) e uma janela curta do Swarm.
 func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (err error) {
+	if err := c.waitRecovery(ctx, r); err != nil {
+		return err
+	}
 	before, err := c.settled(ctx, r)
 	if err != nil {
 		return err
@@ -304,10 +307,23 @@ func (c *Client) update(ctx context.Context, r Ref, wait bool, args ...string) (
 	}
 	if wait && running > 0 && candidates {
 		if sp, ok := c.candidateFor(ctx, before, args); ok {
-			served = c.servedPort(ctx, r, sp)
-			image, err := c.proveCandidate(ctx, r, sp, served, served > 0)
+			port, explicit := c.servedPort(ctx, r, sp)
+			if explicit {
+				served = port
+			}
+			image, err := c.proveCandidate(ctx, r, sp, served, port > 0)
 			if err != nil {
 				return err
+			}
+			if port > 0 && !explicit && c.ProbePort(ctx, candidateName(r), port, probeWindow(sp.Labels)) {
+				// Sem porta configurada, a rota só vai se ele escuta na padrão
+				// (no prazo da porta); não escutar não reprova.
+				served = port
+			}
+			if port > 0 && served == 0 {
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), candidateCleanup)
+				c.dropCandidate(cctx, r, sp.Image)
+				cancel()
 			}
 			if served > 0 {
 				// Aprovado, o candidato recebe o tráfego durante a troca: a task
@@ -390,17 +406,22 @@ func (c *Client) candidateFor(ctx context.Context, before service, args []string
 	return candidateSpec(before, nets, args)
 }
 
-// servedPort: a porta que o candidato precisa abrir, se o ambiente tem um
-// domínio servido pelo Caddy (é dele que a sondagem sai); 0 = sem sondagem.
-func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) int {
-	port, _ := strconv.Atoi(sp.Labels[LabelPort])
-	if port == 0 || len(strings.Fields(sp.Labels[LabelDomains])) == 0 {
-		return 0
+// servedPort: a porta para onde o Caddy manda o tráfego do ambiente, se ele
+// tem um domínio servido (é do Caddy que a sondagem sai); 0 = não servido.
+// explicit: a porta foi configurada; sem ela vale a padrão do Caddyfile, que
+// o candidato não é obrigado a abrir (só recebe a rota se abrir).
+func (c *Client) servedPort(ctx context.Context, r Ref, sp Spec) (port int, explicit bool) {
+	if len(strings.Fields(sp.Labels[LabelDomains])) == 0 {
+		return 0, false
 	}
 	if nets, err := c.caddyNetworks(ctx); err != nil || !nets[r.Network()] {
-		return 0
+		return 0, false
 	}
-	return port
+	if port, _ = strconv.Atoi(sp.Labels[LabelPort]); port > 0 {
+		return port, true
+	}
+	port, _ = strconv.Atoi(defaultPort)
+	return port, false
 }
 
 // withImage troca o valor de --image em args pela imagem que o candidato rodou.
