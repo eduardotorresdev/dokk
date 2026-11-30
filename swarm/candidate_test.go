@@ -444,8 +444,11 @@ func TestCandidateNotRoutedWithoutDomain(t *testing.T) {
 func TestCandidateRemovedAfterLongProbe(t *testing.T) {
 	c, s, r := candidateFixture(t, "Running|Running 1 second ago|\n")
 	s.rules["docker exec dokk-caddy nc"] = "ERR:refused"
-	candidateCleanup, probeTimeout = 30*time.Millisecond, 60*time.Millisecond
-	t.Cleanup(func() { candidateCleanup = time.Minute })
+	// Folga larga: sob carga, 30 ms de limpeza venciam antes do primeiro rm.
+	// O teste só precisa do prazo da porta maior que o da limpeza.
+	oldCleanup, oldProbe := candidateCleanup, probeTimeout
+	candidateCleanup, probeTimeout = 500*time.Millisecond, 1200*time.Millisecond
+	t.Cleanup(func() { candidateCleanup, probeTimeout = oldCleanup, oldProbe })
 	var live []bool
 	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {
 		if len(args) > 1 && args[0] == "service" && args[1] == "rm" {
