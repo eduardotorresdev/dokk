@@ -86,6 +86,10 @@ type legacyToken struct {
 const timeFmt = time.RFC3339Nano
 
 func (db *DB) importJSON(dir string) error {
+	var state string
+	if db.W.QueryRow(`SELECT value FROM meta WHERE key = 'json'`).Scan(&state); state == "done" {
+		return stray(dir) // o caso comum: só leitura, sem a trava de escrita
+	}
 	var pending []string
 	done := false
 	err := db.Tx(func(tx *sql.Tx) error {

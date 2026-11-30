@@ -174,6 +174,15 @@ func connect(path string, o Options) (*DB, error) {
 
 // migrate aplica as migrações que faltam numa transação só.
 func (db *DB) migrate(schema []string) error {
+	// Em dia, nem pede a trava de escrita: com outro processo gravando sem
+	// parar, a espera por ela pode passar do busy_timeout.
+	var v int
+	if err := db.W.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v == len(schema) {
+		return nil
+	}
 	return db.Tx(func(tx *sql.Tx) error {
 		var v int
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&v); err != nil {

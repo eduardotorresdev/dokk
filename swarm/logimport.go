@@ -40,6 +40,11 @@ func openLogs(dir string) (*store.DB, error) {
 func importSegments(db *store.DB, dir string) error {
 	old := filepath.Join(dir, "logs")
 	state := ""
+	// O caso comum só lê: o painel grava logs sem parar, e esperar a trava de
+	// escrita para nada pode passar do busy_timeout.
+	if db.W.QueryRow(`SELECT value FROM meta WHERE key = 'segments'`).Scan(&state); state == "done" && !hasSegments(old) {
+		return nil
+	}
 	err := db.Tx(func(tx *sql.Tx) error {
 		err := tx.QueryRow(`SELECT value FROM meta WHERE key = 'segments'`).Scan(&state)
 		if err == nil {

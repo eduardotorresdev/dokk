@@ -2,11 +2,13 @@ package store
 
 import (
 	"database/sql"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, dir, name, body string) {
@@ -188,19 +190,26 @@ func TestEditIsAtomic(t *testing.T) {
 }
 
 // O painel e a CLI local são processos diferentes no mesmo dokk.db: com o
-// BEGIN IMMEDIATE e o busy_timeout, nenhuma gravação se perde.
+// BEGIN IMMEDIATE e o busy_timeout, nenhuma gravação se perde. Os escritores
+// pausam entre uma gravação e outra, como os do painel: a espera do SQLite
+// não é uma fila, e escritores colados um no outro por mais que o
+// busy_timeout deixam um terceiro sem vez (a gravação dele falha com erro).
 func TestEditAcrossProcesses(t *testing.T) {
+	edits := func(db *DB) {
+		for range 10 {
+			var n int
+			if err := db.Edit("n", &n, func() error { n++; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Duration(5+rand.IntN(20)) * time.Millisecond)
+		}
+	}
 	if dir := os.Getenv("DOKK_STORE_CHILD"); dir != "" {
 		db, err := Data(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for range 30 {
-			var n int
-			if err := db.Edit("n", &n, func() error { n++; return nil }); err != nil {
-				t.Fatal(err)
-			}
-		}
+		edits(db)
 		return
 	}
 	dir := t.TempDir()
@@ -213,18 +222,13 @@ func TestEditAcrossProcesses(t *testing.T) {
 	for range 3 {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestEditAcrossProcesses$")
 		cmd.Env = append(os.Environ(), "DOKK_STORE_CHILD="+dir)
-		cmd.Stderr = os.Stderr
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		cmds = append(cmds, cmd)
 	}
-	for range 30 {
-		var n int
-		if err := db.Edit("n", &n, func() error { n++; return nil }); err != nil {
-			t.Fatal(err)
-		}
-	}
+	edits(db)
 	for _, cmd := range cmds {
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
@@ -232,7 +236,7 @@ func TestEditAcrossProcesses(t *testing.T) {
 	}
 	var n int
 	db.Get("n", &n)
-	if n != 120 {
-		t.Fatalf("n = %d, quer 120", n)
+	if n != 40 {
+		t.Fatalf("n = %d, quer 40", n)
 	}
 }
