@@ -3,18 +3,17 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestPrefs(t *testing.T) {
 	dir := t.TempDir()
-	a, err := newAuth(filepath.Join(dir, "auth.json"))
+	a, err := newAuth(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.prefs = loadPrefs(filepath.Join(dir, "prefs.json"))
+	a.prefs, _ = loadPrefs(dir)
 	mux := http.NewServeMux()
 	prefsRoutes(mux, a.prefs)
 	mux.HandleFunc("GET /api/session", a.session)
@@ -43,7 +42,7 @@ func TestPrefs(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("setup = %d %s", w.Code, w.Body)
 	}
-	if got := loadPrefs(filepath.Join(dir, "prefs.json")).lang(); got != "pt-BR" {
+	if got := prefsLang(dir); got != "pt-BR" {
 		t.Fatalf("setup não salvou o idioma: %q", got)
 	}
 	cookie := w.Result().Cookies()[0]
@@ -62,11 +61,19 @@ func TestPrefs(t *testing.T) {
 	if w := do("GET", "/api/session", "", nil); w.Code != 401 || !strings.Contains(w.Body.String(), `"lang":"es"`) {
 		t.Fatalf("session sem login = %d %s", w.Code, w.Body)
 	}
-	if got := loadPrefs(filepath.Join(dir, "prefs.json")).lang(); got != "es" {
+	if got := prefsLang(dir); got != "es" {
 		t.Fatalf("idioma não persistiu: %q", got)
 	}
 	var nilPrefs *prefs
 	if nilPrefs.lang() != "" {
 		t.Error("prefs nil deveria responder vazio")
 	}
+}
+
+func prefsLang(dir string) string {
+	p, err := loadPrefs(dir)
+	if err != nil {
+		return "erro: " + err.Error()
+	}
+	return p.lang()
 }

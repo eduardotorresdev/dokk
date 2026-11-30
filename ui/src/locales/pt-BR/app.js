@@ -96,6 +96,7 @@ export default {
     "app.logs.resume": "Retomar",
     "app.logs.clear": "Limpar",
     "app.logs.bufferStart": "início do log",
+    "app.logs.truncated": "as linhas anteriores (até {time}) foram apagadas pela retenção",
     "app.logs.loadOlder": "Carregar linhas anteriores",
     "app.logs.loadingOlder": "Carregando…",
     "app.logs.retention": "guarda {age} ou {size} · {used} em uso",

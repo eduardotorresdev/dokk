@@ -412,4 +412,5 @@ func (c *Client) keepCandidateLogs(ctx context.Context, r Ref, name, image strin
 			lr.append(l)
 		}
 	})
+	lr.sync() // gravado antes de o candidato sair
 }

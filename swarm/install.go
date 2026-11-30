@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"dokk/store"
 )
 
 // Version devolve a versão do Docker Engine. Erro = Docker ausente ou parado.
@@ -133,18 +135,19 @@ var emailRe = regexp.MustCompile(`^[^@\s{}"]+@[^@\s{}"]+\.[^@\s{}"]+$`)
 // ValidEmail: o e-mail vai para o Caddyfile, então nada de chaves, aspas ou espaço.
 func ValidEmail(e string) bool { return len(e) <= 254 && emailRe.MatchString(e) }
 
-// Settings são as configurações globais do dokk (<data>/settings.json).
+// Settings são as configurações globais do dokk (doc "settings" do dokk.db).
 type Settings struct {
 	Domain    string `json:"domain,omitempty"`
 	AcmeEmail string `json:"acme-email,omitempty"`
 }
 
-func (c *Client) settingsPath() string { return filepath.Join(c.DataDir, "settings.json") }
+// data é o dokk.db do diretório de dados.
+func (c *Client) data() (*store.DB, error) { return store.Data(c.DataDir) }
 
 func (c *Client) Settings() Settings {
 	var s Settings
-	if b, err := os.ReadFile(c.settingsPath()); err == nil {
-		json.Unmarshal(b, &s)
+	if db, err := c.data(); err == nil {
+		db.Get("settings", &s)
 	}
 	return s
 }
@@ -159,16 +162,16 @@ func (c *Client) SaveSettings(ctx context.Context, s Settings) error {
 	if s.AcmeEmail != "" && !ValidEmail(s.AcmeEmail) {
 		return fmt.Errorf("e-mail inválido: %q", s.AcmeEmail)
 	}
-	old, oldErr := os.ReadFile(c.settingsPath())
-	if err := writeJSON(c.settingsPath(), s); err != nil {
+	db, err := c.data()
+	if err != nil {
+		return err
+	}
+	old := c.Settings()
+	if err := db.Put("settings", s); err != nil {
 		return err
 	}
 	if err := c.SyncProxy(ctx); err != nil {
-		if oldErr == nil {
-			writeFile(c.settingsPath(), old)
-		} else {
-			os.Remove(c.settingsPath())
-		}
+		db.Put("settings", old)
 		return err
 	}
 	return nil

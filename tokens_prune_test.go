@@ -1,22 +1,20 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
+	"fmt"
 	"testing"
 )
 
 // Token morto por um reset feito pela CLI (a chave do dono mudou por fora)
-// não fica no tokens.json: sai na listagem e na carga.
+// não fica no banco: sai na listagem e na carga.
 func TestDeadTokensPruned(t *testing.T) {
 	p := newPanel(t)
 	p.token("operator")
 	p.token("viewer")
 	keep := p.token("admin")
-	data := filepath.Dir(p.a.path)
+	data := p.a.dir
 	// Outro processo troca a chave do operator e remove o viewer.
-	cli, _ := newAuth(filepath.Join(data, "auth.json"))
+	cli, _ := newAuth(data)
 	op := cli.byEmail("operator@x.co")
 	err := cli.update(func(db *usersFile) error {
 		for i := range db.Users {
@@ -31,17 +29,16 @@ func TestDeadTokensPruned(t *testing.T) {
 		t.Fatal(err)
 	}
 	onDisk := func() string {
-		b, _ := os.ReadFile(filepath.Join(data, "tokens.json"))
-		return string(b)
+		return fmt.Sprint(len(p.a.tokens.list(nil)))
 	}
-	if n := strings.Count(onDisk(), `"hash"`); n != 3 {
-		t.Fatalf("antes da limpeza: %d tokens no arquivo", n)
+	if n := onDisk(); n != "3" {
+		t.Fatalf("antes da limpeza: %s tokens no banco", n)
 	}
 	if w := p.do("admin", "GET", "/api/tokens", ""); w.Code != 200 {
 		t.Fatalf("lista = %d", w.Code)
 	}
-	if n := strings.Count(onDisk(), `"hash"`); n != 1 {
-		t.Errorf("depois da listagem: %d tokens no arquivo, quer só o do admin", n)
+	if n := onDisk(); n != "1" {
+		t.Errorf("depois da listagem: %s tokens no banco, quer só o do admin", n)
 	}
 	if c := p.do(keep, "GET", "/api/apps", "").Code; c != 200 {
 		t.Errorf("token vivo depois da limpeza = %d", c)
@@ -56,10 +53,10 @@ func TestDeadTokensPruned(t *testing.T) {
 	if p.a.byID(nobody.ID).Email != "nobody@x.co" {
 		t.Fatal("a ordem dos usuários mudou")
 	}
-	fresh, _ := newAuth(filepath.Join(data, "auth.json"))
-	fresh.tokens, _ = loadTokens(filepath.Join(data, "tokens.json"))
+	fresh, _ := newAuth(data)
+	fresh.tokens, _ = loadTokens(data)
 	fresh.pruneTokens()
-	if n := strings.Count(onDisk(), `"hash"`); n != 1 {
-		t.Errorf("depois da carga: %d tokens no arquivo", n)
+	if n := onDisk(); n != "1" {
+		t.Errorf("depois da carga: %s tokens no banco", n)
 	}
 }

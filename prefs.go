@@ -4,26 +4,30 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sync"
+
+	"dokk/store"
 )
 
 // prefs guarda as preferências da instalação (por ora só o idioma da UI) em
-// <data>/prefs.json. Lang vazio = ainda não escolhido (a UI usa o navegador).
+// dokk.db (doc "prefs"). Lang vazio = ainda não escolhido (a UI usa o navegador).
 type prefs struct {
-	path string
+	st   *store.DB
 	mu   sync.Mutex
 	Lang string `json:"lang"`
 }
 
-func loadPrefs(path string) *prefs {
-	p := &prefs{path: path}
-	if b, err := os.ReadFile(path); err == nil {
-		json.Unmarshal(b, p)
+func loadPrefs(dir string) (*prefs, error) {
+	st, err := store.Data(dir)
+	if err != nil {
+		return nil, err
+	}
+	p := &prefs{st: st}
+	if _, err := st.Get("prefs", p); err != nil {
+		return nil, err
 	}
 	p.Lang = normalizeLang(p.Lang)
-	return p
+	return p, nil
 }
 
 func (p *prefs) lang() string {
@@ -35,27 +39,14 @@ func (p *prefs) lang() string {
 	return p.Lang
 }
 
-// setLang grava de forma atômica (temporário + rename), como o onboarding.
 func (p *prefs) setLang(l string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	old := p.Lang
+	if err := p.st.Put("prefs", map[string]string{"lang": l}); err != nil {
+		return err
+	}
 	p.Lang = l
-	b, err := json.Marshal(p)
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(p.path), 0o700)
-	}
-	tmp := p.path + ".tmp"
-	if err == nil {
-		err = os.WriteFile(tmp, b, 0o600)
-	}
-	if err == nil {
-		err = os.Rename(tmp, p.path)
-	}
-	if err != nil {
-		p.Lang = old
-	}
-	return err
+	return nil
 }
 
 // validLang aceita só os códigos exatos que a UI manda.

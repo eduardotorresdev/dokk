@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,7 +14,7 @@ func TestCLIResetPassword(t *testing.T) {
 	tok := p.token("operator")
 	var out, errOut bytes.Buffer
 	c := &cli{stdout: &out, stderr: &errOut}
-	data := filepath.Dir(p.a.path)
+	data := p.a.dir
 	if code := c.main(context.Background(), []string{"user", "reset-password", "nobody-here@x.co", "--data", data}); code != 1 {
 		t.Fatalf("e-mail desconhecido = %d", code)
 	}

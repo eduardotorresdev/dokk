@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"dokk/swarm"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"dokk/swarm"
 )
 
 // fakeGitLab imita a parte do GitLab que o dokk usa: OAuth (token, refresh,
@@ -166,11 +167,11 @@ func TestGitLabFlow(t *testing.T) {
 	defer gls.Close()
 
 	dir := t.TempDir()
-	a, _ := newAuth(filepath.Join(dir, "auth.json"))
+	a, _ := newAuth(dir)
 	if _, err := a.createSuperuser("", "a@b.co", "0123456789"); err != nil {
 		t.Fatal(err)
 	}
-	a.tokens, _ = loadTokens(filepath.Join(dir, "tokens.json"))
+	a.tokens, _ = loadTokens(dir)
 	gh, _ := newGitHub(dir, "http://127.0.0.1:1") // GitHub não configurado
 	gl, err := newGitLab(dir)
 	if err != nil {
@@ -282,8 +283,8 @@ func TestGitLabFlow(t *testing.T) {
 	if st := jsonOf(do("GET", "/api/gitlab", "", cookie)); st["connected"] != true || st["username"] != "edu" || strings.Contains(fmt.Sprint(st), "at1") {
 		t.Fatalf("conectado = %v", st)
 	}
-	if fi, _ := os.Stat(filepath.Join(dir, "gitlab.json")); fi.Mode().Perm() != 0o600 {
-		t.Errorf("perm gitlab.json = %v", fi.Mode())
+	if fi, _ := os.Stat(filepath.Join(dir, "dokk.db")); fi.Mode().Perm() != 0o600 {
+		t.Errorf("perm dokk.db = %v", fi.Mode())
 	}
 
 	// Lista de repos paginada, com o provedor.
@@ -308,8 +309,8 @@ func TestGitLabFlow(t *testing.T) {
 	if w.Body.String() != `{"installed":true,"provider":"gitlab","repo":"grp/sub/web","tagFormat":"back@{version}"}`+"\n" {
 		t.Fatalf("vincular = %d %s", w.Code, w.Body)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "github-apps.json")); !strings.Contains(string(b), `"provider": "gitlab"`) {
-		t.Errorf("github-apps.json = %s", b)
+	if b := doc(dir, "github-apps"); !strings.Contains(string(b), `"provider":"gitlab"`) {
+		t.Errorf("github-apps = %s", b)
 	}
 	// A rota antiga lê o mesmo vínculo.
 	if w := do("GET", "/api/apps/web/github", "", cookie); !strings.Contains(w.Body.String(), `"provider":"gitlab"`) {
@@ -379,8 +380,8 @@ func TestGitLabFlow(t *testing.T) {
 	if fmt.Sprint(fake.revoked) != fmt.Sprint([]string{at, rt}) {
 		t.Errorf("revogados = %v", fake.revoked)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "gitlab.json")); strings.Contains(string(b), at) || strings.Contains(string(b), rt) {
-		t.Errorf("gitlab.json = %s", b)
+	if b := doc(dir, "gitlab"); b == nil || strings.Contains(string(b), at) || strings.Contains(string(b), rt) {
+		t.Errorf("gitlab = %s", b)
 	}
 	if w := do("GET", "/api/apps/web/repo/releases", "", cookie); w.Code != 400 || !strings.Contains(w.Body.String(), "GitLab is not connected") {
 		t.Errorf("releases desconectado = %d %s", w.Code, w.Body)

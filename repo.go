@@ -29,7 +29,7 @@ type repoProvider interface {
 }
 
 type providers struct {
-	links *github // dono do github-apps.json (vínculos de todos os provedores)
+	links *github // dono do doc github-apps (vínculos de todos os provedores)
 	gh    *github
 	gl    *gitlab
 }

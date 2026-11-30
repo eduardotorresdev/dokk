@@ -19,7 +19,7 @@ const defaultTagFormat = "v{version}"
 
 var versionRe = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$`)
 
-// appLink é o vínculo app → repo. No disco, versões antigas guardavam só a
+// appLink é o vínculo app → repo. No dokk.db, versões antigas guardavam só a
 // string do repo; loadLinks aceita os dois.
 type appLink struct {
 	Provider  string `json:"provider,omitempty"` // github (vazio, legado) ou gitlab
@@ -27,9 +27,9 @@ type appLink struct {
 	TagFormat string `json:"tagFormat,omitempty"`
 }
 
-func loadLinks(path string) (map[string]appLink, error) {
+func loadLinks(dir string) (map[string]appLink, error) {
 	raw := map[string]json.RawMessage{}
-	if err := readJSON(path, &raw); err != nil {
+	if err := readDoc(dir, "github-apps", &raw); err != nil {
 		return nil, err
 	}
 	out := map[string]appLink{}
@@ -41,7 +41,7 @@ func loadLinks(path string) (map[string]appLink, error) {
 		}
 		var l appLink
 		if err := json.Unmarshal(v, &l); err != nil {
-			return nil, fmt.Errorf("github-apps.json: %s: %w", app, err)
+			return nil, fmt.Errorf("github-apps: %s: %w", app, err)
 		}
 		out[app] = l
 	}

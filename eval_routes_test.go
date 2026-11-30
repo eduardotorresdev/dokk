@@ -29,7 +29,7 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 	run.rules["docker service inspect web-prod web-qa"] = "[" + svc("prod", "") + "," + qaSvc + "]"
 	run.rules["docker service inspect web-qa"] = "[" + qaSvc + "]"
 	run.mu.Unlock()
-	a, err := newAuth(filepath.Join(t.TempDir(), "auth.json"))
+	a, err := newAuth(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestStrictBodies(t *testing.T) {
 // token, 401; escrita sem o cabeçalho da UI, 403.
 func TestCertRoutesRequireAuth(t *testing.T) {
 	mux, _, _, client := apiFixture(t)
-	a, err := newAuth(filepath.Join(t.TempDir(), "auth.json"))
+	a, err := newAuth(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestCertRoutesRequireAuth(t *testing.T) {
 // nada da anterior aparece na nova: variáveis, histórico, builds, ação.
 func TestRecreateDoesNotLeakPreviousApp(t *testing.T) {
 	mux, run, actions, client := apiFixture(t)
-	os.WriteFile(filepath.Join(client.DataDir, "deploys.json"), []byte(`{"web-prod":[{"id":"p1","image":"nginx:0","kind":"install","status":"succeeded"}],"web-qa":[{"id":"v1","image":"nginx:0","kind":"install","status":"succeeded"}]}`), 0o600)
+	putDoc(t, client.DataDir, "deploys", `{"web-prod":[{"id":"p1","image":"nginx:0","kind":"install","status":"succeeded"}],"web-qa":[{"id":"v1","image":"nginx:0","kind":"install","status":"succeeded"}]}`)
 	fresh := func(env string) string {
 		return `{"ID":"new-` + env + `","Spec":{"Name":"web-` + env + `","Labels":{"dokk.app":"web","dokk.env":"` + env + `"},"TaskTemplate":{"ContainerSpec":{"Env":["FRESH=1"]}}}}`
 	}

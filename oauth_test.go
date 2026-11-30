@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +14,11 @@ import (
 
 func TestOAuthFlow(t *testing.T) {
 	dir := t.TempDir()
-	a, _ := newAuth(filepath.Join(dir, "auth.json"))
+	a, _ := newAuth(dir)
 	if _, err := a.createSuperuser("", "a@b.co", "0123456789"); err != nil {
 		t.Fatal(err)
 	}
-	a.tokens, _ = loadTokens(filepath.Join(dir, "tokens.json"))
+	a.tokens, _ = loadTokens(dir)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/apps", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	spa := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("SPA")) })

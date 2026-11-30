@@ -91,7 +91,7 @@ func apiFixture(t *testing.T) (*http.ServeMux, *scriptRunner, *actionLog, *swarm
 	go monitor.Run(ctx)
 	actions := newActions()
 	mux := http.NewServeMux()
-	users, _ := newAuth(filepath.Join(dir, "auth.json"))
+	users, _ := newAuth(dir)
 	appRoutes(ctx, mux, client, monitor, actions, newReleaseCache(client), &digestTagCache{m: map[string]string{}}, users)
 	return mux, run, actions, client
 }
@@ -287,7 +287,7 @@ func TestRollbackRoute(t *testing.T) {
 	}
 	// O histórico guarda quem pediu.
 	var hist map[string][]swarm.Deploy
-	b, _ := os.ReadFile(filepath.Join(client.DataDir, "deploys.json"))
+	b := doc(client.DataDir, "deploys")
 	json.Unmarshal(b, &hist)
 	if last := hist["web-qa"][len(hist["web-qa"])-1]; last.Kind != "rollback" || last.By != "edu" {
 		t.Errorf("registro do rollback = %+v", last)
@@ -295,10 +295,10 @@ func TestRollbackRoute(t *testing.T) {
 
 	// Todo id que /versions ou detail.builds mostram vale no rollback, não só
 	// o mais novo de cada imagem.
-	os.WriteFile(filepath.Join(client.DataDir, "deploys.json"), []byte(`{"web-qa":[
+	putDoc(t, client.DataDir, "deploys", `{"web-qa":[
 		{"id":"a1","image":"nginx:0","kind":"install","status":"succeeded"},
 		{"id":"b2","image":"nginx:0","kind":"rebuild","status":"succeeded"},
-		{"id":"c3","image":"nginx:nope","kind":"install","status":"failed"}]}`), 0o600)
+		{"id":"c3","image":"nginx:nope","kind":"install","status":"failed"}]}`)
 	if w := call(mux, "POST", "/api/apps/web/rollback?env=qa", `{"version":"c3"}`); w.Code != 404 {
 		t.Errorf("rollback para deploy que falhou = %d %s", w.Code, w.Body)
 	}
@@ -315,7 +315,7 @@ func TestRollbackRoute(t *testing.T) {
 	}
 
 	// Histórico ilegível é erro, não lista vazia.
-	os.WriteFile(filepath.Join(client.DataDir, "deploys.json"), []byte("{corrompido"), 0o600)
+	putDoc(t, client.DataDir, "deploys", "{corrompido")
 	if w := call(mux, "GET", "/api/apps/web/versions?env=qa", ""); w.Code != 500 {
 		t.Errorf("versions com histórico corrompido = %d %s", w.Code, w.Body)
 	}
@@ -478,7 +478,7 @@ func TestConfigWaitsForRollout(t *testing.T) {
 		t.Errorf("config depois do rollback = %s", w.Body)
 	}
 	var hist map[string][]swarm.Deploy
-	b, _ := os.ReadFile(filepath.Join(client.DataDir, "deploys.json"))
+	b := doc(client.DataDir, "deploys")
 	json.Unmarshal(b, &hist)
 	if last := hist["web-qa"][len(hist["web-qa"])-1]; last.Kind != "config" || last.Status != "failed" || last.By != "edu" || !strings.HasPrefix(last.Log, "WHO: ") || strings.Contains(string(b), "s3cret") {
 		t.Errorf("registro da tentativa = %+v", last)

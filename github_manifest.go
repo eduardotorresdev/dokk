@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -111,7 +110,7 @@ func manifestFor(origin string) map[string]any {
 	}
 }
 
-// convert troca o code do manifest pela App criada e grava em github.json.
+// convert troca o code do manifest pela App criada e grava no dokk.db.
 func (m *manifestFlow) convert(ctx context.Context, code string) (string, error) {
 	g := m.g
 	req, err := http.NewRequestWithContext(ctx, "POST", g.apiBase+"/app-manifests/"+url.PathEscape(code)+"/conversions", nil)
@@ -148,7 +147,7 @@ func (m *manifestFlow) convert(ctx context.Context, code string) (string, error)
 		ClientID: out.ClientID, ClientSecret: out.ClientSecret, WebhookSecret: out.WebhookSecret}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := writeJSONFile(filepath.Join(g.dir, "github.json"), cfg); err != nil {
+	if err := writeDoc(g.dir, "github", cfg); err != nil {
 		return "", err
 	}
 	g.cfg, g.key = cfg, key

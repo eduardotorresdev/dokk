@@ -182,9 +182,9 @@ dokk mounts set web /srv/data:/data /srv/conf:/conf:ro # host:container[:ro]; re
 
 dokk keeps each environment's log on the server, so the lines of a version are still there after the next deploy, a rollback, a restart or a variable change (Docker alone drops them with the old container).
 
-- **Where.** `<data>/logs/<app>/<env>/`, in segment files (`0600`, directories `0700`). Each line carries its timestamp and the version that wrote it (image and Swarm task). Variables and their values are never written there by dokk; what the app itself prints is stored as printed.
-- **Reading.** The Logs tab, `dokk logs`, `app_logs` and `GET /api/apps/{name}/logs?lines=N&before=<cursor>` all read the stored log, newest page first. Each answer brings `before`, the cursor of the previous page (empty at the start of the log). The live stream (`Accept: text/event-stream`) sends one `history` event with the last stored lines and then every new line. No read loads a whole file: pages are read backwards in fixed-size blocks, at most 10000 lines and 4 MiB each.
-- **Retention.** Per environment, by maximum age and maximum size, whichever is hit first: 14 days and 200 MB unless you change it. There is a global default and an optional override per app + environment. Cleanup deletes whole closed segments, oldest first; the segment being written is never cut. The panel shows the policy and the space used; changing it is for the server administrator:
+- **Where.** `<data>/logs.db`, a SQLite database (`0600`, in WAL mode; see [Data directory](#data-directory-backup-and-downgrade)). Each line carries its timestamp and the version that wrote it (image and Swarm task). Variables and their values are never written there by dokk; what the app itself prints is stored as printed. Lines are written in batches, one transaction about every second (or every 2000 lines), so a new line shows up in the panel within about a second.
+- **Reading.** The Logs tab, `dokk logs`, `app_logs` and `GET /api/apps/{name}/logs?lines=N&before=<cursor>` all read the stored log, newest page first. Each answer brings `before`, the cursor of the previous page (empty at the start of the log). The live stream (`Accept: text/event-stream`) sends one `history` event with the last stored lines and then every new line. No read loads the whole log: pages come from an index, at most 10000 lines and 4 MiB each. When a read reaches the oldest line left and retention already deleted older ones, the answer says so: `truncated` (the timestamp of the newest deleted line) in the API, a line on stderr in `dokk logs`, a sentence in `app_logs` and a discreet line at the top of the Logs tab.
+- **Retention.** Per environment, by maximum age and maximum size, whichever is hit first: 14 days and 200 MB unless you change it. There is a global default and an optional override per app + environment. Cleanup deletes the oldest lines first, on every pass of the panel (`-interval`) and, for size, also as lines are written, so an environment never stays above its maximum: once over it, it is cut back to 90 %. The space is counted as the bytes of the lines as text (what the panel shows as used); the database file is somewhat larger (index and page overhead), and the space freed by cleanup goes back to the disk (`PRAGMA incremental_vacuum`). The panel shows the policy and the space used; changing it is for the server administrator:
 
   ```sh
   dokk logs policy show                                  # the global default (on the server, as root)
@@ -195,7 +195,7 @@ dokk keeps each environment's log on the server, so the lines of a version are s
 
   Ages take `m`, `h` or `d` (at least `1m`), sizes `KB`, `MB` or `GB` (at least `1MB`). The same is available as `GET|PUT|DELETE /api/logs/policy` and `/api/apps/{name}/logs/policy` (body `{"maxAge":"30d","maxSize":"1GB"}`) and as the MCP tools `logs_policy_show|set|reset`. A running panel picks a change up on its next cleanup pass.
 - **Rename and removal.** Renaming an app carries its logs and its own policy to the new name. Removing an app or an environment deletes its logs.
-- **Restarts of dokk.** On start dokk asks Docker for what each task wrote while it was away and continues exactly where the stored log ends: no line twice, none skipped. What it cannot recover: lines of tasks Docker itself no longer has (Swarm keeps the last 5 tasks per slot, and a removed or renamed service loses its tasks at once, so the last lines printed during shutdown can be missed), lines the Docker log driver already rotated away or does not serve (`docker service logs` needs `json-file`, `local` or `journald`), and anything past the first 64 KiB of a single line. If the server clock jumps backwards, lines stamped inside the repeated interval can be skipped.
+- **Restarts of dokk.** On start dokk asks Docker for what each task wrote while it was away and continues exactly where the stored log ends: no line twice, none skipped. This holds for a crash too (`kill -9`, OOM): each batch is written together with the position of every task in the same transaction, so the batch that was being written is either all there or all asked again from Docker. What it cannot recover: lines of tasks Docker itself no longer has (Swarm keeps the last 5 tasks per slot, and a removed or renamed service loses its tasks at once, so the last lines printed during shutdown can be missed), lines the Docker log driver already rotated away or does not serve (`docker service logs` needs `json-file`, `local` or `journald`), and anything past the first 64 KiB of a single line. If the server clock jumps backwards, lines stamped inside the repeated interval can be skipped.
 
 ## HTTPS and certificates
 
@@ -243,7 +243,7 @@ dokk user reset-password ana@example.com [--data /var/lib/dokk]   # prints a tem
 dokk user reset-2fa ana@example.com [--data /var/lib/dokk]        # removes the authenticator app, security keys and recovery codes
 ```
 
-Run them as the same system user as the panel (the file they rewrite, `users.json`, must stay readable by the panel). Both end the user's sessions and API tokens, and the running panel picks the change up without a restart: the two sides write the file under the same lock.
+Run them as the same system user as the panel (they write `<data>/dokk.db`, which must stay readable by the panel). Both end the user's sessions and API tokens, and the running panel picks the change up without a restart: each side writes in a database transaction, so neither overwrites the other.
 
 ### Two-factor authentication
 
@@ -257,7 +257,7 @@ Each user can turn on a second factor in Settings → Two-factor authentication;
 - **Limits.** Wrong codes count against the same limiter as wrong passwords, per IP and per user (8 failures every 15 minutes), and starting again from the password does not clear it. When the per-user limit trips, the panel log gets one line with the account and the IP of the last attempt (`2fa: limite de tentativas da conta …`), for the admin to see who is guessing.
 - **Lost everything?** `dokk user reset-2fa <email>` on the server, as above. There is no other way to reset another user's 2FA.
 
-Users live in `<data>/users.json` (mode `0600`). An installation from before multiple users is migrated on start: the superuser in `auth.json` becomes the first admin with the same password, open sessions and API tokens keep working, and the old file is kept as `auth.json.migrated`.
+Users live in `<data>/dokk.db` (mode `0600`). An installation from before multiple users is migrated on start: the superuser in `auth.json` becomes the first admin with the same password, open sessions and API tokens keep working, and the old file is kept as `auth.json.migrated`.
 
 ## Configuration
 
@@ -307,6 +307,44 @@ To change flags (for example the listen address), edit the `ExecStart` line in t
 systemctl daemon-reload && systemctl restart dokk
 ```
 
+## Data directory, backup and downgrade
+
+Everything dokk keeps lives in the data directory (`-data`, default `/var/lib/dokk`, mode `0700`):
+
+| Path | What |
+|---|---|
+| `dokk.db` | The panel's state: users, invites and second factors, API tokens, the sign-in limiter, language, trusted proxies, global settings (domain, ACME e-mail), deploy history, GitHub App and GitLab connections and repository links, onboarding, log retention policy. |
+| `logs.db` | The stored app logs. |
+| `caddy/`, `storage/` | Caddy's files (Caddyfile, certificates, routes) and the apps' bind-mount volumes. |
+| `onboarding.log` | The output of the last onboarding job. |
+
+Apps themselves (image, variables, domains, port, volumes, networks, port timeouts) live in the Swarm service labels, not here. Both databases are SQLite (built into the binary, no `sqlite3` needed to run) in WAL mode: each has `-wal` and `-shm` files next to it while the panel runs, and they are part of the database.
+
+**Upgrading from a version with JSON files.** On the first start, dokk imports `users.json` (or the older `auth.json`), `tokens.json`, `prefs.json`, `proxy.json`, `settings.json`, `deploys.json`, `github.json`, `github-apps.json`, `gitlab.json`, `onboarding.json` and `logs/policy.json` into `dokk.db` in a single transaction, then renames each file to `<name>.migrated`. Then it imports every stored log line from `logs/<app>/<env>/*.log` into `logs.db`, again in one transaction, with each task's resume position, and renames `logs/` to `logs.migrated/`: no line is lost and collection continues where it stopped. If anything fails (an unreadable file, a full disk), nothing is renamed, no half-written database is left, and the panel does not start: the log says which file and why. Fix it and start again; it is safe to repeat. Afterwards, if a state file reappears next to a migrated `dokk.db` (an older dokk was started on the same directory), the panel refuses to start instead of guessing which copy is right.
+
+**Backup, with the panel running.** Do not copy `dokk.db` or `logs.db` alone with `cp`: recent changes may still be in the `-wal` file. Use SQLite's own copy, which is consistent while the panel writes:
+
+```sh
+sqlite3 /var/lib/dokk/dokk.db ".backup '/root/dokk-$(date +%F).db'"
+sqlite3 /var/lib/dokk/dokk.db "VACUUM INTO '/root/dokk-$(date +%F).db'"   # same, compacted
+```
+
+(`sqlite3` is the `sqlite3` package on Debian/Ubuntu, `sqlite` on Alpine.) Back up `logs.db` the same way if you want the logs. To restore, stop the panel, put the copy in place as `dokk.db` (and remove `dokk.db-wal` and `dokk.db-shm`), and start it. Keep backups private: `dokk.db` holds password hashes, the TOTP secrets and the GitHub App private key.
+
+**Downgrade to a version with JSON files.** Stop the panel, bring the `.migrated` files back and move the databases aside:
+
+```sh
+systemctl stop dokk
+cd /var/lib/dokk
+for f in *.json.migrated logs.migrated/policy.json.migrated; do mv "$f" "${f%.migrated}"; done
+mv logs.migrated logs
+mkdir -p /root/dokk-sqlite && mv dokk.db* logs.db* /root/dokk-sqlite/
+# install the older binary (DOKK_VERSION=vX.Y.Z with the installer), then:
+systemctl start dokk
+```
+
+Everything changed after the upgrade is lost on the way back: users, tokens, settings and deploy history as they were before the upgrade return, and log lines collected since then are gone (the older version asks Docker for what it still has).
+
 ## Upgrade
 
 Re-run the installer. It fetches the latest release, replaces the binary and restarts the service:
@@ -342,7 +380,8 @@ dokk's data lives in `/var/lib/dokk`; remove it if you want a clean slate. The S
 - Give members the lowest level that works: `operate` lets them read the app's variable values and run commands inside its containers. Sessions and tokens are tied to the user's password: changing it, or removing the user, revokes them immediately.
 - Registry credentials stay on the server and are never sent back to the browser.
 - Certificate private keys go in only (`dokk certs set` on the server, `PUT /api/apps/{name}/cert`, the MCP tool `set_cert`): accepted in the request body, stored as a `0600` file, never logged and never returned by any endpoint or tool.
-- Stored app logs (`<data>/logs`) are `0600` files readable by root only. Reading them takes the same login as the rest of the app; the retention policy is changed on the server, over the API or the MCP, never from a screen of the panel.
+- The panel's state (`<data>/dokk.db`) and the stored app logs (`<data>/logs.db`) are `0600` files, with their `-wal` and `-shm` companions, in a `0700` directory: readable by root only. Deleted secrets do not linger in the database file: `dokk.db` zeroes what it frees (`secure_delete`) and empties its write-ahead log after every change, so a TOTP secret removed by `reset-2fa` or a replaced GitHub App key is gone from the disk. The `*.migrated` files left by the upgrade still hold the old copies; delete them once you no longer need a downgrade.
+- Reading stored app logs takes the same login as the rest of the app; the retention policy is changed on the server, over the API or the MCP, never from a screen of the panel.
 
 ## Building from source
 
@@ -427,9 +466,9 @@ Everything the CLI does has an MCP tool; the only commands without one are those
 `dokk release` creates the tag and the release on the server side, in the repository linked to the app (Settings tab of the app: provider, repository picked from a list, tag format such as `v{version}` or `back@{version}`). The panel's **Settings** page has one card per provider:
 
 - **GitHub**: "Connect to GitHub" creates a private GitHub App for this panel through the App Manifest flow (one click; the App needs `contents: write`), then you install it on the repositories you want.
-- **GitLab** (gitlab.com or self-managed): GitLab has no manifest flow, so there is one manual step. Set the GitLab URL, open the applications page the card links to (your user's, or a group's) and create an application with the values the card shows ready to copy: name `dokk-<host>`, Redirect URI `<panel origin>/gitlab/callback`, **Confidential** checked, scope `api`. If your self-managed GitLab has an expired or self-signed certificate, start the panel with `-gitlab-insecure-tls` (or `DOKK_GITLAB_INSECURE_TLS=1`): only that GitLab host and its subdomains skip verification; the CLI never talks to GitLab directly, so it needs nothing. Paste the Application ID and Secret, then "Connect to GitLab" runs OAuth (authorization code + PKCE). The access and refresh tokens are kept in `<data>/gitlab.json` (0600) and refreshed automatically (gitlab.com tokens last 2 h); "Disconnect" revokes them. The project list shows projects where the connected user is at least Developer.
+- **GitLab** (gitlab.com or self-managed): GitLab has no manifest flow, so there is one manual step. Set the GitLab URL, open the applications page the card links to (your user's, or a group's) and create an application with the values the card shows ready to copy: name `dokk-<host>`, Redirect URI `<panel origin>/gitlab/callback`, **Confidential** checked, scope `api`. If your self-managed GitLab has an expired or self-signed certificate, start the panel with `-gitlab-insecure-tls` (or `DOKK_GITLAB_INSECURE_TLS=1`): only that GitLab host and its subdomains skip verification; the CLI never talks to GitLab directly, so it needs nothing. Paste the Application ID and Secret, then "Connect to GitLab" runs OAuth (authorization code + PKCE). The access and refresh tokens are kept in `<data>/dokk.db` (0600) and refreshed automatically (gitlab.com tokens last 2 h); "Disconnect" revokes them. The project list shows projects where the connected user is at least Developer.
 
-Links live in `<data>/github-apps.json` with a `provider` field (links without it are GitHub). The API is `/api/repos` (repositories of every connected provider) and `/api/apps/{name}/repo[/releases]`; the older `/api/apps/{name}/github[/releases]` routes remain as aliases, and the client falls back to them on older servers.
+Links live in `<data>/dokk.db` with a `provider` field (links without it are GitHub). The API is `/api/repos` (repositories of every connected provider) and `/api/apps/{name}/repo[/releases]`; the older `/api/apps/{name}/github[/releases]` routes remain as aliases, and the client falls back to them on older servers.
 
 Registry tags (versions, rollback, the digest → tag lookup) work with any registry that speaks the Docker Registry v2 token protocol (ghcr.io, registry.gitlab.com or a self-managed GitLab registry, Harbor…): dokk follows the `WWW-Authenticate` challenge of `/v2/`, using the registry login saved on the server.
 

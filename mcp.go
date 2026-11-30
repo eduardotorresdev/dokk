@@ -618,12 +618,14 @@ func (s *mcpServer) call(ctx context.Context, raw json.RawMessage) map[string]an
 		if err != nil {
 			return toolErr("não consegui ler os logs de "+a.App, err)
 		}
-		if len(view.Lines) == 0 {
+		if len(view.Lines) == 0 && view.Truncated == "" {
 			return toolText("Sem linhas de log.", false)
 		}
 		text := client.FormatLogs(view.Lines)
 		if view.Before != "" {
 			text += "\nHá linhas mais antigas: repita com before=" + view.Before + "\n"
+		} else if view.Truncated != "" {
+			text += "\n" + logsTruncated(view.Truncated) + "\n"
 		}
 		return toolText(text, false)
 	case "logs_policy_show", "logs_policy_set", "logs_policy_reset":

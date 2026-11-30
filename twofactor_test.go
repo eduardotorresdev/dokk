@@ -487,7 +487,7 @@ func TestC32CLIReset2FA(t *testing.T) {
 	p, c := twoFactorPanel(t)
 	secret, _ := p.enroll(c, "operator")
 	tok := p.token("operator")
-	data := filepath.Dir(p.a.path)
+	data := p.a.dir
 	var out, errOut bytes.Buffer
 	cmd := &cli{stdout: &out, stderr: &errOut}
 	if code := cmd.main(context.Background(), []string{"user", "reset-2fa", "nobody-here@x.co", "--data", data}); code != 1 {
@@ -506,7 +506,7 @@ func TestC32CLIReset2FA(t *testing.T) {
 	if u.has2FA() || len(u.Recovery) != 0 || len(u.Keys) != 0 || len(u.TOTPPending) != 0 {
 		t.Errorf("sobrou 2FA: %+v", u)
 	}
-	b, _ := os.ReadFile(p.a.path)
+	b := diskBytes(p.a.dir)
 	if strings.Contains(string(b), "totp-secret") {
 		t.Error("o segredo do TOTP continua no users.json")
 	}
@@ -528,7 +528,7 @@ func TestRecoveryCodesSingleUseAndHashed(t *testing.T) {
 	p, c := twoFactorPanel(t)
 	secret, recovery := p.enroll(c, "operator")
 	// No disco só o hash; nem os códigos nem o formato sem hífen.
-	b, _ := os.ReadFile(p.a.path)
+	b := diskBytes(p.a.dir)
 	for _, code := range recovery {
 		if strings.Contains(string(b), code) || strings.Contains(string(b), normalizeRecovery(code)) {
 			t.Fatalf("código de recuperação em claro no users.json")

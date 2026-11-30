@@ -725,6 +725,7 @@ function logsPanel(name, data) {
     let events = null
     let cap = MAX_LOG_LINES // cresce com o histórico que o usuário pediu
     let more = false // o servidor tem linhas anteriores ao buffer
+    let truncated = "" // sem mais porque a retenção apagou as anteriores (horário da mais nova apagada)
     let loading = false
 
     const list = t.div({ className: "log-list", role: "log" })
@@ -748,6 +749,7 @@ function logsPanel(name, data) {
             textContent: loading ? tr("app.logs.loadingOlder") : tr("app.logs.loadOlder"),
             onclick: loadHistory,
         }))
+        else if (lines.length && truncated) top.replaceChildren(t.span({ className: "muted" }, tr("app.logs.truncated", { time: fmtDateTime(truncated) })))
         else top.replaceChildren(...(lines.length ? [tr("app.logs.bufferStart")] : []))
     }
     const updateJump = () => { jump.textContent = trn("app.logs.newLines", unseen) }
@@ -791,6 +793,7 @@ function logsPanel(name, data) {
                 cap += older.length
                 shown += older.length
                 more = !!page.before
+                truncated = page.truncated || ""
                 render()
                 body.scrollTop += body.scrollHeight - height
             }
@@ -874,6 +877,7 @@ function logsPanel(name, data) {
             shown = LOG_PAGE
             cap = MAX_LOG_LINES
             more = !!view.before
+            truncated = view.truncated || ""
             data.logsInfo = { policy: view.policy, size: view.size }
             render()
             toBottom(false)

@@ -2,16 +2,22 @@ package swarm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"dokk/store"
 )
 
 const (
@@ -35,8 +41,10 @@ func texts(lines []LogLine) []string {
 }
 
 // allLogs lê o log inteiro paginando de 7 em 7 (exercita os cursores).
+// Antes espera o escritor de c gravar a fila.
 func allLogs(t *testing.T, c *Client, r Ref) []LogLine {
 	t.Helper()
+	c.logRef(r).sync()
 	var all []LogLine
 	for before := ""; ; {
 		page, err := c.ReadLogs(r, before, 7)
@@ -77,9 +85,10 @@ func TestLogAppendAndPaginate(t *testing.T) {
 		}
 		must(t, lr.append(LogLine{Time: ts(i), Task: task, Slot: "1", Image: image, Text: fmt.Sprintf("n=%d", i)}))
 	}
+	lr.sync()
 	page, err := c.ReadLogs(r, "", 5)
 	must(t, err)
-	if got := strings.Join(texts(page.Lines), ","); got != "n=25,n=26,n=27,n=28,n=29" || page.Before == "" {
+	if got := strings.Join(texts(page.Lines), ","); got != "n=25,n=26,n=27,n=28,n=29" || page.Before == "" || page.Truncated != "" {
 		t.Fatalf("última página: %q before=%q", got, page.Before)
 	}
 	if l := page.Lines[0]; l.Time != ts(25) || l.Task != taskB || l.Slot != "1" || l.Image != "nginx:1.27" || l.Cursor != page.Before {
@@ -90,78 +99,69 @@ func TestLogAppendAndPaginate(t *testing.T) {
 		t.Fatalf("paginando: %d linhas %v", len(all), texts(all))
 	}
 	// O cursor de uma linha devolve as anteriores a ela.
-	if page, _ := c.ReadLogs(r, all[3].Cursor, 10); strings.Join(texts(page.Lines), ",") != "n=0,n=1,n=2" || page.Before != "" {
+	if page, _ := c.ReadLogs(r, all[3].Cursor, 10); strings.Join(texts(page.Lines), ",") != "n=0,n=1,n=2" || page.Before != "" || page.Truncated != "" {
 		t.Fatalf("antes de n=3: %v before=%q", texts(page.Lines), page.Before)
 	}
-	if _, err := c.ReadLogs(r, "../../etc/passwd:0", 10); !errors.As(err, new(*InvalidLogCursorError)) {
-		t.Fatalf("cursor inválido: %v", err)
+	for _, bad := range []string{"../../etc/passwd:0", "00000000000000000001:0", "-1", "1 OR 1=1", "9999999999999999999"} {
+		if _, err := c.ReadLogs(r, bad, 10); !errors.As(err, new(*InvalidLogCursorError)) {
+			t.Errorf("cursor %q: %v", bad, err)
+		}
 	}
-	// Outro ambiente não vê nada; arquivos 0600, pastas 0700.
+	// Outro ambiente não vê nada; o logs.db (e o WAL) 0600, o diretório 0700.
 	if page, _ := c.ReadLogs(Ref{"web", "qa"}, "", 10); len(page.Lines) != 0 || page.Before != "" {
 		t.Fatalf("vazou entre ambientes: %v", page)
 	}
-	filepath.Walk(c.logsDir(), func(p string, info os.FileInfo, _ error) error {
-		if want := os.FileMode(0o600); info.IsDir() && info.Mode().Perm() != 0o700 || !info.IsDir() && info.Mode().Perm() != want {
-			t.Errorf("%s: modo %v", p, info.Mode().Perm())
+	for _, f := range []string{LogsFile, LogsFile + "-wal", LogsFile + "-shm"} {
+		if st, err := os.Stat(filepath.Join(c.DataDir, f)); err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", f, st, err)
 		}
-		return nil
-	})
+	}
+	if st, _ := os.Stat(c.DataDir); st.Mode().Perm() != 0o700 {
+		t.Errorf("diretório: %v", st.Mode())
+	}
 	if c.LogUsage(r) < 30*40 {
 		t.Fatalf("usage = %d", c.LogUsage(r))
 	}
 }
 
-// Linha gigante é cortada; linha pela metade (queda no meio da escrita) não
-// aparece nem cola na seguinte.
-func TestLogLongAndTornLines(t *testing.T) {
+// Linha gigante é cortada (e continua UTF-8 válido).
+func TestLogLongLines(t *testing.T) {
 	c := &Client{DataDir: t.TempDir()}
 	r := Ref{"web", "prod"}
 	lr := c.logRef(r)
 	must(t, lr.append(LogLine{Time: ts(0), Task: taskA, Slot: "1", Text: strings.Repeat("x", 3*logMaxLine)}))
 	must(t, lr.append(LogLine{Time: ts(1), Task: taskA, Slot: "1", Text: "depois"}))
-	seg := filepath.Join(lr.dir, lr.seg)
-	lr.closeFile()
-	f, err := os.OpenFile(seg, os.O_WRONLY|os.O_APPEND, 0o600)
-	must(t, err)
-	f.WriteString(ts(2) + " " + taskA + " 1 - cortad")
-	f.Close()
-	if page, _ := c.ReadLogs(r, "", 10); len(page.Lines) != 2 || len(page.Lines[0].Text) != logMaxLine || page.Lines[1].Text != "depois" {
-		t.Fatalf("antes de reabrir: %d linhas", len(page.Lines))
-	}
-	// O dokk volta: as marcas saem do disco e a linha cortada não conta.
-	c2 := &Client{DataDir: c.DataDir}
-	lr2 := c2.logRef(r)
-	must(t, lr2.append(LogLine{Time: ts(2), Task: taskA, Slot: "1", Text: "cortada"}))
-	all := allLogs(t, c2, r)
-	if len(all) != 3 || all[2].Text != "cortada" || all[2].Image != "-" {
-		t.Fatalf("depois de reabrir: %v", texts(all)[1:])
+	all := allLogs(t, c, r)
+	if len(all) != 2 || len(all[0].Text) != logMaxLine || all[1].Text != "depois" || all[1].Image != "-" {
+		t.Fatalf("%d linhas", len(all))
 	}
 }
 
-// C40: ler o fim de um log grande não carrega o arquivo.
+// C40: ler o fim de um log grande não carrega o log.
 func TestLogReadIsBounded(t *testing.T) {
 	c := &Client{DataDir: t.TempDir()}
 	r := Ref{"big", "prod"}
-	dir := c.logDir(r)
-	must(t, os.MkdirAll(dir, 0o700))
-	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("%020d.log", 1)))
+	db, err := c.logsDB()
 	must(t, err)
-	line := " " + taskA + " 1 img:1 " + strings.Repeat("y", 200) + "\n"
-	const n = 300_000 // ~75 MB
-	buf := make([]byte, 0, 1<<20)
-	for i := 0; i < n; i++ {
-		buf = append(append(append(buf, ts(i)...), line[:len(line)-1]...), strconv.Itoa(i)...)
-		if buf = append(buf, '\n'); len(buf) > 1<<20-512 {
-			f.Write(buf)
-			buf = buf[:0]
+	const n = 300_000 // ~75 MB de texto
+	must(t, db.Tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO envs (app, env) VALUES ('big', 'prod')`)
+		if err != nil {
+			return err
 		}
-	}
-	f.Write(buf)
-	st, _ := f.Stat()
-	f.Close()
-	if st.Size() < 64<<20 {
-		t.Fatalf("arquivo pequeno demais: %d", st.Size())
-	}
+		env, _ := res.LastInsertId()
+		ins, err := tx.Prepare(`INSERT INTO lines (env, time, task, slot, image, text, size, at) VALUES (?, ?, ?, '1', 'img:1', ?, 250, 0)`)
+		if err != nil {
+			return err
+		}
+		defer ins.Close()
+		for i := 0; i < n; i++ {
+			if _, err := ins.Exec(env, ts(i), taskA, strings.Repeat("y", 200)+strconv.Itoa(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
@@ -174,7 +174,7 @@ func TestLogReadIsBounded(t *testing.T) {
 		t.Fatalf("páginas erradas: %d %d", len(page.Lines), len(older.Lines))
 	}
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2<<20 {
-		t.Fatalf("duas páginas de 200 linhas alocaram %d bytes num arquivo de %d", alloc, st.Size())
+		t.Fatalf("duas páginas de 200 linhas alocaram %d bytes", alloc)
 	}
 	// O que o follow lê para frente também é só o que há de novo.
 	_, pos, _ := c.readLogs(r, "", 1)
@@ -195,6 +195,7 @@ type fakeDocker struct {
 	tasks map[string]string
 	calls []string // o --since de cada follow
 	stop  int      // > 0: o follow acaba depois de entregar tantas linhas
+	slow  time.Duration
 }
 
 func (d *fakeDocker) emit(task string, at string, text string) {
@@ -228,6 +229,9 @@ func (d *fakeDocker) follow(ctx context.Context, args []string, line func(string
 			continue
 		}
 		line(l)
+		if d.slow > 0 {
+			time.Sleep(d.slow)
+		}
 		if sent++; sent == stop {
 			return errors.New("follow caiu")
 		}
@@ -270,6 +274,7 @@ func TestLogResumeNoGapNoDuplicate(t *testing.T) {
 		c := &Client{DataDir: dir, Runner: d}
 		c.logFollow = d.follow
 		c.followOnce(context.Background(), "web-prod", c.logRef(r))
+		c.logRef(r).sync()
 	}
 	check := func(when string, n int) {
 		t.Helper()
@@ -322,9 +327,87 @@ func TestLogResumeNoGapNoDuplicate(t *testing.T) {
 	}
 }
 
-// Sem as marcas no cabeçalho (segmento criado por rotação), a retomada
-// continua exata: o cabeçalho carrega a janela de cada task.
-func TestLogResumeAcrossRotation(t *testing.T) {
+// C37 de verdade: o dokk morre com kill -9 no meio de um lote (outro
+// processo, este mesmo binário de teste) e o seguinte retoma sem perder nem
+// repetir linha.
+func TestLogKill9NoGapNoDuplicate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("sobe um processo filho")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLogKill9Child$")
+	cmd.Env = append(os.Environ(), "DOKK_LOG_CHILD="+dir)
+	cmd.Stderr = os.Stderr
+	must(t, cmd.Start())
+	r := Ref{"web", "prod"}
+	reader := &Client{DataDir: dir}
+	// Espera alguns lotes gravados e mata no meio do seguinte.
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if p, _ := reader.ReadLogs(r, "", killLines); len(p.Lines) >= 300 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			t.Fatal("o filho não gravou")
+		}
+	}
+	time.Sleep(time.Duration(rand.IntN(400)) * time.Millisecond)
+	must(t, cmd.Process.Signal(syscall.SIGKILL))
+	cmd.Wait()
+	before, _ := reader.ReadLogs(r, "", killLines)
+	if len(before.Lines) >= killLines {
+		t.Fatalf("o filho gravou tudo antes do kill (%d)", len(before.Lines))
+	}
+	// O dokk volta (outro processo: este) e o Docker reenvia tudo.
+	d := killDocker()
+	c := &Client{DataDir: dir, Runner: d}
+	c.logFollow = d.follow
+	c.followOnce(context.Background(), "web-prod", c.logRef(r))
+	got := texts(allLogs(t, c, r))
+	want := make([]string, 0, killLines)
+	for _, l := range d.lines {
+		_, text, _ := strings.Cut(l, "| ")
+		want = append(want, text)
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("depois do kill -9 (%d gravadas antes): %d linhas, quer %d", len(before.Lines), len(got), len(want))
+	}
+	t.Logf("kill -9 com %d de %d linhas gravadas; retomada sem buraco nem repetição", len(before.Lines), killLines)
+}
+
+const killLines = 3000
+
+// killDocker: linhas com vários horários repetidos (e textos iguais no mesmo
+// horário), como um app falante.
+func killDocker() *fakeDocker {
+	d := &fakeDocker{tasks: map[string]string{taskA: "app:1"}}
+	for i := 0; i < killLines; i++ {
+		text := fmt.Sprintf("n=%d", i)
+		if i%7 == 0 {
+			text = "repetida"
+		}
+		d.emit(taskA, ts(i/5), text)
+	}
+	return d
+}
+
+func TestLogKill9Child(t *testing.T) {
+	dir := os.Getenv("DOKK_LOG_CHILD")
+	if dir == "" {
+		t.Skip("só como filho do TestLogKill9NoGapNoDuplicate")
+	}
+	d := killDocker()
+	d.slow = 2 * time.Millisecond
+	c := &Client{DataDir: dir, Runner: d}
+	c.logFollow = d.follow
+	c.followOnce(context.Background(), "web-prod", c.logRef(Ref{"web", "prod"}))
+	select {} // o pai mata
+}
+
+// Com o tamanho cortando durante a escrita, a retomada continua exata: o
+// que ficou é o fim inteiro do log, e o que o Docker reenvia do trecho
+// cortado não volta.
+func TestLogResumeAcrossCut(t *testing.T) {
 	dir := t.TempDir()
 	r := Ref{"web", "prod"}
 	d := &fakeDocker{tasks: map[string]string{taskA: "app:1"}}
@@ -338,23 +421,22 @@ func TestLogResumeAcrossRotation(t *testing.T) {
 		c := &Client{DataDir: dir, Runner: d}
 		c.logFollow = d.follow
 		lr := c.logRef(r)
-		lr.pol = LogPolicy{MaxAgeSeconds: 3600, MaxSizeBytes: 32 << 10} // segmentos de 4 KiB
+		lr.pol = LogPolicy{MaxAgeSeconds: 3600, MaxSizeBytes: 16 << 10}
 		c.followOnce(context.Background(), "web-prod", lr)
+		lr.sync()
 	}
 	c := &Client{DataDir: dir}
-	if segs := logSegs(c.logDir(r)); len(segs) < 5 {
-		t.Fatalf("esperava vários segmentos, há %d", len(segs))
-	}
-	// A escrita já cortou o começo (32 KiB): o que ficou é o fim do log, sem
-	// buraco, e o que o Docker reenviou do trecho cortado não voltou.
 	got := texts(allLogs(t, c, r))
 	if len(got) == 0 || len(got) >= len(want) || strings.Join(got, ",") != strings.Join(want[len(want)-len(got):], ",") {
 		t.Fatalf("%d linhas de %d: não é o fim inteiro do log", len(got), len(want))
 	}
+	if c.LogUsage(r) > 16<<10 {
+		t.Fatalf("uso %d acima do limite", c.LogUsage(r))
+	}
 }
 
-// Entre duas passadas da limpeza quem segura o tamanho é a própria escrita,
-// ao fechar cada segmento; sem política conhecida ainda, nada é apagado.
+// Entre duas passadas da limpeza quem segura o tamanho é a própria escrita
+// (cada lote corta o que passou); sem política conhecida, vale a de fábrica.
 func TestLogSizeHoldsBetweenPrunes(t *testing.T) {
 	c := &Client{DataDir: t.TempDir()}
 	line := func(i int) LogLine {
@@ -365,8 +447,11 @@ func TestLogSizeHoldsBetweenPrunes(t *testing.T) {
 	lr.pol = LogPolicy{MaxAgeSeconds: 3600, MaxSizeBytes: 64 << 10}
 	for i := 0; i < 4000; i++ {
 		must(t, lr.append(line(i)))
-		if use := c.LogUsage(r); use > 64<<10 {
-			t.Fatalf("linha %d: uso %d acima do limite sem nenhuma passada da limpeza", i, use)
+		if i%250 == 0 {
+			lr.sync()
+			if use := c.LogUsage(r); use > 64<<10 {
+				t.Fatalf("linha %d: uso %d acima do limite sem nenhuma passada da limpeza", i, use)
+			}
 		}
 	}
 	fresh := Ref{"new", "prod"}
@@ -378,15 +463,14 @@ func TestLogSizeHoldsBetweenPrunes(t *testing.T) {
 	}
 }
 
-// C38: a limpeza apaga segmentos fechados por tamanho e por idade, nunca o
-// ativo, enquanto a escrita continua; depois do corte a sequência segue
-// inteira.
+// C38: a limpeza apaga as linhas mais velhas por tamanho e por idade
+// enquanto a escrita continua; depois do corte a sequência segue inteira, a
+// leitura avisa o corte (S5) e as marcas sobrevivem.
 func TestLogPruneBySizeAndAge(t *testing.T) {
 	c := &Client{DataDir: t.TempDir()}
 	r := Ref{"web", "prod"}
 	lr := c.logRef(r)
-	pol := LogPolicy{MaxAgeSeconds: 3600, MaxSizeBytes: 64 << 10} // segmentos de 8 KiB
-	lr.pol = pol
+	pol := LogPolicy{MaxAgeSeconds: 3600, MaxSizeBytes: 64 << 10}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -398,7 +482,8 @@ func TestLogPruneBySizeAndAge(t *testing.T) {
 			case <-stop:
 				return
 			default:
-				lr.prune(pol, time.Now())
+				_, err := lr.prune(pol, time.Now())
+				must(t, err)
 			}
 		}
 	}()
@@ -406,9 +491,9 @@ func TestLogPruneBySizeAndAge(t *testing.T) {
 	for i := 0; i < n; i++ {
 		must(t, lr.append(LogLine{Time: ts(i), Task: taskA, Slot: "1", Image: "app:1", Text: fmt.Sprintf("%06d %s", i, strings.Repeat("p", 100))}))
 	}
+	lr.sync()
 	close(stop)
 	wg.Wait()
-	lr.prune(pol, time.Now())
 	if use := c.LogUsage(r); use > pol.MaxSizeBytes {
 		t.Fatalf("uso %d acima do limite %d", use, pol.MaxSizeBytes)
 	}
@@ -425,19 +510,28 @@ func TestLogPruneBySizeAndAge(t *testing.T) {
 	if last, _ := strconv.Atoi(all[len(all)-1].Text[:6]); last != n-1 {
 		t.Fatalf("a última linha gravada sumiu: %d", last)
 	}
-
-	// Idade: passado o prazo, os fechados somem e o ativo (com as marcas) fica.
-	lr.prune(pol, time.Now().Add(2*time.Hour))
-	segs := logSegs(lr.dir)
-	if len(segs) != 1 || segs[0] != lr.seg {
-		t.Fatalf("depois do prazo: %v (ativo %s)", segs, lr.seg)
+	// S5: quem lê até o começo fica sabendo que a retenção cortou antes; a
+	// página do fim (que ainda tem anteriores) não avisa nada.
+	if p, _ := c.ReadLogs(r, all[2].Cursor, 50); len(p.Lines) != 2 || p.Before != "" || p.Truncated != ts(first-1) {
+		t.Fatalf("começo do log: %d linhas, before %q, truncated %q (quer %q)", len(p.Lines), p.Before, p.Truncated, ts(first-1))
 	}
+	if p, _ := c.ReadLogs(r, "", 10); p.Truncated != "" || p.Before == "" {
+		t.Fatalf("fim do log: %+v", p.Truncated)
+	}
+
+	// Idade: passado o prazo, tudo sai; as marcas ficam.
+	_, err := lr.prune(pol, time.Now().Add(2*time.Hour))
+	must(t, err)
 	if got := texts(allLogs(t, c, r)); len(got) != 0 {
 		t.Fatalf("linhas vencidas ficaram: %d", len(got))
 	}
+	if p, _ := c.ReadLogs(r, "", 10); p.Truncated != ts(n-1) {
+		t.Fatalf("log vazio pela idade: truncated %q", p.Truncated)
+	}
 	// As marcas sobrevivem à limpeza: o Docker reenviar tudo não regrava nada.
 	c2 := &Client{DataDir: c.DataDir}
-	res, since := c2.logRef(r).resume(nil)
+	res, since, err := c2.logRef(r).resume(nil)
+	must(t, err)
 	if since == "" || !res.seen(taskA, ts(n-1), fmt.Sprintf("%06d %s", n-1, strings.Repeat("p", 100))) || !res.seen(taskA, ts(5), "velha") {
 		t.Fatalf("marcas perdidas com a limpeza (since %q)", since)
 	}
@@ -479,13 +573,14 @@ func TestLogPolicy(t *testing.T) {
 		for i := 0; i < 20000; i++ {
 			must(t, lr.append(LogLine{Time: ts(i), Task: taskA, Slot: "1", Text: strings.Repeat("q", 150)}))
 		}
+		lr.sync()
 	}
 	c.PruneLogs()
 	if w, a := c.LogUsage(web), c.LogUsage(api); w > 1<<20 || a < 3<<20 {
 		t.Fatalf("uso depois da limpeza: web %d (limite 1MB), api %d (limite 8MB)", w, a)
 	}
-	if st, err := os.Stat(c.logPolicyPath()); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("policy.json: %v %v", st, err)
+	if st, err := os.Stat(filepath.Join(c.DataDir, "dokk.db")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("dokk.db: %v %v", st, err)
 	}
 	if p, _ := c.ResetLogPolicy(web); p.MaxSize != "8MB" || p.Override {
 		t.Fatalf("reset web: %+v", p)
@@ -498,10 +593,12 @@ func TestLogPolicy(t *testing.T) {
 			t.Errorf("%+v: %v", p, err)
 		}
 	}
-	// policy.json corrompido: erro, e nada é limpo nem sobrescrito.
-	must(t, os.WriteFile(c.logPolicyPath(), []byte("{"), 0o600))
+	// Política corrompida: erro, e nada é limpo nem sobrescrito.
+	db, err := c.data()
+	must(t, err)
+	must(t, db.Tx(func(tx *sql.Tx) error { return store.PutDoc(tx, "log-policy", []byte("{")) }))
 	if _, err := c.SetLogPolicy(web, LogPolicy{MaxSizeBytes: 1 << 20}); err == nil {
-		t.Fatal("gravou por cima de um policy.json ilegível")
+		t.Fatal("gravou por cima de uma política ilegível")
 	}
 }
 
@@ -550,8 +647,8 @@ func TestLogRenameAndDrop(t *testing.T) {
 	if got := strings.Join(texts(allLogs(t, c, next)), ","); got != "velho 0,velho 1,velho 2,velho 3,velho 4,novo 0,novo 1" {
 		t.Fatalf("depois do rename: %s", got)
 	}
-	if _, err := os.Stat(filepath.Join(c.logsDir(), "web")); !os.IsNotExist(err) {
-		t.Fatalf("a pasta antiga ficou: %v", err)
+	if envs(t, c) != "site/prod" {
+		t.Fatalf("o nome antigo ficou: %s", envs(t, c))
 	}
 	if p, _ := c.LogPolicy(next); p.MaxSize != "5MB" || !p.Override {
 		t.Fatalf("a política não acompanhou: %+v", p)
@@ -566,8 +663,9 @@ func TestLogRenameAndDrop(t *testing.T) {
 	held := c.logRef(next)
 	c.dropLogs(next)
 	must(t, held.append(LogLine{Time: ts(8), Task: taskB, Slot: "1", Text: "fantasma"}))
-	if _, err := os.Stat(c.logDir(next)); !os.IsNotExist(err) {
-		t.Fatalf("o log do ambiente removido ficou: %v", err)
+	held.sync()
+	if envs(t, c) != "site/qa" {
+		t.Fatalf("o log do ambiente removido ficou: %s", envs(t, c))
 	}
 	if p, _ := c.LogPolicy(next); p.Override {
 		t.Fatalf("a política do ambiente removido ficou: %+v", p)
@@ -582,9 +680,25 @@ func TestLogRenameAndDrop(t *testing.T) {
 	}
 	c.dropLogs(qa)
 	c.dropLogs(next)
-	if _, err := os.Stat(filepath.Join(c.logsDir(), "site")); !os.IsNotExist(err) {
-		t.Fatalf("a pasta da app removida ficou: %v", err)
+	if envs(t, c) != "" {
+		t.Fatalf("a app removida ficou: %s", envs(t, c))
 	}
+	var n int
+	db, _ := c.logsDB()
+	db.R.QueryRow(`SELECT (SELECT count(*) FROM lines) + (SELECT count(*) FROM marks)`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("sobraram %d linhas/marcas", n)
+	}
+}
+
+// envs lista os ambientes com log no banco.
+func envs(t *testing.T, c *Client) string {
+	t.Helper()
+	db, err := c.logsDB()
+	must(t, err)
+	var out string
+	must(t, db.R.QueryRow(`SELECT coalesce(group_concat(app || '/' || env, ','), '') FROM (SELECT app, env FROM envs ORDER BY app, env)`).Scan(&out))
+	return out
 }
 
 // R2: o coletor sobe para cada serviço (pelos labels), retoma quando o
@@ -639,8 +753,9 @@ func TestCollectLogsLifecycle(t *testing.T) {
 	c.dropLogs(r)
 	d.emit(taskA, ts(7), "n=7")
 	time.Sleep(50 * time.Millisecond)
-	if _, err := os.Stat(c.logDir(r)); !os.IsNotExist(err) {
-		t.Fatalf("o coletor regravou o log de um ambiente removido: %v", err)
+	c.logW.sync()
+	if envs(t, c) != "" {
+		t.Fatalf("o coletor regravou o log de um ambiente removido: %s", envs(t, c))
 	}
 	cancel()
 	<-done
@@ -658,6 +773,7 @@ func TestRenameAndDestroyCarryLogs(t *testing.T) {
 	c := NewClient(s, t.TempDir())
 	ctx := context.Background()
 	must(t, c.logRef(r).append(LogLine{Time: ts(0), Task: taskA, Slot: "1", Image: "app:1", Text: "antes do rename"}))
+	c.logRef(r).sync()
 	must(t, c.Rename(ctx, "web", "site"))
 	if !s.called("docker service rm web-prod") {
 		t.Fatalf("rename não removeu o serviço antigo: %v", s.calls)
@@ -673,27 +789,7 @@ func TestRenameAndDestroyCarryLogs(t *testing.T) {
 	s.rules["docker service inspect"] = svcJSON(t, Ref{"site", "prod"}, nil, "")
 	s.mu.Unlock()
 	must(t, c.Destroy(ctx, "site"))
-	if _, err := os.Stat(filepath.Join(c.logsDir(), "site")); !os.IsNotExist(err) {
-		t.Fatalf("os logs da app removida ficaram: %v", err)
-	}
-}
-
-// A limpeza lê o relógio antes de pegar o lock: um segmento criado com um
-// now atrasado ainda tem de ordenar depois dos que já existem.
-func TestLogSegmentAfterStaleNow(t *testing.T) {
-	c := &Client{DataDir: t.TempDir()}
-	r := Ref{"web", "prod"}
-	lr := c.logRef(r)
-	must(t, lr.append(LogLine{Time: ts(0), Task: taskA, Slot: "1", Text: "000000 a"}))
-	lr.mu.Lock()
-	lr.closeFile()
-	lr.seg = ""
-	_, err := lr.writer(time.Unix(0, 1)) // now bem atrasado
-	lr.mu.Unlock()
-	must(t, err)
-	must(t, lr.append(LogLine{Time: ts(1), Task: taskA, Slot: "1", Text: "000001 b"}))
-	all := allLogs(t, c, r)
-	if len(all) != 2 || all[0].Text != "000000 a" || all[1].Text != "000001 b" {
-		t.Fatalf("ordem errada: %+v", all)
+	if envs(t, c) != "" {
+		t.Fatalf("os logs da app removida ficaram: %s", envs(t, c))
 	}
 }

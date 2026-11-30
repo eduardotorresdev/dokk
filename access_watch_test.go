@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +21,8 @@ func TestStreamCutWhenAccessRevoked(t *testing.T) {
 	t.Cleanup(func() { accessRecheck = old })
 
 	dir := t.TempDir()
-	a, _ := newAuth(filepath.Join(dir, "auth.json"))
-	a.tokens, _ = loadTokens(filepath.Join(dir, "tokens.json"))
+	a, _ := newAuth(dir)
+	a.tokens, _ = loadTokens(dir)
 	a.createSuperuser("", "admin@x.co", "0123456789")
 	started := make(chan struct{}, 8)
 	run := func(ctx context.Context, _ string, _ swarm.Ref, _ string, _ []string) (swarm.ExecResult, error) {

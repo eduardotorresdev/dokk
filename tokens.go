@@ -2,29 +2,27 @@ package main
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"time"
+
+	"dokk/store"
 )
 
 // Tokens de API para clientes fora do navegador (CLI, MCP): mandados como
-// "Authorization: Bearer dokk_…". No disco (<data>/tokens.json) fica só o
+// "Authorization: Bearer dokk_…". No dokk.db (tabela tokens) fica só o
 // sha256 do token; o valor em claro aparece uma única vez, na criação.
 const (
 	tokenPrefix      = "dokk_"
 	maxTokens        = 50
 	maxTokenName     = 64
-	lastUsedInterval = time.Minute // não regrava o arquivo a cada requisição
+	lastUsedInterval = time.Minute // não grava a cada requisição
 )
 
 type apiToken struct {
@@ -39,26 +37,19 @@ type apiToken struct {
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }
 
+// tokenStore: os tokens ficam na tabela tokens do dokk.db, sem cópia em
+// memória (a CLI local pode apagá-los ao lado do painel).
 type tokenStore struct {
-	path string
-	mu   sync.Mutex
-	list []apiToken
-	now  func() time.Time
+	st  *store.DB
+	now func() time.Time
 }
 
-func loadTokens(path string) (*tokenStore, error) {
-	s := &tokenStore{path: path, now: time.Now}
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return s, nil
-	}
+func loadTokens(dir string) (*tokenStore, error) {
+	st, err := store.Data(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.list); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return &tokenStore{st: st, now: time.Now}, nil
 }
 
 func hashToken(raw string) string {
@@ -66,57 +57,52 @@ func hashToken(raw string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// save grava de forma atômica (temporário + rename). Chamar com mu travado.
-func (s *tokenStore) save() error {
-	b, _ := json.MarshalIndent(s.list, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
-}
+func tokenOf(t store.Token) apiToken { return apiToken(t) }
 
 // create devolve o token novo e o valor em claro (só agora).
 func (s *tokenStore) create(name string, owner *user) (apiToken, string, error) {
 	raw := tokenPrefix + base64.RawURLEncoding.EncodeToString(randomBytes(32))
 	t := apiToken{ID: hex.EncodeToString(randomBytes(8)), Name: name, Hash: hashToken(raw), Owner: owner.ID, Key: keyPrint(owner), CreatedAt: s.now().UTC()}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.list = append(s.list, t)
-	if err := s.save(); err != nil {
-		s.list = s.list[:len(s.list)-1]
+	if err := s.st.Tx(func(tx *sql.Tx) error { return store.PutToken(tx, store.Token(t)) }); err != nil {
 		return apiToken{}, "", err
 	}
 	return t, raw, nil
 }
 
+func (s *tokenStore) exec(q string, args ...any) (n int64, err error) {
+	err = s.st.Tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(q, args...)
+		if err == nil {
+			n, err = res.RowsAffected()
+		}
+		return err
+	})
+	return n, err
+}
+
 func (s *tokenStore) remove(id string, owner *user) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.list, func(t apiToken) bool { return t.ID == id && t.Owner == owner.ID })
-	if i < 0 {
-		return false, nil
+	n, err := s.exec(`DELETE FROM tokens WHERE id = ? AND owner = ?`, id, owner.ID)
+	return n > 0, err
+}
+
+func (s *tokenStore) list(owner *string) []apiToken {
+	ts, err := s.st.Tokens(owner)
+	if err != nil {
+		log.Printf("tokens: %v", err)
 	}
-	old := slices.Clone(s.list)
-	s.list = slices.Delete(s.list, i, i+1)
-	if err := s.save(); err != nil {
-		s.list = old
-		return false, err
+	out := make([]apiToken, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, tokenOf(t))
 	}
-	return true, nil
+	return out
 }
 
 // all devolve os tokens vivos do usuário (os de antes de uma troca de senha
 // não contam).
 func (s *tokenStore) all(owner *user) []apiToken {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := []apiToken{}
-	for _, t := range s.list {
-		if t.Owner == owner.ID && t.Key == keyPrint(owner) {
+	for _, t := range s.list(&owner.ID) {
+		if t.Key == keyPrint(owner) {
 			out = append(out, t)
 		}
 	}
@@ -130,80 +116,54 @@ func (s *tokenStore) removeOwner(id string) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	old := slices.Clone(s.list)
-	s.list = slices.DeleteFunc(s.list, func(t apiToken) bool { return t.Owner == id })
-	if len(s.list) != len(old) {
-		if err := s.save(); err != nil {
-			s.list = old
-			log.Printf("tokens: %v", err)
-		}
+	if _, err := s.exec(`DELETE FROM tokens WHERE owner = ?`, id); err != nil {
+		log.Printf("tokens: %v", err)
 	}
 }
 
-// prune tira do arquivo os tokens mortos (dono removido ou de chave trocada
-// por fora, ex.: `dokk user reset-password`). Token sem dono fica: é o adopt
-// que cuida dele.
+// prune apaga os tokens mortos (dono removido ou de chave trocada por fora,
+// ex.: `dokk user reset-password`). Token sem dono fica: é o adopt que cuida
+// dele.
 func (s *tokenStore) prune(alive func(apiToken) bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	old := slices.Clone(s.list)
-	s.list = slices.DeleteFunc(s.list, func(t apiToken) bool { return t.Owner != "" && !alive(t) })
-	if len(s.list) != len(old) {
-		if err := s.save(); err != nil {
-			s.list = old
-			log.Printf("tokens: %v", err)
+	for _, t := range s.list(nil) {
+		if t.Owner != "" && !alive(t) {
+			if _, err := s.exec(`DELETE FROM tokens WHERE id = ?`, t.ID); err != nil {
+				log.Printf("tokens: %v", err)
+			}
 		}
 	}
 }
 
 // adopt dá dono aos tokens que não têm (os de antes dos múltiplos usuários).
 func (s *tokenStore) adopt(owner, key string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	old := slices.Clone(s.list)
-	for i := range s.list {
-		if s.list[i].Owner == "" {
-			s.list[i].Owner, s.list[i].Key = owner, key
-		}
-	}
-	if slices.Equal(old, s.list) {
-		return nil
-	}
-	if err := s.save(); err != nil {
-		s.list = old
-		return err
-	}
-	return nil
+	_, err := s.exec(`UPDATE tokens SET owner = ?, key = ? WHERE owner = ''`, owner, key)
+	return err
 }
 
-// check compara o hash com todos os tokens em tempo constante e atualiza o
-// lastUsedAt de quem bater. Quem chama confere o dono (auth.identify).
+// check acha o token pelo sha256 (índice único: comparar o hash de um
+// segredo de 256 bits não vaza nada útil pelo tempo) e atualiza o
+// lastUsedAt, no máximo uma vez por lastUsedInterval. Quem chama confere o
+// dono (auth.identify).
 func (s *tokenStore) check(raw string) (apiToken, bool) {
 	if s == nil || !strings.HasPrefix(raw, tokenPrefix) {
 		return apiToken{}, false
 	}
-	h := []byte(hashToken(raw))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	found := -1
-	for i, t := range s.list {
-		if subtle.ConstantTimeCompare(h, []byte(t.Hash)) == 1 {
-			found = i
-		}
+	st, ok, err := s.st.TokenByHash(hashToken(raw))
+	if err != nil {
+		log.Printf("tokens: %v", err)
 	}
-	if found < 0 {
+	if !ok {
 		return apiToken{}, false
 	}
+	t := tokenOf(st)
 	now := s.now().UTC()
-	if last := s.list[found].LastUsedAt; last == nil || now.Sub(*last) >= lastUsedInterval {
-		s.list[found].LastUsedAt = &now
-		if err := s.save(); err != nil {
+	if t.LastUsedAt == nil || now.Sub(*t.LastUsedAt) >= lastUsedInterval {
+		t.LastUsedAt = &now
+		if err := s.st.TouchToken(t.ID, now); err != nil {
 			log.Printf("tokens: %v", err)
 		}
 	}
-	return s.list[found], true
+	return t, true
 }
 
 // bearer extrai o token do cabeçalho Authorization ("" se não houver).
@@ -291,14 +251,9 @@ func (s *tokenStore) idOf(raw string) string {
 	if s == nil {
 		return ""
 	}
-	h := []byte(hashToken(raw))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := ""
-	for _, t := range s.list {
-		if subtle.ConstantTimeCompare(h, []byte(t.Hash)) == 1 {
-			id = t.ID
-		}
+	t, _, err := s.st.TokenByHash(hashToken(raw))
+	if err != nil {
+		log.Printf("tokens: %v", err)
 	}
-	return id
+	return t.ID
 }

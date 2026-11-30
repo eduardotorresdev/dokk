@@ -2,16 +2,15 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"sync"
 	"testing"
 )
 
-// O painel e a CLI local (`dokk user …`) gravam o users.json cada um com a
-// sua cópia em memória: com a trava de arquivo, nenhuma gravação se perde.
+// O painel e a CLI local (`dokk user …`) gravam os usuários cada um com a
+// sua cópia em memória: com a transação do dokk.db, nenhuma gravação se perde.
 func TestUsersFileLockNoLostWrite(t *testing.T) {
 	dir := t.TempDir()
-	panel, _ := newAuth(filepath.Join(dir, "auth.json"))
+	panel, _ := newAuth(dir)
 	if _, err := panel.createSuperuser("", "admin@x.co", "0123456789"); err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +18,7 @@ func TestUsersFileLockNoLostWrite(t *testing.T) {
 	var wg sync.WaitGroup
 	for w := range writers {
 		// Cada escritor é um processo à parte do ponto de vista do arquivo.
-		a, err := newAuth(filepath.Join(dir, "auth.json"))
+		a, err := newAuth(dir)
 		if err != nil {
 			t.Fatal(err)
 		}

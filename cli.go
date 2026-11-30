@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -489,6 +488,12 @@ func (c *cli) status(ctx context.Context, args []string) int {
 	return 0
 }
 
+// logsTruncated: o aviso de que a leitura chegou ao começo do que a
+// retenção deixou (CLI e MCP).
+func logsTruncated(cut string) string {
+	return "as linhas anteriores (até " + cut + ") foram apagadas pela retenção (dokk logs policy show)"
+}
+
 func (c *cli) logs(ctx context.Context, args []string) int {
 	// `dokk logs policy show|set|reset`; `dokk logs policy` sozinho ainda é
 	// o log de uma app chamada policy.
@@ -523,6 +528,8 @@ func (c *cli) logs(ctx context.Context, args []string) int {
 	fmt.Fprint(c.stdout, client.FormatLogs(view.Lines))
 	if view.Before != "" {
 		fmt.Fprintf(c.stderr, "%s\n", c.err.muted("mais antigas: dokk logs "+pos[0]+" --before "+view.Before))
+	} else if view.Truncated != "" {
+		fmt.Fprintf(c.stderr, "%s\n", c.err.muted(logsTruncated(view.Truncated)))
 	}
 	return 0
 }
@@ -1145,10 +1152,10 @@ func (c *cli) certs(ctx context.Context, args []string) int {
 	return 0
 }
 
-// user roda NO SERVIDOR, direto no users.json: redefinir a senha ou o 2FA de
+// user roda NO SERVIDOR, direto no dokk.db: redefinir a senha ou o 2FA de
 // alguém é fronteira de segurança e não existe pela API. O painel em
-// execução relê o arquivo (os dois lados gravam sob a mesma trava), e as
-// sessões e os tokens do usuário caem na hora.
+// execução vê a versão nova dos usuários (os dois lados gravam em transação),
+// e as sessões e os tokens do usuário caem na hora.
 func (c *cli) user(_ context.Context, args []string) int {
 	fs := c.flags("user")
 	data := fs.String("data", defaultDataDir, "")
@@ -1156,7 +1163,7 @@ func (c *cli) user(_ context.Context, args []string) int {
 	if err != nil || len(pos) != 2 || !knownSub("user", pos[0]) {
 		return c.usage("user", err)
 	}
-	a, err := newAuth(filepath.Join(*data, "auth.json"))
+	a, err := newAuth(*data)
 	if err != nil {
 		return c.fail("Não consegui ler os usuários de "+*data, err)
 	}
@@ -1165,7 +1172,7 @@ func (c *cli) user(_ context.Context, args []string) int {
 		return c.fail("Usuário não encontrado", fmt.Errorf("ninguém com o e-mail %s em %s", pos[1], *data))
 	}
 	// Os tokens antigos deixam de valer (a chave do usuário muda) e saem do arquivo.
-	if a.tokens, err = loadTokens(filepath.Join(*data, "tokens.json")); err != nil {
+	if a.tokens, err = loadTokens(*data); err != nil {
 		return c.fail("Não consegui ler os tokens de "+*data, err)
 	}
 	if pos[0] == "reset-2fa" {

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -207,7 +206,7 @@ func TestProxyConfigAPI(t *testing.T) {
 		t.Errorf("GET = %s", w.Body)
 	}
 	// Gravado no disco: o próximo start lê a mesma lista.
-	if _, err := loadProxyConfig(filepath.Join(filepath.Dir(p.a.path), "proxy.json")); err != nil || !isTrustedProxy("10.200.0.1") {
+	if _, err := loadProxyConfig(p.a.dir); err != nil || !isTrustedProxy("10.200.0.1") {
 		t.Errorf("recarga: %v", err)
 	}
 	if w := p.do("admin", "PUT", "/api/proxy", `{"trusted":[]}`); w.Code != 200 || isTrustedProxy("198.51.100.7") {

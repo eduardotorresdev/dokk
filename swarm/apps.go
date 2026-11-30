@@ -115,9 +115,9 @@ type Client struct {
 	histMu     sync.Mutex
 
 	// Logs persistidos (logstore.go, logcollect.go).
-	logMu    sync.Mutex
-	logRefs  map[Ref]*logRef
-	logPolMu sync.Mutex
+	logMu   sync.Mutex
+	logRefs map[Ref]*logRef
+	logW    *logWriter
 	// logFollow roda o `docker service logs -f` (testes trocam).
 	logFollow func(ctx context.Context, args []string, line func(string)) error
 }

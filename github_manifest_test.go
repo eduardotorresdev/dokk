@@ -43,11 +43,11 @@ func TestGitHubManifestFlow(t *testing.T) {
 	defer fake.Close()
 
 	dir := t.TempDir()
-	a, _ := newAuth(filepath.Join(dir, "auth.json"))
+	a, _ := newAuth(dir)
 	if _, err := a.createSuperuser("", "a@b.co", "0123456789"); err != nil {
 		t.Fatal(err)
 	}
-	a.tokens, _ = loadTokens(filepath.Join(dir, "tokens.json"))
+	a.tokens, _ = loadTokens(dir)
 	g, _ := newGitHub(dir, fake.URL)
 	mux := http.NewServeMux()
 	manifestRoutes(mux, g, a, "https://gh.test")
@@ -131,10 +131,10 @@ func TestGitHubManifestFlow(t *testing.T) {
 	if !g.configured() || g.publicJSON()["slug"] != "dokk-ops-ab12" {
 		t.Fatalf("config = %v", g.publicJSON())
 	}
-	st, _ := os.Stat(filepath.Join(dir, "github.json"))
-	b, _ := os.ReadFile(filepath.Join(dir, "github.json"))
-	if st.Mode().Perm() != 0o600 || !strings.Contains(string(b), `"clientSecret": "sec"`) {
-		t.Errorf("github.json = %v %s", st.Mode(), b)
+	st, _ := os.Stat(filepath.Join(dir, "dokk.db"))
+	b := doc(dir, "github")
+	if st.Mode().Perm() != 0o600 || !strings.Contains(string(b), `"clientSecret":"sec"`) {
+		t.Errorf("github = %v %s", st.Mode(), b)
 	}
 	if l := loc(do("GET", "/github/installed?installation_id=1&setup_action=install", "", cookie)); l != "/settings?github=installed" {
 		t.Errorf("installed = %s", l)

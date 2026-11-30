@@ -41,6 +41,10 @@ func candidateFixture(t *testing.T, state string) (*Client, *script, Ref) {
 		"docker network ls":                                       "",
 	}}
 	c := NewClient(s, t.TempDir())
+	// O painel abre os bancos ao subir; aqui também, fora dos prazos medidos.
+	if _, err := c.logsDB(); err != nil {
+		t.Fatal(err)
+	}
 	c.logFollow = func(_ context.Context, args []string, line func(string)) error {
 		if strings.Contains(strings.Join(args, " "), "web-prod_candidate") {
 			line("2026-11-29T10:00:00.000000001Z web-prod_candidate.1.cand1@node    | booting v2")

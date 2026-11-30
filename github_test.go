@@ -191,8 +191,8 @@ func TestGitHubReleases(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "PRIVATE") || !strings.Contains(w.Body.String(), "github.com/apps/dokk-test/installations/new") {
 		t.Fatalf("configurar = %d %s", w.Code, w.Body)
 	}
-	if st, _ := os.Stat(filepath.Join(dir, "github.json")); st.Mode().Perm() != 0o600 {
-		t.Errorf("perm github.json = %v", st.Mode())
+	if st, _ := os.Stat(filepath.Join(dir, "dokk.db")); st.Mode().Perm() != 0o600 {
+		t.Errorf("perm dokk.db = %v", st.Mode())
 	}
 	// Trocar só o slug mantém a chave.
 	if w := do("PUT", "/api/github", `{"appId":123,"slug":"dokk-test"}`); !strings.Contains(w.Body.String(), `"configured":true`) {
@@ -302,7 +302,7 @@ func TestTagFormat(t *testing.T) {
 	if !matchesFormat("release-{version}-final", "release-2.0.0-final") {
 		t.Error("sufixo")
 	}
-	// github-apps.json antigo (só a string do repo) continua valendo.
+	// github-apps.json antigo (só a string do repo), importado, continua valendo.
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "github-apps.json"), []byte(`{"web":"acme/web","api":{"repo":"acme/pbs","tagFormat":"back@{version}"}}`), 0o600)
 	g, err := newGitHub(dir, "")

@@ -13,15 +13,16 @@ import (
 	"log"
 	"net/http"
 	"net/mail"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"dokk/store"
 )
 
 // Login por e-mail e senha com sessão em cookie assinado (HMAC), sem estado
-// de sessão no servidor. Os usuários ficam em <data>/users.json (ver
+// de sessão no servidor. Os usuários ficam no dokk.db (ver
 // users.go); enquanto não houver nenhum, o site só mostra o formulário de
 // primeira execução, que cria o primeiro admin.
 const (
@@ -32,11 +33,11 @@ const (
 )
 
 type auth struct {
-	legacy  string // auth.json de antes dos múltiplos usuários (migrado na carga)
-	path    string // users.json
+	dir     string    // o diretório de dados
+	st      *store.DB // o dokk.db
 	mu      sync.Mutex
 	db      usersFile
-	stamp   fileStamp // users.json como foi lido: outro processo (dokk user) pode regravar
+	ver     int64 // versão do doc "users" lida: outro processo (dokk user) pode regravar
 	limiter *loginLimiter
 	waMu    sync.Mutex
 	wa      map[string]ceremony // cerimônias WebAuthn em andamento (twofactor.go)
@@ -47,9 +48,14 @@ type auth struct {
 
 var errSuperuserExists = errors.New("o superusuário já foi criado")
 
-// newAuth recebe o caminho do auth.json antigo; o users.json fica ao lado.
-func newAuth(path string) (*auth, error) {
-	a := &auth{legacy: path, path: filepath.Join(filepath.Dir(path), "users.json"), limiter: &loginLimiter{fails: map[string][]time.Time{}}, now: time.Now}
+// newAuth abre o dokk.db do diretório de dados (migrando os JSON na
+// primeira vez).
+func newAuth(dir string) (*auth, error) {
+	st, err := store.Data(dir)
+	if err != nil {
+		return nil, err
+	}
+	a := &auth{dir: dir, st: st, limiter: &loginLimiter{st: st}, now: time.Now}
 	if err := a.load(); err != nil {
 		return nil, err
 	}
@@ -337,48 +343,38 @@ func (a *auth) session(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-// loginLimiter: no máximo 8 tentativas erradas por IP a cada 15 minutos.
-type loginLimiter struct {
-	mu    sync.Mutex
-	fails map[string][]time.Time
-}
+// loginLimiter: no máximo 8 tentativas erradas por chave (IP, ou
+// "user:<id>" no segundo fator) a cada 15 minutos. As contagens ficam no
+// dokk.db: um restart não as zera. Erro do banco conta como bloqueado.
+type loginLimiter struct{ st *store.DB }
 
 const (
 	maxLoginFails = 8
 	loginWindow   = 15 * time.Minute
 )
 
-func (l *loginLimiter) recent(ip string) []time.Time {
-	var keep []time.Time
-	for _, t := range l.fails[ip] {
-		if time.Since(t) < loginWindow {
-			keep = append(keep, t)
-		}
+func (l *loginLimiter) allow(key string) bool {
+	n, err := l.st.Fails(key, time.Now().Add(-loginWindow))
+	if err != nil {
+		log.Printf("limite de tentativas: %v", err)
+		return false
 	}
-	if keep == nil {
-		delete(l.fails, ip)
-	} else {
-		l.fails[ip] = keep
-	}
-	return keep
-}
-
-func (l *loginLimiter) allow(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.recent(ip)) < maxLoginFails
+	return n < maxLoginFails
 }
 
 // fail conta uma tentativa errada e devolve quantas há na janela.
-func (l *loginLimiter) fail(ip string) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.fails[ip] = append(l.recent(ip), time.Now())
-	return len(l.fails[ip])
+func (l *loginLimiter) fail(key string) int {
+	now := time.Now()
+	n, err := l.st.Fail(key, now, now.Add(-loginWindow))
+	if err != nil {
+		log.Printf("limite de tentativas: %v", err)
+		return maxLoginFails
+	}
+	return n
 }
 
-func (l *loginLimiter) reset(ip string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.fails, ip)
+func (l *loginLimiter) reset(key string) {
+	if err := l.st.ResetFails(key); err != nil {
+		log.Printf("limite de tentativas: %v", err)
+	}
 }

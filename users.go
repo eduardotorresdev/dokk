@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -10,16 +11,15 @@ import (
 	"log"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"dokk/store"
 	"dokk/swarm"
 )
 
-// Usuários e convites em <data>/users.json (0600, gravação atômica). Dois
+// Usuários e convites no dokk.db (doc "users", gravado inteiro numa transação). Dois
 // papéis: admin (tudo) e membro, que só enxerga as apps liberadas para ele,
 // cada uma em um nível (vale para todos os ambientes da app): ver ou operar.
 // A regra de quem pode o quê fica em access.go.
@@ -103,50 +103,32 @@ func newUser(name, email, password, role string, grants map[string]string, now t
 		SessionKey: randomBytes(32), Grants: grants, CreatedAt: now.UTC()}
 }
 
-type fileStamp struct {
-	mod  time.Time
-	size int64
-}
-
-func stampOf(path string) fileStamp {
-	st, err := os.Stat(path)
-	if err != nil {
-		return fileStamp{}
-	}
-	return fileStamp{st.ModTime(), st.Size()}
-}
-
-// load lê o users.json; sem ele, migra o auth.json de antes dos múltiplos
-// usuários. Chamar com mu travado (ou antes de o auth ser compartilhado).
+// load lê os usuários do dokk.db; sem eles, converte o superusuário do
+// formato de antes dos múltiplos usuários (o doc "auth", importado do
+// auth.json). Chamar com mu travado (ou antes de o auth ser compartilhado).
 func (a *auth) load() error {
-	stamp := stampOf(a.path)
-	b, err := os.ReadFile(a.path)
-	if errors.Is(err, os.ErrNotExist) {
-		a.db, a.stamp = usersFile{}, fileStamp{}
-		return a.migrate()
-	}
+	b, v, err := a.st.Doc("users")
 	if err != nil {
 		return err
+	}
+	if b == nil {
+		a.db, a.ver = usersFile{}, 0
+		return a.migrate()
 	}
 	var db usersFile
 	if err := json.Unmarshal(b, &db); err != nil {
 		return err
 	}
-	a.db, a.stamp = db, stamp
+	a.db, a.ver = db, v
 	return nil
 }
 
 // migrate: o superusuário do auth.json vira o primeiro admin, com o mesmo
 // hash de senha e a mesma chave de sessão (as sessões abertas continuam
-// valendo). O users.json é gravado primeiro; só então o auth.json vira
-// auth.json.migrated, e se isso falhar nada se perde: com users.json no
-// disco o arquivo antigo não é mais lido.
+// valendo).
 func (a *auth) migrate() error {
-	b, err := os.ReadFile(a.legacy)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	b, _, err := a.st.Doc("auth")
+	if err != nil || b == nil {
 		return err
 	}
 	var u user
@@ -154,39 +136,20 @@ func (a *auth) migrate() error {
 		return err
 	}
 	u.ID, u.Role = hex.EncodeToString(randomBytes(8)), roleAdmin
-	a.db = usersFile{Users: []user{u}}
-	if err := a.save(); err != nil {
-		a.db = usersFile{}
-		return err
-	}
-	if err := os.Rename(a.legacy, a.legacy+".migrated"); err != nil {
-		log.Printf("users: migrado, mas o auth.json ficou no lugar: %v", err)
-	}
-	return nil
+	return a.update(func(db *usersFile) error {
+		if len(db.Users) == 0 {
+			db.Users = []user{u}
+		}
+		return nil
+	})
 }
 
-// save grava de forma atômica (temporário + rename). Chamar com mu travado.
-func (a *auth) save() error {
-	b, _ := json.MarshalIndent(a.db, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
-		return err
-	}
-	tmp := a.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, a.path); err != nil {
-		return err
-	}
-	a.stamp = stampOf(a.path)
-	return nil
-}
-
-// sync relê o arquivo se outro processo o regravou (`dokk user
+// sync relê os usuários se outro processo os gravou (`dokk user
 // reset-password` e `reset-2fa` rodam fora do servidor). Chamar com mu travado.
 func (a *auth) sync() {
-	// Arquivo sumido não zera a instalação em pleno voo: vale a memória.
-	if st := stampOf(a.path); st != a.stamp && st != (fileStamp{}) {
+	if v, err := a.st.DocVersion("users"); err != nil {
+		log.Printf("users: %v", err)
+	} else if v != a.ver && v != 0 {
 		if err := a.load(); err != nil {
 			log.Printf("users: %v", err)
 		}
@@ -216,38 +179,49 @@ func admins(db usersFile) (n int) {
 	return n
 }
 
-// update aplica fn e grava; erro de fn ou do disco desfaz. É o único caminho
+// update aplica fn e grava; erro de fn ou do banco desfaz. É o único caminho
 // de escrita, e é aqui que o último admin é protegido: nenhuma mudança pode
-// deixar a instalação sem admin. A trava de arquivo (flock; sem efeito no
-// Windows, onde o servidor não roda) cobre ler-mudar-gravar entre o painel e
-// a CLI local: com ela, o arquivo é sempre relido antes de fn.
+// deixar a instalação sem admin. Tudo numa transação do dokk.db (BEGIN
+// IMMEDIATE): fn sempre vê a última versão, mesmo que a CLI local tenha
+// gravado no meio.
 func (a *auth) update(fn func(db *usersFile) error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
-		return err
-	}
-	unlock, err := swarm.Flock(a.path + ".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	// Arquivo sumido não zera a instalação em pleno voo: vale a memória.
-	if stampOf(a.path) != (fileStamp{}) {
-		if err := a.load(); err != nil {
+	var next usersFile
+	var ver int64
+	err := a.st.Tx(func(tx *sql.Tx) error {
+		b, v, err := store.TxDoc(tx, "users")
+		if err != nil {
 			return err
 		}
-	}
-	old := a.db.clone()
-	err = fn(&a.db)
-	if err == nil && len(old.Users) > 0 && admins(a.db) == 0 {
-		err = errLastAdmin
-	}
+		cur := usersFile{}
+		if b != nil {
+			if err := json.Unmarshal(b, &cur); err != nil {
+				return err
+			}
+		}
+		next = cur.clone()
+		if err := fn(&next); err != nil {
+			return err
+		}
+		if len(cur.Users) > 0 && admins(next) == 0 {
+			return errLastAdmin
+		}
+		out, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		ver = v + 1
+		if b == nil {
+			ver = 1
+		}
+		if err := store.DeleteDoc(tx, "auth"); err != nil {
+			return err
+		}
+		return store.PutDoc(tx, "users", out)
+	})
 	if err == nil {
-		err = a.save()
-	}
-	if err != nil {
-		a.db = old
+		a.db, a.ver = next, ver
 	}
 	return err
 }
@@ -354,7 +328,7 @@ func (a *auth) adoptTokens() error {
 }
 
 // pruneTokens roda na carga e a cada listagem: token cujo dono sumiu ou
-// trocou de chave não fica como entrada morta no tokens.json.
+// trocou de chave não fica como entrada morta no banco.
 func (a *auth) pruneTokens() {
 	keys := map[string]string{}
 	for _, u := range a.snapshot().Users {

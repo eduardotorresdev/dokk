@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"dokk/client"
+	"dokk/store"
 	"dokk/swarm"
 )
 
-// seedLogs grava um segmento no formato do logstore: n linhas da imagem v1
+// seedLogs grava um segmento no formato em arquivos de antes do logs.db (a
+// primeira leitura o importa): n linhas da imagem v1
 // (task aaa…) e depois n da v2 (task bbb…), como fica depois de um deploy.
 func seedLogs(t *testing.T, data string, ref swarm.Ref, n int) string {
 	t.Helper()
@@ -104,7 +106,7 @@ func TestLogsRoute(t *testing.T) {
 func TestLogsStream(t *testing.T) {
 	mux, _, _, sc := apiFixture(t)
 	ref := swarm.Ref{App: "web", Env: "prod"}
-	path := seedLogs(t, sc.DataDir, ref, 150)
+	seedLogs(t, sc.DataDir, ref, 150)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -135,12 +137,15 @@ func TestLogsStream(t *testing.T) {
 	if err := json.Unmarshal([]byte(data), &hist); err != nil || event != "history" || len(hist.Lines) != defaultLogTop || hist.Lines[0].Image != "nginx:1" || hist.Lines[199].Text != "prod n=299" || hist.Before == "" || hist.Policy.MaxSize != "200MB" {
 		t.Fatalf("history = %q (%v): %d linhas", event, err, len(hist.Lines))
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	// Uma linha nova gravada (como o coletor grava) aparece no stream.
+	db, err := store.Open(filepath.Join(sc.DataDir, swarm.LogsFile), store.Options{}, nil)
+	if err == nil {
+		_, err = db.W.Exec(`INSERT INTO lines (env, time, task, slot, image, text, size, at)
+			SELECT id, '2026-11-28T11:00:00.000000000Z', ?, '1', 'nginx:3', 'ao vivo', 10, 0 FROM envs WHERE app = 'web' AND env = 'prod'`, strings.Repeat("c", 25))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintf(f, "2026-11-28T11:00:00.000000000Z %s 1 nginx:3 ao vivo\n", strings.Repeat("c", 25))
-	f.Close()
 	event, data = next()
 	var live swarm.LogLine
 	if err := json.Unmarshal([]byte(data), &live); err != nil || event != "" || live.Text != "ao vivo" || live.Image != "nginx:3" || live.Cursor == "" {
@@ -178,8 +183,8 @@ func TestLogPolicyRoutes(t *testing.T) {
 			t.Errorf("%s %s %s = %d %s, quer %d %q", s.method, s.path, s.body, w.Code, w.Body, s.code, s.want)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(sc.DataDir, "logs", "policy.json")); err != nil || st.Mode().Perm() != 0o600 {
-		t.Errorf("policy.json: %v %v", st, err)
+	if st, err := os.Stat(filepath.Join(sc.DataDir, "dokk.db")); err != nil || st.Mode().Perm() != 0o600 || doc(sc.DataDir, "log-policy") == nil {
+		t.Errorf("política: %v %v", st, err)
 	}
 
 	// A UI só mostra a política (vem junto com o log): nenhum fonte chama a rota.
@@ -303,8 +308,8 @@ func TestLogsPolicyIsLocal(t *testing.T) {
 			t.Errorf("%v = %d %q, quer %d com %q", c.args, r.code, r.stderr, c.code, c.want)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(data, "logs", "policy.json")); err != nil || st.Mode().Perm() != 0o600 {
-		t.Errorf("policy.json: %v %v", st, err)
+	if st, err := os.Stat(filepath.Join(data, "dokk.db")); err != nil || st.Mode().Perm() != 0o600 || doc(data, "log-policy") == nil {
+		t.Errorf("política: %v %v", st, err)
 	}
 }
 
@@ -371,5 +376,28 @@ func TestLogsOverMCPAndCLI(t *testing.T) {
 	r = runCmd(t, srv, false, "logs", "web", "--env", "qa", "--before", cursor, "--json")
 	if r.code != 0 || !strings.Contains(r.stdout, `"image": "nginx:1"`) || !strings.Contains(r.stdout, `"before": ""`) || !strings.Contains(r.stdout, `"maxSize": "1GB"`) {
 		t.Errorf("dokk logs --json: %+v", r)
+	}
+	// S5: a retenção já apagou linhas anteriores às pedidas: API, CLI e MCP
+	// avisam ao chegar ao começo do que ficou.
+	db, err := store.Open(filepath.Join(sc.DataDir, swarm.LogsFile), store.Options{}, nil)
+	if err == nil {
+		_, err = db.W.Exec(`UPDATE envs SET cut = '2026-11-27T09:00:00.000000000Z' WHERE app = 'web' AND env = 'qa'`)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := call(mux, "GET", "/api/apps/web/logs?env=qa&lines=10&before="+cursor, ""); !strings.Contains(w.Body.String(), `"truncated":"2026-11-27T09:00:00.000000000Z"`) {
+		t.Errorf("API = %s", w.Body)
+	}
+	if w := call(mux, "GET", "/api/apps/web/logs?env=qa&lines=2", ""); strings.Contains(w.Body.String(), `truncated`) {
+		t.Errorf("API sem chegar ao começo = %s", w.Body)
+	}
+	r = runCmd(t, srv, false, "logs", "web", "--env", "qa", "--before", cursor)
+	if r.code != 0 || !strings.Contains(r.stderr, "até 2026-11-27T09:00:00.000000000Z) foram apagadas pela retenção") {
+		t.Errorf("dokk logs no começo: %+v", r)
+	}
+	msgs = mcpRun(t, s, tool(1, "app_logs", `{"app":"web","env":"qa","before":"`+cursor+`"}`))
+	if txt, _ := text(msgs, 1); !strings.Contains(txt, "foram apagadas pela retenção") {
+		t.Errorf("app_logs no começo = %q", txt)
 	}
 }

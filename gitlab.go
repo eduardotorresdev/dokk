@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -27,7 +26,7 @@ import (
 // Manifest: o usuário cria uma OAuth Application na instância (único passo
 // manual) e cola Application ID + Secret. "Conectar" faz o authorization
 // code com PKCE + state; o callback grava access + refresh token em
-// <data>/gitlab.json (0600), e o refresh é automático quando expira.
+// dokk.db (doc "gitlab"), e o refresh é automático quando expira.
 
 const defaultGitLabURL = "https://gitlab.com"
 
@@ -79,7 +78,7 @@ var errGitLabNotConnected = errors.New("GitLab não conectado")
 
 func newGitLab(dir string) (*gitlab, error) {
 	g := &gitlab{dir: dir, http: &http.Client{Timeout: 20 * time.Second, Transport: swarm.TLSTransport}, now: time.Now}
-	if err := readJSON(filepath.Join(dir, "gitlab.json"), &g.cfg); err != nil {
+	if err := readDoc(dir, "gitlab", &g.cfg); err != nil {
 		return nil, err
 	}
 	if g.cfg.URL == "" {
@@ -90,7 +89,7 @@ func newGitLab(dir string) (*gitlab, error) {
 }
 
 func (g *gitlab) save(cfg gitlabConfig) error {
-	if err := writeJSONFile(filepath.Join(g.dir, "gitlab.json"), cfg); err != nil {
+	if err := writeDoc(g.dir, "gitlab", cfg); err != nil {
 		return err
 	}
 	g.cfg = cfg

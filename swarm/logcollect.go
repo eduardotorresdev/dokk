@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"log"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,7 +18,7 @@ import (
 //
 // Retomada (ao subir o dokk ou quando o follow cai): o follow recomeça com
 // --since no começo da janela mais antiga das marcas (com folga; o --since é
-// inclusivo) e cada linha reenviada que já está no disco é descartada (ver
+// inclusivo) e cada linha reenviada que já está gravada é descartada (ver
 // logMark e logResume.seen). O que não dá para garantir está no README.
 
 // logTask é o que o coletor precisa saber de uma task que o Docker guarda.
@@ -125,7 +124,10 @@ func (c *Client) followOnce(ctx context.Context, service string, lr *logRef) err
 	if err != nil {
 		tasks = nil // sem a lista: retoma só pelas marcas
 	}
-	resume, since := lr.resume(tasks)
+	resume, since, err := lr.resume(tasks)
+	if err != nil {
+		return err
+	}
 	args := []string{"service", "logs", "--timestamps", "--no-trunc", "--follow"}
 	if since != "" {
 		args = append(args, "--since", since)
@@ -156,7 +158,7 @@ func (c *Client) followOnce(ctx context.Context, service string, lr *logRef) err
 		}
 		l.Image = t.Image
 		if werr = lr.append(l); werr != nil {
-			cancel() // disco cheio etc.: para e retoma depois, sem pular linha
+			cancel() // lote não gravado (disco cheio etc.): para e retoma pelas marcas, sem pular linha
 		}
 	})
 	if werr != nil {
@@ -200,11 +202,11 @@ func (c *Client) CollectLogs(ctx context.Context, every time.Duration) {
 	// Um coletor por diretório de dados: um segundo dokk no mesmo -data (um
 	// restart que se sobrepõe ao anterior) gravaria as mesmas linhas de novo.
 	// Ele espera aqui até o primeiro sair.
-	if err := os.MkdirAll(c.logsDir(), 0o700); err != nil {
+	if _, err := c.logsDB(); err != nil {
 		log.Printf("logs: coleta desligada: %v", err)
 		return
 	}
-	unlock, err := Flock(filepath.Join(c.logsDir(), "collector.lock"))
+	unlock, err := Flock(filepath.Join(c.DataDir, LogsFile+".lock"))
 	if err != nil {
 		log.Printf("logs: coleta desligada: %v", err)
 		return
@@ -252,8 +254,9 @@ func (c *Client) CollectLogs(ctx context.Context, every time.Duration) {
 }
 
 // FollowLogs entrega a última página persistida (até n linhas) e depois
-// cada linha nova, até o contexto acabar. Lê do disco: o que aparece é o
-// que o coletor já gravou, de qualquer versão da app.
+// cada linha nova, até o contexto acabar. Lê do logs.db: o que aparece é o
+// que o coletor já gravou (com até logBatchEvery de atraso), de qualquer
+// versão da app.
 func (c *Client) FollowLogs(ctx context.Context, r Ref, n int, first func(LogView), line func(LogLine)) error {
 	page, pos, err := c.readLogs(r, "", n)
 	if err != nil {

@@ -1,22 +1,21 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"dokk/store"
 )
 
 // Proxies confiáveis: só uma requisição que chega de um destes endereços
-// (IP ou CIDR, gravados em <data>/proxy.json pelo admin) tem os cabeçalhos
+// (IP ou CIDR, gravados no dokk.db pelo admin) tem os cabeçalhos
 // X-Forwarded-For, X-Forwarded-Host e X-Forwarded-Proto (e X-Real-IP)
 // lidos. Sem nenhum, o painel usa só RemoteAddr, Host e o TLS da conexão:
 // exposto direto, qualquer cliente forjaria o RP ID do WebAuthn, os links, o
@@ -26,8 +25,8 @@ var trusted atomic.Pointer[[]netip.Prefix]
 const maxTrustedProxies = 64
 
 type proxyConfig struct {
-	path string
-	mu   sync.Mutex
+	st *store.DB
+	mu sync.Mutex
 }
 
 type proxyFile struct {
@@ -59,22 +58,20 @@ func parseTrusted(list []string) ([]netip.Prefix, []string, bool) {
 	return pfx, out, true
 }
 
-// loadProxyConfig lê o arquivo (ausente = nenhum proxy) e já aplica.
-func loadProxyConfig(path string) (*proxyConfig, error) {
-	c := &proxyConfig{path: path}
-	var f proxyFile
-	b, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
+// loadProxyConfig lê a lista (ausente = nenhum proxy) e já aplica.
+func loadProxyConfig(dir string) (*proxyConfig, error) {
+	st, err := store.Data(dir)
+	if err != nil {
 		return nil, err
 	}
-	if err == nil {
-		if err := json.Unmarshal(b, &f); err != nil {
-			return nil, err
-		}
+	c := &proxyConfig{st: st}
+	var f proxyFile
+	if _, err := st.Get("proxy", &f); err != nil {
+		return nil, err
 	}
 	pfx, _, ok := parseTrusted(f.Trusted)
 	if !ok {
-		return nil, fmt.Errorf("%s: endereço inválido em trusted", path)
+		return nil, fmt.Errorf("proxy: endereço inválido em trusted")
 	}
 	trusted.Store(&pfx)
 	return c, nil
@@ -90,7 +87,7 @@ func (c *proxyConfig) list() []string {
 	return out
 }
 
-// set troca a lista inteira, gravando de forma atômica antes de valer.
+// set troca a lista inteira, gravando antes de valer.
 func (c *proxyConfig) set(list []string) ([]string, bool, error) {
 	pfx, canon, ok := parseTrusted(list)
 	if !ok {
@@ -98,16 +95,7 @@ func (c *proxyConfig) set(list []string) ([]string, bool, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b, _ := json.Marshal(proxyFile{Trusted: canon})
-	err := os.MkdirAll(filepath.Dir(c.path), 0o700)
-	tmp := c.path + ".tmp"
-	if err == nil {
-		err = os.WriteFile(tmp, b, 0o600)
-	}
-	if err == nil {
-		err = os.Rename(tmp, c.path)
-	}
-	if err != nil {
+	if err := c.st.Put("proxy", proxyFile{Trusted: canon}); err != nil {
 		return nil, true, err
 	}
 	trusted.Store(&pfx)

@@ -3,14 +3,13 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestAuthFlow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "auth.json")
+	path := t.TempDir()
 	a, err := newAuth(path)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +99,7 @@ func TestAuthFlow(t *testing.T) {
 
 // Sem X-Dokk-Lang nem Accept-Language, o nome padrão e os erros saem em inglês.
 func TestSetupDefaultNameEnglish(t *testing.T) {
-	a, err := newAuth(filepath.Join(t.TempDir(), "auth.json"))
+	a, err := newAuth(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

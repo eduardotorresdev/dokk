@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -113,7 +112,7 @@ func TestUIHandlerRootUnchanged(t *testing.T) {
 
 func TestCookieAndRedirectsWithBasePath(t *testing.T) {
 	setBasePath(t, "/panel")
-	a, _ := newAuth(filepath.Join(t.TempDir(), "auth.json"))
+	a, _ := newAuth(t.TempDir())
 	rec := httptest.NewRecorder()
 	a.startSession(rec, httptest.NewRequest("POST", "/api/login", nil), &user{ID: "u", SessionKey: randomBytes(32)})
 	c := rec.Result().Cookies()
@@ -139,7 +138,7 @@ func TestCookieAndRedirectsWithBasePath(t *testing.T) {
 func TestServerURLsWithBasePath(t *testing.T) {
 	setBasePath(t, "/panel")
 	setTrustProxy(t)
-	a, _ := newAuth(filepath.Join(t.TempDir(), "auth.json"))
+	a, _ := newAuth(t.TempDir())
 	mux := http.NewServeMux()
 	oauthRoutes(mux, a, http.NotFoundHandler())
 	h := withBasePath(basePath, mux)

@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -24,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"dokk/store"
 	"dokk/swarm"
 )
 
@@ -91,6 +91,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// O estado vive no <data>/dokk.db; na primeira subida desta versão, os
+	// JSON do diretório são importados (ver store.Data). Falhou: não sobe.
+	if _, err := store.Data(*dataDir); err != nil {
+		log.Fatalf("dados: %v", err)
+	}
 	actions := newActions()
 	client := swarm.NewClient(swarm.LocalRunner{}, *dataDir)
 	// Um dokk que morreu no meio de um deploy deixa o candidato para trás e,
@@ -137,7 +142,7 @@ func main() {
 
 	// Usuários (o primeiro admin nasce no formulário de setup). Um auth.json
 	// de antes dos múltiplos usuários é migrado aqui.
-	a, err := newAuth(filepath.Join(*dataDir, "auth.json"))
+	a, err := newAuth(*dataDir)
 	if err != nil {
 		log.Fatalf("auth: %v", err)
 	}
@@ -154,20 +159,23 @@ func main() {
 	mux.Handle("GET /", uiHandler(ui))
 
 	// Idioma da UI escolhido pelo usuário (vale para a instalação toda).
-	p := loadPrefs(filepath.Join(*dataDir, "prefs.json"))
+	p, err := loadPrefs(*dataDir)
+	if err != nil {
+		log.Fatalf("prefs: %v", err)
+	}
 	a.prefs = p
 	appRoutes(ctx, mux, client, monitor, actions, releases, digestTags, a)
 	userRoutes(mux, a)
 	twoFactorRoutes(mux, a)
 	prefsRoutes(mux, p)
-	proxies, err := loadProxyConfig(filepath.Join(*dataDir, "proxy.json"))
+	proxies, err := loadProxyConfig(*dataDir)
 	if err != nil {
 		log.Fatalf("proxy: %v", err)
 	}
 	proxyRoutes(mux, proxies)
 	newOnboarding(*dataDir, client, monitor).routes(mux)
 	registryRoutes(mux, client, monitor)
-	if a.tokens, err = loadTokens(filepath.Join(*dataDir, "tokens.json")); err != nil {
+	if a.tokens, err = loadTokens(*dataDir); err != nil {
 		log.Fatalf("tokens: %v", err)
 	}
 	if err := a.adoptTokens(); err != nil {

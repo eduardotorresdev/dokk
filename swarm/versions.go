@@ -2,11 +2,8 @@ package swarm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -15,7 +12,7 @@ import (
 )
 
 // Version é uma imagem que já esteve no ar num ambiente (histórico em
-// <data>/deploys.json). SHA é a própria imagem: é o que o rollback instala.
+// doc "deploys" do dokk.db). SHA é a própria imagem: é o que o rollback instala.
 type Version struct {
 	ID      string    `json:"id,omitempty"` // Deploy.ID: o que o Rollback recebe
 	SHA     string    `json:"sha"`
@@ -58,20 +55,16 @@ const (
 	maxDeploys  = 100 // por ambiente
 )
 
-func (c *Client) historyPath() string { return filepath.Join(c.DataDir, "deploys.json") }
-
-// loadHistory exige histMu. Arquivo ausente é histórico vazio; ilegível ou
-// corrompido é erro (e nada é gravado por cima).
+// loadHistory exige histMu. O histórico é o doc "deploys" do dokk.db;
+// ausente é histórico vazio, ilegível é erro (e nada é gravado por cima).
 func (c *Client) loadHistory() (map[string][]Deploy, error) {
 	h := map[string][]Deploy{}
-	b, err := os.ReadFile(c.historyPath())
-	if errors.Is(err, fs.ErrNotExist) {
-		return h, nil
-	}
+	db, err := c.data()
 	if err != nil {
 		return nil, err
 	}
-	return h, json.Unmarshal(b, &h)
+	_, err = db.Get("deploys", &h)
+	return h, err
 }
 
 func (c *Client) editHistory(fn func(h map[string][]Deploy)) {
@@ -80,12 +73,12 @@ func (c *Client) editHistory(fn func(h map[string][]Deploy)) {
 	}
 	c.histMu.Lock()
 	defer c.histMu.Unlock()
-	h, err := c.loadHistory()
+	db, err := c.data()
 	if err != nil {
 		return
 	}
-	fn(h)
-	writeJSON(c.historyPath(), h)
+	h := map[string][]Deploy{}
+	db.Edit("deploys", &h, func() error { fn(h); return nil })
 }
 
 // record grava o registro; um com o mesmo ID (o rascunho pendente gravado

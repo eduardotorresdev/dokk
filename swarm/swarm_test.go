@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dokk/store"
 )
 
 func TestValidEnvName(t *testing.T) {
@@ -362,10 +365,10 @@ func TestSaveSettingsRestoresOnProxyFailure(t *testing.T) {
 	if d := c.Settings().Domain; d != "old.example.com" {
 		t.Fatalf("ficou pela metade: %q", d)
 	}
-	// Sem arquivo anterior: nada fica gravado.
+	// Sem configuração anterior: nada fica gravado.
 	c = NewClient(s, t.TempDir())
-	if err := c.SaveSettings(context.Background(), Settings{Domain: "new.example.com"}); err == nil || fileExists(c.settingsPath()) {
-		t.Fatalf("settings.json ficou: %v", err)
+	if err := c.SaveSettings(context.Background(), Settings{Domain: "new.example.com"}); err == nil || c.Settings() != (Settings{}) {
+		t.Fatalf("a configuração ficou: %v %+v", err, c.Settings())
 	}
 }
 
@@ -495,7 +498,9 @@ func TestRollbackToVersion(t *testing.T) {
 
 	// Histórico corrompido: VersionsErr e Rollback avisam; Versions segue
 	// vazio e um deploy novo não grava por cima.
-	must(t, os.WriteFile(c.historyPath(), []byte("{quebrado"), 0o600))
+	db, err := c.data()
+	must(t, err)
+	must(t, db.Tx(func(tx *sql.Tx) error { return store.PutDoc(tx, "deploys", []byte("{quebrado")) }))
 	if _, err := c.VersionsErr(r, ""); err == nil {
 		t.Fatal("VersionsErr escondeu o erro")
 	}
@@ -506,7 +511,7 @@ func TestRollbackToVersion(t *testing.T) {
 		t.Fatal("Versions")
 	}
 	c.record(r, Deploy{Image: "app:3", Status: "succeeded", StartedAt: t0})
-	if b, _ := os.ReadFile(c.historyPath()); string(b) != "{quebrado" {
+	if b, _, _ := db.Doc("deploys"); string(b) != "{quebrado" {
 		t.Fatalf("gravou por cima: %s", b)
 	}
 }
@@ -669,7 +674,7 @@ func TestVersionsFromHistory(t *testing.T) {
 	if v := (&Client{DataDir: dir}).Versions(Ref{"web", "prod"}, ""); len(v) != 0 {
 		t.Fatal("histórico vazou entre ambientes")
 	}
-	if st, _ := os.Stat(filepath.Join(dir, "deploys.json")); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(filepath.Join(dir, "dokk.db")); st.Mode().Perm() != 0o600 {
 		t.Fatal(st.Mode())
 	}
 }

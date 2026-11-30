@@ -13,11 +13,11 @@ import (
 
 func TestAPITokens(t *testing.T) {
 	dir := t.TempDir()
-	a, _ := newAuth(filepath.Join(dir, "auth.json"))
+	a, _ := newAuth(dir)
 	if _, err := a.createSuperuser("", "a@b.co", "0123456789"); err != nil {
 		t.Fatal(err)
 	}
-	store, err := loadTokens(filepath.Join(dir, "tokens.json"))
+	store, err := loadTokens(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +53,12 @@ func TestAPITokens(t *testing.T) {
 		t.Fatalf("criar = %d %s", w.Code, w.Body)
 	}
 
-	// O arquivo guarda só o hash, com permissão 0600.
-	b, _ := os.ReadFile(filepath.Join(dir, "tokens.json"))
+	// O banco guarda só o hash, com permissão 0600.
+	b := diskBytes(dir)
 	if strings.Contains(string(b), created.Token) || !strings.Contains(string(b), hashToken(created.Token)) {
-		t.Fatalf("tokens.json = %s", b)
+		t.Fatal("o dokk.db guarda o token em claro (ou sem o hash)")
 	}
-	if st, _ := os.Stat(filepath.Join(dir, "tokens.json")); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(filepath.Join(dir, "dokk.db")); st.Mode().Perm() != 0o600 {
 		t.Errorf("perm = %v", st.Mode())
 	}
 
@@ -92,7 +92,7 @@ func TestAPITokens(t *testing.T) {
 	}
 
 	// Sobrevive a restart; depois de apagado, para de valer.
-	re, _ := loadTokens(filepath.Join(dir, "tokens.json"))
+	re, _ := loadTokens(dir)
 	if _, ok := re.check(created.Token); !ok {
 		t.Fatal("recarregar do disco")
 	}

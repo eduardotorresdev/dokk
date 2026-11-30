@@ -25,7 +25,7 @@ import (
 )
 
 type onboarding struct {
-	dir     string // dataDir: onboarding.json, onboarding.log
+	dir     string // dataDir: dokk.db (doc "onboarding"), onboarding.log
 	client  *swarm.Client
 	monitor *swarm.Monitor
 	state   *onboardingState
@@ -35,7 +35,7 @@ type onboarding struct {
 func newOnboarding(dir string, c *swarm.Client, m *swarm.Monitor) *onboarding {
 	return &onboarding{
 		dir: dir, client: c, monitor: m,
-		state: loadOnboardingState(filepath.Join(dir, "onboarding.json")),
+		state: loadOnboardingState(dir),
 		jobs:  &jobRunner{logTo: filepath.Join(dir, "onboarding.log")},
 	}
 }
@@ -43,16 +43,16 @@ func newOnboarding(dir string, c *swarm.Client, m *swarm.Monitor) *onboarding {
 // onboardingState marca que o usuário terminou (ou pulou) o assistente,
 // para a home não redirecionar de novo.
 type onboardingState struct {
-	path   string
+	dir    string
 	mu     sync.Mutex
 	Done   bool      `json:"done"`
 	DoneAt time.Time `json:"done-at,omitzero"`
 }
 
-func loadOnboardingState(path string) *onboardingState {
-	s := &onboardingState{path: path}
-	if b, err := os.ReadFile(path); err == nil {
-		json.Unmarshal(b, s)
+func loadOnboardingState(dir string) *onboardingState {
+	s := &onboardingState{dir: dir}
+	if err := readDoc(dir, "onboarding", s); err != nil {
+		log.Printf("onboarding: %v", err)
 	}
 	return s
 }
@@ -70,21 +70,8 @@ func (s *onboardingState) markDone() error {
 	return s.save()
 }
 
-// save grava o estado de forma atômica; quem chama segura s.mu.
-func (s *onboardingState) save() error {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
-}
+// save grava o estado; quem chama segura s.mu.
+func (s *onboardingState) save() error { return writeDoc(s.dir, "onboarding", s) }
 
 // Job é a tarefa do onboarding em andamento ou a última.
 type Job struct {

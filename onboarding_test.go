@@ -67,7 +67,7 @@ func TestJobRunner(t *testing.T) {
 }
 
 func TestOnboardingState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "onboarding.json")
+	path := t.TempDir()
 	s := loadOnboardingState(path)
 	if s.done() {
 		t.Fatal("estado novo já veio concluído")

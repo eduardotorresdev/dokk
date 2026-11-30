@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,7 +15,7 @@ import (
 )
 
 func TestExecRoute(t *testing.T) {
-	a, _ := newAuth(filepath.Join(t.TempDir(), "auth.json"))
+	a, _ := newAuth(t.TempDir())
 	var got struct {
 		mode, process string
 		app           swarm.Ref

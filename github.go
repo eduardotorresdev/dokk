@@ -15,19 +15,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"dokk/store"
 )
 
 // Integração com uma GitHub App: o dokk assina um JWT (RS256) com a chave
 // privada da App, troca por um token de instalação do repositório vinculado à
-// app e cria tags + GitHub Releases. Config em <data>/github.json e
-// vínculos app→repo em <data>/github-apps.json (ambos 0600).
+// app e cria tags + GitHub Releases. Config no dokk.db (docs "github" e
+// "github-apps", os vínculos app→repo).
 
 const defaultGitHubAPI = "https://api.github.com"
 
@@ -88,17 +88,17 @@ func newGitHub(dir, apiBase string) (*github, error) {
 		apiBase = defaultGitHubAPI
 	}
 	g := &github{dir: dir, apiBase: strings.TrimRight(apiBase, "/"), http: &http.Client{Timeout: 20 * time.Second}, now: time.Now, links: map[string]appLink{}, tokens: map[string]cachedToken{}}
-	if err := readJSON(filepath.Join(dir, "github.json"), &g.cfg); err != nil {
+	if err := readDoc(dir, "github", &g.cfg); err != nil {
 		return nil, err
 	}
 	if g.cfg.PrivateKey != "" {
 		k, err := parseRSAKey(g.cfg.PrivateKey)
 		if err != nil {
-			return nil, fmt.Errorf("github.json: %w", err)
+			return nil, fmt.Errorf("github: %w", err)
 		}
 		g.key = k
 	}
-	links, err := loadLinks(filepath.Join(dir, "github-apps.json"))
+	links, err := loadLinks(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -106,28 +106,24 @@ func newGitHub(dir, apiBase string) (*github, error) {
 	return g, nil
 }
 
-func readJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
+// readDoc lê o documento name do dokk.db de dir em v (ausente: v fica como
+// está).
+func readDoc(dir, name string, v any) error {
+	st, err := store.Data(dir)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, v)
+	_, err = st.Get(name, v)
+	return err
 }
 
-// writeJSONFile grava de forma atômica (temporário + rename), 0600.
-func writeJSONFile(path string, v any) error {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// writeDoc grava v como o documento name.
+func writeDoc(dir, name string, v any) error {
+	st, err := store.Data(dir)
+	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return st.Put(name, v)
 }
 
 func parseRSAKey(p string) (*rsa.PrivateKey, error) {
@@ -181,7 +177,7 @@ func (g *github) setConfig(appID int64, slug, privateKey string) error {
 	if key == nil {
 		return errors.New("sem chave")
 	}
-	if err := writeJSONFile(filepath.Join(g.dir, "github.json"), cfg); err != nil {
+	if err := writeDoc(g.dir, "github", cfg); err != nil {
 		return err
 	}
 	g.cfg, g.key = cfg, key
@@ -225,7 +221,7 @@ func (g *github) setLink(app, provider, repo, format string) error {
 	} else {
 		next[app] = appLink{Provider: provider, Repo: repo, TagFormat: format}
 	}
-	if err := writeJSONFile(filepath.Join(g.dir, "github-apps.json"), next); err != nil {
+	if err := writeDoc(g.dir, "github-apps", next); err != nil {
 		return err
 	}
 	g.links = next

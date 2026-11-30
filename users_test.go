@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"dokk/store"
 	"dokk/swarm"
 )
 
@@ -47,12 +48,12 @@ type panel struct {
 func newPanel(t *testing.T) *panel {
 	t.Helper()
 	mux, run, _, client := apiFixture(t)
-	a, err := newAuth(filepath.Join(client.DataDir, "auth.json"))
+	a, err := newAuth(client.DataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.prefs = loadPrefs(filepath.Join(client.DataDir, "prefs.json"))
-	a.tokens, _ = loadTokens(filepath.Join(client.DataDir, "tokens.json"))
+	a.prefs, _ = loadPrefs(client.DataDir)
+	a.tokens, _ = loadTokens(client.DataDir)
 	userRoutes(mux, a)
 	twoFactorRoutes(mux, a)
 	tokenRoutes(mux, a, a.tokens)
@@ -65,7 +66,7 @@ func newPanel(t *testing.T) *panel {
 	gh, _ := newGitHub(client.DataDir, "")
 	gl, _ := newGitLab(client.DataDir)
 	repoRoutes(mux, providers{links: gh, gh: gh, gl: gl}, func(ctx context.Context, name string) (bool, error) { return appExists(ctx, monitor, name) })
-	proxyRoutes(mux, &proxyConfig{path: filepath.Join(client.DataDir, "proxy.json")}) // não zera a lista global
+	proxyRoutes(mux, &proxyConfig{st: a.st}) // não zera a lista global
 	mux.HandleFunc("GET /api/session", a.session)
 	mux.HandleFunc("POST /api/login", a.login)
 	p := &panel{t: t, h: sameOrigin(a.middleware(mux)), a: a, run: run, cookies: map[string]*http.Cookie{}}
@@ -166,8 +167,8 @@ func TestEveryRouteHasPolicy(t *testing.T) {
 // que se testa é a decisão, que é toda do middleware.
 func TestRoutePolicyTable(t *testing.T) {
 	dir := t.TempDir()
-	a, _ := newAuth(filepath.Join(dir, "auth.json"))
-	a.tokens, _ = loadTokens(filepath.Join(dir, "tokens.json"))
+	a, _ := newAuth(dir)
+	a.tokens, _ = loadTokens(dir)
 	mux := http.NewServeMux()
 	for pattern := range routePolicy {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -393,7 +394,7 @@ func TestViewAndOperateLimits(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		b, _ := os.ReadFile(filepath.Join(filepath.Dir(p.a.path), "deploys.json"))
+		b := doc(p.a.dir, "deploys")
 		if strings.Contains(string(b), `"by": "operator@x.co"`) || strings.Contains(string(b), `"by":"operator@x.co"`) {
 			break
 		}
@@ -479,13 +480,13 @@ func TestTokensFollowTheOwner(t *testing.T) {
 			t.Errorf("%.8s depois de removido = %d", who, c)
 		}
 	}
-	if b, _ := os.ReadFile(p.a.tokens.path); strings.Contains(string(b), viewer.ID) {
-		t.Errorf("tokens do removido ficaram no arquivo: %s", b)
+	if ts := p.a.tokens.list(&viewer.ID); len(ts) > 0 {
+		t.Errorf("tokens do removido ficaram no banco: %+v", ts)
 	}
 }
 
 // C27: auth.json e tokens.json do formato de um superusuário só viram
-// users.json; sessão e tokens antigos continuam valendo, do admin.
+// usuários no dokk.db; sessão e tokens antigos continuam valendo, do admin.
 func TestMigrationFromSingleSuperuser(t *testing.T) {
 	dir := t.TempDir()
 	for _, f := range []string{"auth.json", "tokens.json"} {
@@ -504,11 +505,11 @@ func TestMigrationFromSingleSuperuser(t *testing.T) {
 	oldCookie := &http.Cookie{Name: sessionCookie, Value: b64(payload) + "." + b64(sessionMAC(oldKey, payload))}
 
 	open := func() (*auth, http.Handler) {
-		a, err := newAuth(filepath.Join(dir, "auth.json"))
+		a, err := newAuth(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.tokens, err = loadTokens(filepath.Join(dir, "tokens.json"))
+		a.tokens, err = loadTokens(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -522,10 +523,10 @@ func TestMigrationFromSingleSuperuser(t *testing.T) {
 		return a, sameOrigin(a.middleware(mux))
 	}
 	a, h := open()
-	first, _ := os.ReadFile(filepath.Join(dir, "users.json"))
-	st, _ := os.Stat(filepath.Join(dir, "users.json"))
+	first, _, _ := a.st.Doc("users")
+	st, _ := os.Stat(filepath.Join(dir, "dokk.db"))
 	if st == nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("users.json: %v", st)
+		t.Fatalf("dokk.db: %v", st)
 	}
 	db := a.snapshot()
 	if len(db.Users) != 1 || db.Users[0].Role != roleAdmin || db.Users[0].Email != "admin@dokk.dev" || db.Users[0].Name != "Edu" || db.Users[0].ID == "" || !bytes.Equal(db.Users[0].SessionKey, oldKey) {
@@ -562,13 +563,12 @@ func TestMigrationFromSingleSuperuser(t *testing.T) {
 		t.Errorf("tokens do admin = %+v", toks)
 	}
 
-	// Idempotente: subir de novo não muda nada, mesmo se o auth.json antigo
-	// reaparecer (rename que falhou): com users.json ele não é mais lido.
-	os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"email":"outro@x.co"}`), 0o600)
+	// Idempotente: subir de novo (outro processo) não muda nada.
+	store.Forget(dir)
 	a2, h2 := open()
-	second, _ := os.ReadFile(filepath.Join(dir, "users.json"))
+	second, _, _ := a2.st.Doc("users")
 	if !bytes.Equal(first, second) || len(a2.snapshot().Users) != 1 {
-		t.Errorf("segunda carga mudou o users.json:\n%s\n%s", first, second)
+		t.Errorf("segunda carga mudou os usuários:\n%s\n%s", first, second)
 	}
 	check(h2)
 
@@ -576,8 +576,8 @@ func TestMigrationFromSingleSuperuser(t *testing.T) {
 	bad := t.TempDir()
 	src, _ := os.ReadFile(filepath.Join("testdata", "single-user", "auth.json"))
 	os.WriteFile(filepath.Join(bad, "auth.json"), src, 0o600)
-	os.Mkdir(filepath.Join(bad, "users.json.tmp"), 0o700) // o temporário não pode ser escrito
-	if _, err := newAuth(filepath.Join(bad, "auth.json")); err == nil {
+	os.Mkdir(filepath.Join(bad, "dokk.db"), 0o700) // o banco não pode ser criado
+	if _, err := newAuth(bad); err == nil {
 		t.Error("migração sem conseguir gravar não deu erro")
 	}
 	if b, _ := os.ReadFile(filepath.Join(bad, "auth.json")); !bytes.Equal(b, src) {
@@ -617,8 +617,8 @@ func TestInvites(t *testing.T) {
 	}
 
 	_, token := invite(`{"role":"member","grants":{"web":"view"}}`)
-	if b, _ := os.ReadFile(p.a.path); strings.Contains(string(b), token) || !strings.Contains(string(b), hashToken(token)) {
-		t.Fatalf("users.json guarda o convite em claro (ou sem o hash): %s", b)
+	if b := diskBytes(p.a.dir); strings.Contains(string(b), token) || !strings.Contains(string(b), hashToken(token)) {
+		t.Fatalf("o dokk.db guarda o convite em claro (ou sem o hash): %s", b)
 	}
 	if w := p.do("admin", "GET", "/api/users", ""); strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), hashToken(token)) || !strings.Contains(w.Body.String(), `"invites":[{`) {
 		t.Errorf("GET /api/users = %s", w.Body)
@@ -716,7 +716,7 @@ func TestLastAdminProtected(t *testing.T) {
 // com o mesmo nome não herda acesso).
 func TestGrantsFollowRenameAndRemoval(t *testing.T) {
 	mux, _, actions, client := apiFixture(t)
-	a, _ := newAuth(filepath.Join(client.DataDir, "auth.json"))
+	a, _ := newAuth(client.DataDir)
 	a.createSuperuser("", "admin@x.co", "0123456789")
 	m := addUser(t, a, "m@x.co", roleMember, map[string]string{"web": levelOperate, "other": levelView})
 	// O auth das rotas é outro, sobre o mesmo users.json: cada um relê do disco.
