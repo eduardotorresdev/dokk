@@ -328,6 +328,11 @@ func (a *auth) session(w http.ResponseWriter, r *http.Request) {
 		factors = append(factors, "webauthn")
 	}
 	body["twoFactor"], body["factors"], body["mustEnroll"] = u.has2FA(), factors, a.mustEnroll(u)
+	if u.admin() {
+		if ip := proxyWarning(); ip != "" {
+			body["proxyWarning"] = ip
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, body)
 }
@@ -364,10 +369,12 @@ func (l *loginLimiter) allow(ip string) bool {
 	return len(l.recent(ip)) < maxLoginFails
 }
 
-func (l *loginLimiter) fail(ip string) {
+// fail conta uma tentativa errada e devolve quantas há na janela.
+func (l *loginLimiter) fail(ip string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.fails[ip] = append(l.recent(ip), time.Now())
+	return len(l.fails[ip])
 }
 
 func (l *loginLimiter) reset(ip string) {

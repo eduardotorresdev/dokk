@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Proxies confiáveis: só uma requisição que chega de um destes endereços
@@ -110,6 +112,56 @@ func (c *proxyConfig) set(list []string) ([]string, bool, error) {
 	}
 	trusted.Store(&pfx)
 	return canon, true, nil
+}
+
+// Proxy não configurado: X-Forwarded-* chegando de fora da lista vira um
+// aviso no log (no máximo um a cada proxyWarnEvery) e, enquanto a lista
+// estiver vazia e esses cabeçalhos continuarem chegando, um banner para o
+// admin (proxyWarning).
+const proxyWarnEvery = 10 * time.Minute
+
+var proxyWarn struct {
+	sync.Mutex
+	seen, logged time.Time
+	from         string
+}
+
+func hasForwarded(r *http.Request) bool {
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func noteForwarded(r *http.Request) {
+	ip := remoteIP(r)
+	if !hasForwarded(r) || isTrustedProxy(ip) {
+		return
+	}
+	now := time.Now()
+	proxyWarn.Lock()
+	defer proxyWarn.Unlock()
+	proxyWarn.seen, proxyWarn.from = now, ip
+	if now.Sub(proxyWarn.logged) >= proxyWarnEvery {
+		proxyWarn.logged = now
+		log.Printf("proxy: cabeçalhos X-Forwarded-* vindos de %s, fora da lista de proxies confiáveis, foram ignorados; se o painel está atrás deste proxy: dokk proxy set %s", ip, ip)
+	}
+}
+
+// proxyWarning é o endereço que mandou X-Forwarded-* nos últimos
+// proxyWarnEvery, enquanto nenhum proxy está configurado; senão "".
+func proxyWarning() string {
+	if p := trusted.Load(); p != nil && len(*p) > 0 {
+		return ""
+	}
+	proxyWarn.Lock()
+	defer proxyWarn.Unlock()
+	if proxyWarn.from == "" || time.Since(proxyWarn.seen) >= proxyWarnEvery {
+		return ""
+	}
+	return proxyWarn.from
 }
 
 func isTrustedProxy(ip string) bool {

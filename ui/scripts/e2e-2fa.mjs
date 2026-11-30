@@ -166,6 +166,29 @@ await step("C30 entra com a chave de segurança", async () => {
     const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId })
     assert(credentials[0].signCount >= 1, `o contador da chave não andou: ${credentials[0].signCount}`)
 })
+await step("4b troca de senha com 2FA: sem fator recusa; com a chave e com o código troca", async () => {
+    const NEW = "e2e-password-5678"
+    const pw = page.locator(".settings-card", { has: page.locator("h3", { hasText: /^Password$/ }) })
+    const fill = async (from, to) => {
+        await pw.locator("input[name=current]").fill(from)
+        await pw.locator("input[name=password]").fill(to)
+    }
+    await page.goto(LOCAL + "/settings")
+    await pw.locator("input[name=code]").waitFor()
+    // Sem fator, direto na API: 400 e a senha não muda.
+    const r = await page.evaluate(([c, n]) => fetch("/api/password", { method: "PUT", headers: { "X-Dokk": "1", "Content-Type": "application/json" }, body: JSON.stringify({ current: c, password: n }) }).then((x) => x.status), [PASSWORD, NEW])
+    assert(r === 400, `sem segundo fator = ${r}`)
+    await fill(PASSWORD, NEW)
+    await pw.getByRole("button", { name: "Change with security key" }).click()
+    await page.getByText("Password changed").waitFor()
+    await shot(page, "4b-password-key")
+    // E de volta, com o código do app.
+    await fill(NEW, PASSWORD)
+    await pw.locator("input[name=code]").fill(await freshCode(secret))
+    await pw.getByRole("button", { name: "Change password" }).click()
+    await page.getByText("Password changed").nth(0).waitFor()
+    await page.waitForFunction(() => !document.querySelector(".settings-card input[name=current]")?.value)
+})
 await step("entra com o código do app; código errado e repetido são recusados", async () => {
     await logout()
     await passwordStep(page, LOCAL)

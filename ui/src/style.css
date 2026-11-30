@@ -70,6 +70,11 @@ a:not(.btn):hover { color: var(--accent); }
 .app-header { max-width: 1180px; margin: 0 auto; padding: 24px 20px 0; }
 .app-header[hidden] { display: none; }
 .app-header .brand { margin-bottom: 0; }
+.proxy-banner { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: 13px; }
+.proxy-banner[hidden] { display: none; }
+.proxy-banner .icon-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; margin-top: 6px; }
+.proxy-banner p { margin: 0; line-height: 1.5; }
+.proxy-banner code { font-size: 12px; }
 .app-header + #app .page { padding-top: 24px; }
 
 /* ---------- topo da home ---------- */

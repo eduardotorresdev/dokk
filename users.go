@@ -631,8 +631,10 @@ func userRoutes(mux *http.ServeMux, a *auth) {
 			return
 		}
 		var body struct {
-			Current  string `json:"current"`
-			Password string `json:"password"`
+			Current    string          `json:"current"`
+			Password   string          `json:"password"`
+			Code       string          `json:"code"`       // com 2FA: TOTP ou código de recuperação
+			Credential json.RawMessage `json:"credential"` // ou a asserção de uma chave
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 		if len(body.Password) < minPassword {
@@ -642,6 +644,9 @@ func userRoutes(mux *http.ServeMux, a *auth) {
 		if subtle.ConstantTimeCompare(hashPassword(body.Current, u.Salt), u.Hash) != 1 {
 			a.limiter.fail(ip)
 			writeError(w, r, http.StatusForbidden, "err.wrongPassword")
+			return
+		}
+		if !a.passwordSecondFactor(w, r, u, body.Code, body.Credential) {
 			return
 		}
 		nu, err := a.setPassword(u.ID, body.Password)

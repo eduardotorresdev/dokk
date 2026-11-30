@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -805,4 +806,65 @@ func TestRequire2FA(t *testing.T) {
 		t.Errorf("conta nova depois de a exigência cair = %d", code)
 	}
 	_ = adminSecret
+}
+
+// 4b: com 2FA ligado, trocar a senha pede a senha atual E um segundo fator
+// (código do app, código de recuperação ou chave); sem 2FA, só a senha.
+func TestPasswordChangeNeedsSecondFactor(t *testing.T) {
+	p, c := twoFactorPanel(t)
+	secret, recovery := p.enroll(c, "operator")
+	hash := func() []byte { return p.a.byEmail("operator@x.co").Hash }
+	before := hash()
+	for name, tc := range map[string]struct {
+		body string
+		want int
+	}{
+		"sem fator":            {`{"current":"0123456789","password":"nova-senha-123"}`, 400},
+		"código errado":        {`{"current":"0123456789","password":"nova-senha-123","code":"000000"}`, 403},
+		"senha atual errada":   {`{"current":"errada-errada","password":"nova-senha-123","code":"` + code(secret, c) + `"}`, 403},
+		"chave por http":       {`{"current":"0123456789","password":"nova-senha-123","credential":{}}`, 400},
+		"recuperação inválida": {`{"current":"0123456789","password":"nova-senha-123","code":"xxxx-xxxx"}`, 403},
+	} {
+		if w := p.do("operator", "PUT", "/api/password", tc.body); w.Code != tc.want || !bytes.Equal(hash(), before) {
+			t.Errorf("%s = %d %s", name, w.Code, w.Body)
+		}
+	}
+	// A senha atual errada não gastou o código: ele ainda vale agora.
+	if w := p.do("operator", "PUT", "/api/password", `{"current":"0123456789","password":"nova-senha-123","code":"`+code(secret, c)+`"}`); w.Code != 200 || bytes.Equal(hash(), before) {
+		t.Fatalf("com TOTP = %d %s", w.Code, w.Body)
+	}
+	p.cookies["operator"] = &http.Cookie{Name: sessionCookie, Value: p.a.sign(p.a.byEmail("operator@x.co"), time.Now().Add(sessionTTL))}
+	if w := p.do("operator", "PUT", "/api/password", `{"current":"nova-senha-123","password":"outra-senha-123","code":"`+recovery[0]+`"}`); w.Code != 200 {
+		t.Fatalf("com código de recuperação = %d %s", w.Code, w.Body)
+	}
+	if n := len(p.a.byEmail("operator@x.co").Recovery); n != recoveryCodes-1 {
+		t.Errorf("códigos de recuperação = %d", n)
+	}
+	// Sem 2FA: só a senha, como antes.
+	if w := p.do("viewer", "PUT", "/api/password", `{"current":"0123456789","password":"nova-senha-123"}`); w.Code != 200 {
+		t.Errorf("sem 2FA = %d %s", w.Code, w.Body)
+	}
+	// A cerimônia da chave existe só com sessão de navegador.
+	if w := p.do("", "POST", "/api/password/webauthn/begin", ``); w.Code != 401 {
+		t.Errorf("begin anônimo = %d", w.Code)
+	}
+}
+
+// 4b: o limite por usuário do segundo fator, ao disparar, vira uma linha no
+// log do painel com a conta e o IP (uma vez por janela).
+func TestPerUserLimitIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	p, c := twoFactorPanel(t)
+	p.enroll(c, "operator")
+	for i := range maxLoginFails + 2 {
+		ip := "10.9.0." + strconv.Itoa(i+1)
+		ch, _ := p.password(ip, "operator")
+		p.from(ip, "/api/login/2fa", `{"challenge":"`+ch+`","code":"000000"}`)
+	}
+	lines := strings.Count(buf.String(), "limite de tentativas da conta operator@x.co")
+	if lines != 1 || !strings.Contains(buf.String(), "IP 10.9.0.8") {
+		t.Errorf("log = %d linhas:\n%s", lines, buf.String())
+	}
 }

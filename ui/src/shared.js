@@ -463,7 +463,7 @@ export function brand(host = "", { animated = false, loop = false, extra = null 
 
 // Quem está logado (vem do /api/session; o guard de main.js atualiza a cada
 // rota). Esconder botões por papel é só cosmético: quem decide é o servidor.
-export const me = store({ id: "", role: "admin", apps: {} })
+export const me = store({ id: "", role: "admin", apps: {}, twoFactor: false, factors: [], proxyWarning: "" })
 export const isAdmin = () => me.role === "admin"
 export const canOperate = (app) => isAdmin() || me.apps?.[app] === "operate"
 

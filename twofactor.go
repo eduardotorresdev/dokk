@@ -157,8 +157,13 @@ func (a *auth) useCode(id, code string) error {
 // secondFactorFailed conta a falha por IP e por usuário (o bloqueio por
 // usuário vale de qualquer IP e não some refazendo o passo da senha).
 func (a *auth) secondFactorFailed(r *http.Request, u *user) {
-	a.limiter.fail(clientIP(r))
-	a.limiter.fail("user:" + u.ID)
+	ip := clientIP(r)
+	a.limiter.fail(ip)
+	// Registro para o admin quando o limite da conta dispara (uma vez por
+	// janela): quem chega aqui já acertou a senha dela.
+	if a.limiter.fail("user:"+u.ID) == maxLoginFails {
+		log.Printf("2fa: limite de tentativas da conta %s atingido (última do IP %s); o segundo fator fica bloqueado por %v", u.Email, ip, loginWindow)
+	}
 	time.Sleep(failDelay)
 }
 
@@ -285,6 +290,71 @@ func (a *auth) takeCeremony(key string) (webauthn.SessionData, bool) {
 	c, ok := a.wa[key]
 	delete(a.wa, key)
 	return c.data, ok && a.now().Before(c.exp)
+}
+
+// assertKey confere a asserção de uma chave do usuário contra a cerimônia
+// guardada em ceremony e grava o contador novo da chave. ok=false: recusada
+// (cerimônia vencida, assinatura errada ou contador que anda para trás, sinal
+// de chave clonada).
+func (a *auth) assertKey(wa *webauthn.WebAuthn, rpid string, u *user, ceremony string, raw json.RawMessage) (bool, error) {
+	var cred *webauthn.Credential
+	session, ok := a.takeCeremony(ceremony)
+	parsed, err := protocol.ParseCredentialRequestResponseBody(bytes.NewReader(raw))
+	if ok && err == nil {
+		cred, err = wa.ValidateLogin(waUser{u, rpid}, session, parsed)
+	}
+	if !ok || err != nil || cred.Authenticator.CloneWarning {
+		return false, nil
+	}
+	return true, a.update(func(db *usersFile) error {
+		x, err := db.user(u.ID)
+		if err != nil {
+			return err
+		}
+		keys := slices.Clone(x.Keys)
+		for i := range keys {
+			if bytes.Equal(keys[i].Credential.ID, cred.ID) {
+				keys[i].Credential = *cred
+			}
+		}
+		x.Keys = keys
+		return nil
+	})
+}
+
+// passwordSecondFactor: com 2FA ligado, trocar a senha pede também um código
+// (TOTP ou de recuperação) ou uma chave de segurança (cerimônia aberta em
+// POST /api/password/webauthn/begin). Já responde o erro.
+func (a *auth) passwordSecondFactor(w http.ResponseWriter, r *http.Request, u *user, code string, credential json.RawMessage) bool {
+	switch {
+	case !u.has2FA():
+		return true
+	case len(credential) > 0:
+		wa, rpid, ok := relyingParty(r)
+		if !ok {
+			writeError(w, r, http.StatusBadRequest, "err.webauthnUnavailable")
+			return false
+		}
+		if !a.secondFactorAllowed(w, r, u) {
+			return false
+		}
+		ok, err := a.assertKey(wa, rpid, u, u.ID+":password", credential)
+		if err != nil {
+			writeErr(w, r, err)
+			return false
+		}
+		if !ok {
+			a.secondFactorFailed(r, u)
+			writeError(w, r, http.StatusForbidden, "err.badCode")
+			return false
+		}
+		a.secondFactorOK(r, u)
+		return true
+	case strings.TrimSpace(code) != "":
+		return a.checkCode(w, r, u, code, http.StatusForbidden)
+	}
+	writeError(w, r, http.StatusBadRequest, "err.secondFactorRequired")
+	return false
 }
 
 // ---------- rotas ----------
@@ -417,33 +487,12 @@ func twoFactorRoutes(mux *http.ServeMux, a *auth) {
 		if !ok {
 			return
 		}
-		var cred *webauthn.Credential
-		session, ok := a.takeCeremony(u.ID + ":login")
-		parsed, err := protocol.ParseCredentialRequestResponseBody(bytes.NewReader(b.Credential))
-		if ok && err == nil {
-			cred, err = wa.ValidateLogin(waUser{u, rpid}, session, parsed)
-		}
-		// Contador que anda para trás é sinal de chave clonada: recusa.
-		if !ok || err != nil || cred.Authenticator.CloneWarning {
+		ok, err := a.assertKey(wa, rpid, u, u.ID+":login", b.Credential)
+		if err == nil && !ok {
 			a.secondFactorFailed(r, u)
 			writeError(w, r, http.StatusUnauthorized, "err.badCode")
 			return
 		}
-		// Guarda o contador novo da chave.
-		err = a.update(func(db *usersFile) error {
-			x, err := db.user(u.ID)
-			if err != nil {
-				return err
-			}
-			keys := slices.Clone(x.Keys)
-			for i := range keys {
-				if bytes.Equal(keys[i].Credential.ID, cred.ID) {
-					keys[i].Credential = *cred
-				}
-			}
-			x.Keys = keys
-			return nil
-		})
 		if err != nil {
 			fail(w, r, err)
 			return
@@ -604,6 +653,26 @@ func twoFactorRoutes(mux *http.ServeMux, a *auth) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{})
+	}))
+
+	// Troca de senha com chave de segurança: só o desafio; a senha atual e a
+	// asserção vão juntas no PUT /api/password.
+	mux.HandleFunc("POST /api/password/webauthn/begin", noStore(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := a.cookieOnly(w, r)
+		if !ok {
+			return
+		}
+		wa, rpid, ok := rp(w, r)
+		if !ok {
+			return
+		}
+		opts, session, err := wa.BeginLogin(waUser{u, rpid})
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "err.webauthnUnavailable")
+			return
+		}
+		a.putCeremony(u.ID+":password", session)
+		writeJSON(w, http.StatusOK, opts)
 	}))
 
 	// Chave de segurança nova (senha + código antes de o navegador pedir a chave).

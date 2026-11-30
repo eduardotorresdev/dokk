@@ -1,5 +1,5 @@
 import { t, store } from "shablon"
-import { api, closeModal, logout, navigate, toast } from "../shared.js"
+import { api, closeModal, logout, me, navigate, toast } from "../shared.js"
 import { fmtDate, tr } from "../i18n.js"
 import { authLayout } from "./login.js"
 import { createKey, webauthnSupported } from "../webauthn.js"
@@ -130,7 +130,11 @@ export function securitySection() {
     const ui = store({ loading: true, enabled: false, recovery: 0, keys: [], webauthn: false, required: false, enrolling: false, busy: false, error: "" })
     let enrollForm = null
     const load = () => api("GET", "/api/2fa")
-        .then((b) => Object.assign(ui, { enabled: b.enabled, recovery: b.recovery, keys: b.keys, webauthn: b.webauthn, required: b.required }))
+        .then((b) => {
+            Object.assign(ui, { enabled: b.enabled, recovery: b.recovery, keys: b.keys, webauthn: b.webauthn, required: b.required })
+            // A troca de senha (mesma tela) segue o estado do 2FA.
+            Object.assign(me, { twoFactor: b.enabled, factors: [...(b.enabled ? ["totp"] : []), ...(b.keys.length ? ["webauthn"] : [])] })
+        })
         .catch((e) => ui.error = e.message)
         .finally(() => ui.loading = false)
     load()

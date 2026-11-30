@@ -69,4 +69,5 @@ export default {
     "common.page.notFound": "Page not found",
     "common.page.invite": "Invitation",
     "common.page.enroll2fa": "Two-factor authentication",
+    "common.proxy.banner": "The panel seems to be behind a reverse proxy that is not configured: its X-Forwarded-* headers are being ignored (links, HTTPS and client IPs are wrong). If this proxy is yours, trust it:",
 }

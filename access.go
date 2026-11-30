@@ -62,14 +62,15 @@ var routePolicy = map[string]access{
 	"POST /oauth/token":                           accPublic, // troca o code (PKCE) pelo token
 	"POST /oauth/authorize":                       accAuth,
 
-	"GET /api/host":           accAuth,
-	"GET /api/apps":           accAuth, // só as apps liberadas
-	"GET /api/events":         accAuth, // idem, a cada evento
-	"GET /api/networks":       accAuth, // só redes e apps liberadas
-	"PUT /api/password":       accAuth,
-	"GET /api/tokens":         accAuth, // cada um os seus
-	"POST /api/tokens":        accAuth,
-	"DELETE /api/tokens/{id}": accAuth,
+	"GET /api/host":                     accAuth,
+	"GET /api/apps":                     accAuth, // só as apps liberadas
+	"GET /api/events":                   accAuth, // idem, a cada evento
+	"GET /api/networks":                 accAuth, // só redes e apps liberadas
+	"PUT /api/password":                 accAuth,
+	"POST /api/password/webauthn/begin": accAuth,
+	"GET /api/tokens":                   accAuth, // cada um os seus
+	"POST /api/tokens":                  accAuth,
+	"DELETE /api/tokens/{id}":           accAuth,
 
 	"GET /api/apps/{name}":                  accAppView,
 	"GET /api/apps/{name}/config":           accAppView, // só os nomes; valores com operar
@@ -217,6 +218,7 @@ func (a *auth) decide(pattern string, r *http.Request) (u *user, status int, key
 // handler.
 func (a *auth) middleware(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		noteForwarded(r)
 		_, pattern := mux.Handler(r)
 		u, status, key := a.decide(pattern, r)
 		if u != nil {

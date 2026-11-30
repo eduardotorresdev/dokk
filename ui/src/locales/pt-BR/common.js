@@ -69,4 +69,5 @@ export default {
     "common.page.notFound": "Página não encontrada",
     "common.page.invite": "Convite",
     "common.page.enroll2fa": "Autenticação em duas etapas",
+    "common.proxy.banner": "O painel parece estar atrás de um proxy reverso não configurado: os cabeçalhos X-Forwarded-* dele estão sendo ignorados (links, HTTPS e IP dos clientes saem errados). Se este proxy é seu, confie nele:",
 }

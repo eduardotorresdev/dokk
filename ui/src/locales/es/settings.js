@@ -142,6 +142,8 @@ export default {
     "settings.password.current": "Contraseña actual",
     "settings.password.new": "Contraseña nueva",
     "settings.password.submit": "Cambiar contraseña",
+    "settings.password.code": "Código de doble factor o de recuperación",
+    "settings.password.withKey": "Cambiar con llave de seguridad",
     "settings.password.saved": "Contraseña cambiada",
     "settings.users.require2fa": "Exigir autenticación en dos pasos a todos",
     "settings.users.require2fa.hint": "Quien aún no la tiene debe configurarla en el próximo inicio de sesión, y sus tokens de API se rechazan hasta entonces. Activa primero la tuya.",

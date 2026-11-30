@@ -142,6 +142,8 @@ export default {
     "settings.password.current": "Current password",
     "settings.password.new": "New password",
     "settings.password.submit": "Change password",
+    "settings.password.code": "Two-factor code or recovery code",
+    "settings.password.withKey": "Change with security key",
     "settings.password.saved": "Password changed",
     "settings.users.require2fa": "Require two-factor authentication for everyone",
     "settings.users.require2fa.hint": "Whoever doesn't have it yet must set it up at the next sign-in, and their API tokens are refused until then. Turn on your own first.",

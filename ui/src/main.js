@@ -42,9 +42,26 @@ header.className = "app-header"
 header.hidden = true
 app.before(header)
 let headerReady = false
+const sessionFields = (b) => ({ id: b.id || "", role: b.role || "admin", apps: b.apps || {}, twoFactor: !!b.twoFactor, factors: b.factors || [], proxyWarning: b.proxyWarning || "" })
+
+// Só para o admin: X-Forwarded-* chegando de um proxy que não está na lista
+// (o servidor manda proxyWarning no /api/session). Enquanto aparece, relê a
+// sessão a cada minuto: some quando a lista é configurada ou o proxy para.
+function proxyBanner() {
+    setInterval(() => {
+        if (!me.proxyWarning) return
+        window.fetch("/api/session").then((r) => r.ok ? r.json() : null).then((b) => { if (b) me.proxyWarning = b.proxyWarning || "" }).catch(() => {})
+    }, 60000)
+    return t.div({ className: "proxy-banner", role: "status", hidden: () => !isAdmin() || !me.proxyWarning },
+        t.span({ className: "icon-dot warn" }),
+        t.p({},
+            t.span({ textContent: () => tr("common.proxy.banner") + " " }),
+            t.code({ textContent: () => `dokk proxy set ${me.proxyWarning}` })))
+}
+
 const showHeader = (on) => {
     if (on && !headerReady) {
-        header.append(brand("", { loop: true, extra: t.div({ className: "header-right" }, headerNav(), userMenu()) }))
+        header.append(brand("", { loop: true, extra: t.div({ className: "header-right" }, headerNav(), userMenu()) }), proxyBanner())
         headerReady = true
     }
     header.hidden = !on
@@ -147,7 +164,7 @@ const guard = (page) => async (route) => {
         navigate("/", { replace: true })
         return
     }
-    if (res.ok) Object.assign(me, { id: body.id || "", role: body.role || "admin", apps: body.apps || {} })
+    if (res.ok) Object.assign(me, sessionFields(body))
     // Telas só de admin: o membro volta para a home (o servidor recusaria).
     if (!target && !isAdmin() && (page === onboarding || page === registries)) {
         navigate("/", { replace: true })

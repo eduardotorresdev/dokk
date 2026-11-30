@@ -142,6 +142,8 @@ export default {
     "settings.password.current": "Senha atual",
     "settings.password.new": "Senha nova",
     "settings.password.submit": "Trocar senha",
+    "settings.password.code": "Código do segundo fator ou de recuperação",
+    "settings.password.withKey": "Trocar com chave de segurança",
     "settings.password.saved": "Senha trocada",
     "settings.users.require2fa": "Exigir autenticação em duas etapas de todos",
     "settings.users.require2fa.hint": "Quem ainda não tem precisa configurar no próximo login, e os tokens de API dessa pessoa são recusados até lá. Ligue a sua primeiro.",

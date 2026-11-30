@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // setTrusted troca a lista global de proxies confiáveis durante o teste.
@@ -208,5 +212,60 @@ func TestProxyConfigAPI(t *testing.T) {
 	}
 	if w := p.do("admin", "PUT", "/api/proxy", `{"trusted":[]}`); w.Code != 200 || isTrustedProxy("198.51.100.7") {
 		t.Errorf("limpar = %d %s", w.Code, w.Body)
+	}
+}
+
+// 4b: X-Forwarded-* de um endereço fora da lista: um aviso no log a cada 10
+// min e, com a lista vazia, o endereço no /api/session do admin (banner),
+// que some quando a lista é configurada ou os cabeçalhos param de chegar.
+func TestUntrustedForwardedWarns(t *testing.T) {
+	setTrusted(t)
+	proxyWarn.Lock()
+	proxyWarn.seen, proxyWarn.logged, proxyWarn.from = time.Time{}, time.Time{}, ""
+	proxyWarn.Unlock()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	p := newPanel(t)
+	warning := func(who string) string {
+		var s struct{ ProxyWarning string }
+		json.Unmarshal(p.do(who, "GET", "/api/session", "").Body.Bytes(), &s)
+		return s.ProxyWarning
+	}
+	if warning("admin") != "" {
+		t.Fatal("aviso sem nenhum cabeçalho")
+	}
+	for range 3 {
+		w := httptest.NewRecorder()
+		p.h.ServeHTTP(w, forged("GET", "/api/session", "", false))
+	}
+	if n := strings.Count(buf.String(), "fora da lista de proxies confiáveis"); n != 1 || !strings.Contains(buf.String(), "dokk proxy set 198.51.100.7") {
+		t.Errorf("log = %d linhas:\n%s", n, buf.String())
+	}
+	if got := warning("admin"); got != "198.51.100.7" {
+		t.Errorf("admin: aviso = %q", got)
+	}
+	if got := warning("operator"); got != "" {
+		t.Errorf("membro vê o aviso: %q", got)
+	}
+	// Configurar a lista apaga o banner.
+	setTrusted(t, "10.0.0.1")
+	if got := warning("admin"); got != "" {
+		t.Errorf("com a lista configurada: %q", got)
+	}
+	// Lista vazia de novo e os cabeçalhos pararam há mais de 10 min.
+	setTrusted(t)
+	proxyWarn.Lock()
+	proxyWarn.seen = time.Now().Add(-proxyWarnEvery)
+	proxyWarn.Unlock()
+	if got := warning("admin"); got != "" {
+		t.Errorf("tráfego sem cabeçalhos: %q", got)
+	}
+	// De um proxy confiável não há aviso.
+	setTrusted(t, "198.51.100.7")
+	buf.Reset()
+	p.h.ServeHTTP(httptest.NewRecorder(), forged("GET", "/api/session", "", false))
+	if buf.Len() != 0 {
+		t.Errorf("aviso para proxy confiável: %s", buf.String())
 	}
 }

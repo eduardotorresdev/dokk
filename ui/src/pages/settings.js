@@ -1,4 +1,5 @@
 import { t, store } from "shablon"
+import { getAssertion, webauthnSupported } from "../webauthn.js"
 import { api, closeModal, confirmDialog, isAdmin, me, skeleton, toast } from "../shared.js"
 import { fmtDate, register, tr } from "../i18n.js"
 import { withBase } from "../base.js"
@@ -555,34 +556,50 @@ function usersSection() {
     )
 }
 
-// Troca da própria senha: pede a atual; as outras sessões e os tokens caem.
+// Troca da própria senha: pede a atual e, com 2FA ligado, também um segundo
+// fator (código do app, de recuperação ou uma chave); as outras sessões e os
+// tokens caem.
 function passwordSection() {
-    const ui = store({ current: "", password: "", busy: false, error: "" })
-    const save = async (e) => {
-        e.preventDefault()
+    const ui = store({ current: "", password: "", code: "", busy: false, error: "" })
+    const keyOK = () => me.factors.includes("webauthn") && webauthnSupported()
+    const change = async (extra) => {
         if (ui.busy) return
         ui.busy = true
         ui.error = ""
         try {
-            await api("PUT", "/api/password", { current: ui.current, password: ui.password })
-            ui.current = ui.password = ""
+            await api("PUT", "/api/password", { current: ui.current, password: ui.password, ...await extra() })
+            ui.current = ui.password = ui.code = ""
             toast(tr("settings.password.saved"))
         } catch (err) {
-            ui.error = err.message
+            ui.error = err instanceof DOMException ? tr("settings.security.keys.failed") : err.message
         } finally { ui.busy = false }
+    }
+    const save = (e) => {
+        e.preventDefault()
+        change(async () => me.twoFactor ? { code: ui.code.trim() } : {})
+    }
+    // Pela chave: o formulário precisa estar válido (senhas), menos o código.
+    const withKey = (e) => {
+        const form = e.target.closest("form")
+        if (!form.current.reportValidity() || !form.password.reportValidity()) return
+        change(async () => ({ credential: await getAssertion(await api("POST", "/api/password/webauthn/begin")) }))
     }
     const input = (key, autocomplete, label) => t.label({ className: "field" },
         t.span({ textContent: label }),
-        t.input({ className: "input", type: "password", autocomplete, required: true, minLength: key === "password" ? 10 : 1, value: () => ui[key], oninput: (e) => { ui[key] = e.target.value; ui.error = "" } }))
+        t.input({ className: "input", name: key, type: "password", autocomplete, required: true, minLength: key === "password" ? 10 : 1, value: () => ui[key], oninput: (e) => { ui[key] = e.target.value; ui.error = "" } }))
     return t.section({ className: "settings-card" },
         t.h3({ textContent: () => tr("settings.password.title") }),
         t.p({ className: "muted", textContent: () => tr("settings.password.text") }),
         t.form({ className: "settings-form", onsubmit: save },
             input("current", "current-password", () => tr("settings.password.current")),
             input("password", "new-password", () => tr("settings.password.new")),
+            t.label({ className: "field", hidden: () => !me.twoFactor },
+                t.span({ textContent: () => tr("settings.password.code") }),
+                t.input({ className: "input mono", name: "code", autocomplete: "one-time-code", spellcheck: false, required: () => me.twoFactor, value: () => ui.code, oninput: (e) => { ui.code = e.target.value; ui.error = "" } })),
             t.p({ className: "form-error", role: "alert", hidden: () => !ui.error, textContent: () => ui.error }),
             t.div({ className: "settings-actions" },
-                t.button({ type: "submit", className: "btn btn-primary", disabled: () => ui.busy, textContent: () => tr("settings.password.submit") })),
+                t.button({ type: "submit", className: "btn btn-primary", disabled: () => ui.busy, textContent: () => tr("settings.password.submit") }),
+                t.button({ type: "button", className: "btn", hidden: () => !me.twoFactor || !keyOK(), disabled: () => ui.busy, onclick: withKey, textContent: () => tr("settings.password.withKey") })),
         ),
     )
 }
