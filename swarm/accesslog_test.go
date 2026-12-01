@@ -181,7 +181,7 @@ func TestAccessLogCaddyfile(t *testing.T) {
 	w := block("web.example.com")
 	for _, want := range []string{
 		"\tlog dokk_acc_web-prod {\n\t\toutput file /data/access/web-prod/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_uncompressed\n\t\t\troll_keep 4\n\t\t}\n",
-		"request>headers delete", "request>tls delete", "resp_headers delete", `request>uri regexp (\?.*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) ""`,
+		"request>headers delete", "request>tls delete", "resp_headers delete", `request>uri regexp ([?#].*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) ""`,
 		// o que o mTLS recusa por caminho cru (;, .., \) também é logado, mesmo fora do prefixo
 		"\t\t@dokk_nolog {\n\t\t\tnot path /api/pagamentos/* /hook*\n\t\t\tnot expression `{http.request.uri}.matches('" + rawPathRe + "')`\n\t\t}\n\t\tlog_skip @dokk_nolog\n\t\tlog_append verify {dokk_verify}\n\t\tlog_append subject {http.request.tls.client.subject}\n",
 	} {
@@ -570,5 +570,81 @@ func TestAccessTailReadsCompressedRolledFiles(t *testing.T) {
 	c.AccessSync()
 	if got := storedSeq(t, c, r); !equalInts(got, want) {
 		t.Fatalf("repetiu: %v", got)
+	}
+}
+
+// O .gz de um rodado pode herdar o número do inode do arquivo que vinha sendo
+// lido (o Caddy cria o .gz e apaga o original: o sistema de arquivos reaproveita
+// o inode livre). Ele nunca é "o mesmo arquivo": o que faltava é achado pelo
+// horário e nenhum rodado é pulado.
+func TestAccessTailGzWithReusedInodeLosesNothing(t *testing.T) {
+	c, r := accessFixture(t)
+	base := time.Now().Add(-time.Hour)
+	c.StartAccessCollector()
+	writeAccessLines(t, c, r, false, seqRange(base, 1, 10)...)
+	c.AccessSync() // o painel lê o access.log (inode X) até aqui
+
+	// Painel sem ler: duas rotações, e depois o Caddy "comprime" os dois.
+	writeAccessLines(t, c, r, true, seqRange(base, 11, 20)...)
+	t1 := rolledName(c, r, 1)
+	must(t, os.Rename(c.accessFile(r), t1)) // mesmo inode X, outro nome
+	writeAccessLines(t, c, r, false, seqRange(base, 21, 30)...)
+	t2 := rolledName(c, r, 2)
+	must(t, os.Rename(c.accessFile(r), t2))
+	writeAccessLines(t, c, r, false, seqRange(base, 31, 35)...)
+
+	gzBytes := func(path string) []byte {
+		b, err := os.ReadFile(path)
+		must(t, err)
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		w.Write(b)
+		w.Close()
+		return buf.Bytes()
+	}
+	// t2: um .gz comum (outro inode).
+	g2 := gzBytes(t2)
+	must(t, os.WriteFile(t2+".gz", g2, 0o600))
+	must(t, os.Remove(t2))
+	// t1: o .gz com o MESMO inode X (hard link, o original some, o conteúdo vira gzip).
+	g1 := gzBytes(t1)
+	must(t, os.Link(t1, t1+".gz"))
+	must(t, os.Remove(t1))
+	must(t, os.WriteFile(t1+".gz", g1, 0o600)) // O_TRUNC no mesmo inode
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 35)) {
+		t.Fatalf("o .gz com inode reaproveitado fez pular linhas: %v", got)
+	}
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 35)) {
+		t.Fatalf("repetiu: %v", got)
+	}
+}
+
+// accessIsSameFile: .gz nunca; sem compressão exige o mesmo inode E o mesmo começo.
+func TestAccessIsSameFile(t *testing.T) {
+	c, r := accessFixture(t)
+	base := time.Now().Add(-time.Hour)
+	writeAccessLines(t, c, r, false, seqRange(base, 1, 3)...)
+	fi, _ := os.Stat(c.accessFile(r))
+	f, _ := os.Open(c.accessFile(r))
+	head := make([]byte, 64)
+	n, _ := f.ReadAt(head, 0)
+	f.Close()
+	tl := &accessTail{info: fi, head: head[:n]}
+	plain := rolledName(c, r, 1)
+	must(t, os.Rename(c.accessFile(r), plain))
+	if !c.accessIsSameFile(tl, plain) {
+		t.Fatal("o mesmo arquivo com outro nome não foi reconhecido")
+	}
+	// um arquivo de outro conteúdo com o mesmo inode (reaproveitado) não vale
+	must(t, os.WriteFile(plain, []byte("outra coisa inteira, com bem mais de sessenta e quatro bytes de conteudo aqui!!\n"), 0o600))
+	if c.accessIsSameFile(tl, plain) {
+		t.Fatal("conteúdo diferente no mesmo inode foi aceito")
+	}
+	gz := plain + ".gz"
+	must(t, os.Rename(plain, gz))
+	if c.accessIsSameFile(tl, gz) {
+		t.Fatal(".gz aceito como o arquivo que vinha sendo lido")
 	}
 }

@@ -221,7 +221,7 @@ func accessLogBlock(service string) string {
 	return "\tlog " + accessLoggerName(service) + " {\n" +
 		"\t\toutput file /data/access/" + service + "/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_uncompressed\n\t\t\troll_keep 4\n\t\t}\n" +
 		"\t\tformat filter {\n\t\t\twrap json\n\t\t\tfields {\n" +
-		"\t\t\t\trequest>headers delete\n\t\t\t\trequest>tls delete\n\t\t\t\trequest>uri regexp (\\?.*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) \"\"\n\t\t\t\tresp_headers delete\n" +
+		"\t\t\t\trequest>headers delete\n\t\t\t\trequest>tls delete\n\t\t\t\trequest>uri regexp ([?#].*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) \"\"\n\t\t\t\tresp_headers delete\n" +
 		"\t\t\t}\n\t\t}\n\t}\n"
 }
 
@@ -513,7 +513,7 @@ func (c *Client) accessTailOnce(r Ref, t *accessTail, in chan<- accessItem, stop
 		rolled := c.accessRolled(r)
 		from := -1
 		for i, p := range rolled {
-			if oi, err := os.Stat(p); err == nil && os.SameFile(t.info, oi) {
+			if c.accessIsSameFile(t, p) {
 				from = i
 			}
 		}
@@ -534,6 +534,27 @@ func (c *Client) accessTailOnce(r Ref, t *accessTail, in chan<- accessItem, stop
 	t.head = append(t.head[:0], hb...)
 	c.accessRead(r, t, f, in, stop)
 	t.initial = false
+}
+
+// accessIsSameFile diz se o rodado p é o arquivo que vinha sendo lido, só com
+// o nome mudado. Um .gz nunca é (é outro arquivo, lido de uma vez), mesmo que
+// herde o número do inode; num sem compressão, o mesmo inode e o mesmo começo.
+func (c *Client) accessIsSameFile(t *accessTail, p string) bool {
+	if strings.HasSuffix(p, ".gz") {
+		return false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !os.SameFile(t.info, fi) {
+		return false
+	}
+	hb := make([]byte, len(t.head))
+	n, _ := f.ReadAt(hb, 0)
+	return n == len(t.head) && bytes.Equal(hb, t.head)
 }
 
 // accessCatchUp lê os rodados que podem ter linhas depois da última gravada
