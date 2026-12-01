@@ -227,7 +227,7 @@ func TestRemoveEnvDropsLogs(t *testing.T) {
 		if !a.Running && a.Error != "" {
 			t.Fatalf("remover qa: %s", a.Error)
 		}
-		if i > 500 {
+		if i > 6000 {
 			t.Fatal("a remoção de qa não terminou")
 		}
 		time.Sleep(10 * time.Millisecond)

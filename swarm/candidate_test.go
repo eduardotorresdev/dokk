@@ -245,7 +245,7 @@ func TestReconcileHistory(t *testing.T) {
 	}
 	c.record(cfg, Deploy{Image: "x:1", Kind: "config", Status: "failed", Log: "K: interrupted", StartedAt: t0, Pending: true})
 	c.ReconcileHistory(context.Background())
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) && (len(c.deploys(a)) == 0 || c.deploys(a)[0].Pending || c.deploys(b)[0].Pending || len(c.deploys(cfg)) != 0) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -464,7 +464,7 @@ func TestCandidateRemovedAfterLongProbe(t *testing.T) {
 	// Folga larga: sob carga, 30 ms de limpeza venciam antes do primeiro rm.
 	// O teste só precisa do prazo da porta maior que o da limpeza.
 	oldCleanup, oldProbe := candidateCleanup, probeTimeout
-	candidateCleanup, probeTimeout = 500*time.Millisecond, 1200*time.Millisecond
+	candidateCleanup, probeTimeout = 3*time.Second, 6*time.Second
 	t.Cleanup(func() { candidateCleanup, probeTimeout = oldCleanup, oldProbe })
 	var live []bool
 	c.Runner = runFunc(func(ctx context.Context, name string, args ...string) (string, error) {

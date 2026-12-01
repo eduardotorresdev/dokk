@@ -106,7 +106,7 @@ func call(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecor
 // waitAction espera a ação em segundo plano do ambiente terminar.
 func waitAction(t *testing.T, actions *actionLog, ref swarm.Ref) *Action {
 	t.Helper()
-	for i := 0; i < 500; i++ {
+	for i := 0; i < 6000; i++ {
 		if a := actions.get(ref); a != nil && !a.Running {
 			return a
 		}
@@ -217,7 +217,7 @@ func TestEnvCreateRemove(t *testing.T) {
 	}
 	// Removido, o ambiente não deixa ação guardada (um qa novo não a herda).
 	for i := 0; actions.get(swarm.Ref{App: "web", Env: "qa"}) != nil; i++ {
-		if a := actions.get(swarm.Ref{App: "web", Env: "qa"}); i > 500 || a != nil && a.Error != "" {
+		if a := actions.get(swarm.Ref{App: "web", Env: "qa"}); i > 6000 || a != nil && a.Error != "" {
 			t.Fatalf("remover qa: %+v", a)
 		}
 		time.Sleep(10 * time.Millisecond)

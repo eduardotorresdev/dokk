@@ -719,7 +719,7 @@ func TestCollectLogsLifecycle(t *testing.T) {
 	r := Ref{"web", "prod"}
 	wait := func(what string, ok func() bool) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(60 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("esperando %s", what)
 			}

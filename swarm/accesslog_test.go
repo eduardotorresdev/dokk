@@ -1,6 +1,8 @@
 package swarm
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
@@ -178,7 +180,7 @@ func TestAccessLogCaddyfile(t *testing.T) {
 	}
 	w := block("web.example.com")
 	for _, want := range []string{
-		"\tlog dokk_acc_web-prod {\n\t\toutput file /data/access/web-prod/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_keep 2\n\t\t}\n",
+		"\tlog dokk_acc_web-prod {\n\t\toutput file /data/access/web-prod/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_uncompressed\n\t\t\troll_keep 4\n\t\t}\n",
 		"request>headers delete", "request>tls delete", "resp_headers delete", `request>uri regexp (\?.*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) ""`,
 		// o que o mTLS recusa por caminho cru (;, .., \) também é logado, mesmo fora do prefixo
 		"\t\t@dokk_nolog {\n\t\t\tnot path /api/pagamentos/* /hook*\n\t\t\tnot expression `{http.request.uri}.matches('" + rawPathRe + "')`\n\t\t}\n\t\tlog_skip @dokk_nolog\n\t\tlog_append verify {dokk_verify}\n\t\tlog_append subject {http.request.tls.client.subject}\n",
@@ -374,5 +376,199 @@ func TestAccessFilesFollowTheSetting(t *testing.T) {
 	}
 	if fileExists(c.accessDir(r)) || fileExists(c.accessDir(other)) {
 		t.Fatalf("pasta do ambiente desligado ou órfã ficou: %v %v", fileExists(c.accessDir(r)), fileExists(c.accessDir(other)))
+	}
+}
+
+// seqLine: a linha n de uma sequência, com horário crescente e fixo (sem
+// colisão de horário entre linhas de um teste).
+func seqLine(base time.Time, n int) string {
+	return fmt.Sprintf(`{"level":"info","ts":%f,"logger":"http.log.access.dokk_acc_web-prod","msg":"handled request","request":{"remote_ip":"10.0.0.1","method":"GET","uri":"/api/pagamentos/%d"},"duration":0.001,"size":9,"status":200}`,
+		float64(base.UnixNano()+int64(n)*int64(time.Millisecond))/1e9, n)
+}
+
+func seqRange(base time.Time, from, to int) []string {
+	var out []string
+	for n := from; n <= to; n++ {
+		out = append(out, seqLine(base, n))
+	}
+	return out
+}
+
+// stored devolve os números gravados, em ordem de gravação.
+func storedSeq(t *testing.T, c *Client, r Ref) []int {
+	t.Helper()
+	var out []int
+	before := ""
+	var all []AccessLine
+	for {
+		pg, err := c.ReadAccess(r, nil, before, 1000)
+		must(t, err)
+		all = append(pg.Lines, all...)
+		if pg.Before == "" {
+			break
+		}
+		before = pg.Before
+	}
+	for _, l := range all {
+		var n int
+		fmt.Sscanf(l.Path, "/api/pagamentos/%d", &n)
+		out = append(out, n)
+	}
+	return out
+}
+
+func wantSeq(from, to int) []int {
+	var out []int
+	for n := from; n <= to; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// rolledName: o nome que o Caddy dá ao rodado; o horário é o da rotação (depois das linhas).
+func rolledName(c *Client, r Ref, n int) string {
+	return filepath.Join(c.accessDir(r), "access-"+time.Now().UTC().Add(time.Duration(n)*time.Second).Format("2006-01-02T15-04-05.000")+"-size.log")
+}
+
+// N2: o Caddy roda o arquivo (sem comprimir) uma ou várias vezes entre duas
+// leituras, com o painel ativo ou parado; nenhuma linha se perde nem se repete.
+func TestAccessTailRotationsLoseNothing(t *testing.T) {
+	c, r := accessFixture(t)
+	base := time.Now().Add(-time.Hour)
+	c.StartAccessCollector()
+	writeAccessLines(t, c, r, false, seqRange(base, 1, 10)...)
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 10)) {
+		t.Fatalf("antes: %v", got)
+	}
+
+	// Painel PARADO por várias rotações.
+	c.StopAccessCollector()
+	writeAccessLines(t, c, r, true, seqRange(base, 11, 20)...)
+	must(t, os.Rename(c.accessFile(r), rolledName(c, r, 1)))
+	writeAccessLines(t, c, r, false, seqRange(base, 21, 30)...)
+	must(t, os.Rename(c.accessFile(r), rolledName(c, r, 2)))
+	writeAccessLines(t, c, r, false, seqRange(base, 31, 35)...)
+	c.StartAccessCollector()
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 35)) {
+		t.Fatalf("painel parado: %v", got)
+	}
+
+	// Painel ATIVO: duas rotações entre duas leituras.
+	writeAccessLines(t, c, r, true, seqRange(base, 36, 40)...)
+	c.AccessSync()
+	writeAccessLines(t, c, r, true, seqRange(base, 41, 50)...)
+	must(t, os.Rename(c.accessFile(r), rolledName(c, r, 3)))
+	writeAccessLines(t, c, r, false, seqRange(base, 51, 55)...)
+	must(t, os.Rename(c.accessFile(r), rolledName(c, r, 4)))
+	writeAccessLines(t, c, r, false, seqRange(base, 56, 60)...)
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 60)) {
+		t.Fatalf("duas rotações entre leituras: %v", got)
+	}
+	// Mais uma volta sem nada novo: nada se repete.
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 60)) {
+		t.Fatalf("volta sem novidade: %v", got)
+	}
+}
+
+// N1: um arquivo maior que qualquer limite por volta não é gravado de novo a
+// cada reinício do painel.
+func TestAccessTailBigFileNoDuplicatesOnRestart(t *testing.T) {
+	c, r := accessFixture(t)
+	base := time.Now().Add(-time.Hour)
+	const n = 40000 // ~9 MB
+	writeAccessLines(t, c, r, false, seqRange(base, 1, n)...)
+	if st, _ := os.Stat(c.accessFile(r)); st.Size() < 8<<20 {
+		t.Fatalf("o arquivo de teste devia passar de 8 MiB: %d", st.Size())
+	}
+	c.StartAccessCollector()
+	c.AccessSync()
+	if got := storedSeq(t, c, r); len(got) != n || got[0] != 1 || got[n-1] != n {
+		t.Fatalf("1ª leitura: %d linhas", len(got))
+	}
+	for i := 0; i < 2; i++ {
+		c.StopAccessCollector()
+		c.StartAccessCollector()
+		c.AccessSync()
+		if got := storedSeq(t, c, r); len(got) != n {
+			t.Fatalf("reinício %d: %d linhas (queria %d): duplicou", i+1, len(got), n)
+		}
+	}
+	// Linhas novas depois do reinício entram uma vez só.
+	writeAccessLines(t, c, r, true, seqRange(base, n+1, n+5)...)
+	c.AccessSync()
+	if got := storedSeq(t, c, r); len(got) != n+5 {
+		t.Fatalf("depois: %d", len(got))
+	}
+}
+
+// O Caddy pode comprimir o rodado (o writer de um log já aberto antes da
+// opção nova mantém a compressão): o arquivo antigo some e vira .log.gz, então
+// o que falta é achado pelo horário, sem perder nem repetir.
+func TestAccessTailReadsCompressedRolledFiles(t *testing.T) {
+	c, r := accessFixture(t)
+	base := time.Now().Add(-time.Hour)
+	gz := func(n int, lines ...string) {
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		w.Write([]byte(strings.Join(lines, "\n") + "\n"))
+		w.Close()
+		must(t, os.MkdirAll(c.accessDir(r), 0o700))
+		name := fmt.Sprintf("access-%s-size.log.gz", time.Now().UTC().Add(time.Duration(n)*time.Second).Format("2006-01-02T15-04-05.000"))
+		must(t, os.WriteFile(filepath.Join(c.accessDir(r), name), buf.Bytes(), 0o600))
+	}
+	c.StartAccessCollector()
+	writeAccessLines(t, c, r, false, seqRange(base, 1, 10)...)
+	c.AccessSync()
+	// Painel ativo: o arquivo lido é rodado e comprimido (outro arquivo, o antigo
+	// some). Uma linha gravada DEPOIS, com horário anterior ao da última lida
+	// (requisições concorrentes escrevem fora de ordem): não pode se perder.
+	late := strings.Replace(seqLine(base, 5), "/api/pagamentos/5", "/api/pagamentos/99", 1)
+	writeAccessLines(t, c, r, true, late)
+	writeAccessLines(t, c, r, true, seqRange(base, 11, 20)...)
+	old, _ := os.ReadFile(c.accessFile(r))
+	gz(0, strings.Split(strings.TrimSpace(string(old)), "\n")...)
+	must(t, os.Remove(c.accessFile(r)))
+	writeAccessLines(t, c, r, false, seqRange(base, 21, 25)...) // novo atual (outro inode)
+	c.AccessSync()
+	want := append(append(wantSeq(1, 10), 99), append(wantSeq(11, 20), wantSeq(21, 25)...)...)
+	if got := storedSeq(t, c, r); !equalInts(got, want) {
+		t.Fatalf("comprimido, painel ativo: %v", got)
+	}
+	// Painel parado: dois rodados comprimidos e o atual.
+	c.StopAccessCollector()
+	writeAccessLines(t, c, r, true, seqRange(base, 26, 30)...)
+	old, _ = os.ReadFile(c.accessFile(r))
+	gz(1, strings.Split(strings.TrimSpace(string(old)), "\n")...)
+	must(t, os.Remove(c.accessFile(r)))
+	writeAccessLines(t, c, r, false, seqRange(base, 31, 40)...)
+	old, _ = os.ReadFile(c.accessFile(r))
+	gz(2, strings.Split(strings.TrimSpace(string(old)), "\n")...)
+	must(t, os.Remove(c.accessFile(r)))
+	writeAccessLines(t, c, r, false, seqRange(base, 41, 45)...)
+	c.StartAccessCollector()
+	c.AccessSync()
+	want = append(want, append(wantSeq(26, 30), append(wantSeq(31, 40), wantSeq(41, 45)...)...)...)
+	if got := storedSeq(t, c, r); !equalInts(got, want) {
+		t.Fatalf("comprimido, painel parado: %v", got)
+	}
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, want) {
+		t.Fatalf("repetiu: %v", got)
 	}
 }

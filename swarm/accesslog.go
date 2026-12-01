@@ -2,15 +2,18 @@ package swarm
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -216,7 +219,7 @@ func (c *Client) accessConf() map[string]AccessLogConfig {
 // cabeçalhos da resposta são apagados antes de escrever.
 func accessLogBlock(service string) string {
 	return "\tlog " + accessLoggerName(service) + " {\n" +
-		"\t\toutput file /data/access/" + service + "/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_keep 2\n\t\t}\n" +
+		"\t\toutput file /data/access/" + service + "/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_uncompressed\n\t\t\troll_keep 4\n\t\t}\n" +
 		"\t\tformat filter {\n\t\t\twrap json\n\t\t\tfields {\n" +
 		"\t\t\t\trequest>headers delete\n\t\t\t\trequest>tls delete\n\t\t\t\trequest>uri regexp (\\?.*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) \"\"\n\t\t\t\tresp_headers delete\n" +
 		"\t\t\t}\n\t\t}\n\t}\n"
@@ -263,17 +266,19 @@ var (
 
 const (
 	accessPollEvery = time.Second
-	accessReadMax   = 8 << 20   // bytes lidos de um arquivo por volta
 	accessLineMax   = 256 << 10 // uma linha maior que isto é descartada
 )
 
 // accessTail é até onde o arquivo de um ambiente já foi lido.
 type accessTail struct {
-	info    os.FileInfo // o arquivo lido (para notar a rotação)
-	off     int64
-	carry   []byte // fim de linha ainda incompleto
-	cut     string // na primeira passada, o que já está gravado (horário) não entra de novo
-	initial bool
+	info      os.FileInfo // o arquivo lido (para notar a rotação)
+	head      []byte      // o começo dele: um arquivo novo pode reaproveitar o inode do antigo
+	off       int64
+	carry     []byte            // fim de linha ainda incompleto
+	cut       string            // o horário da linha mais nova lida
+	seen      map[string]string // chave → horário das linhas lidas na última janela (accessWindow antes de cut)
+	initial   bool
+	filtering bool // a leitura em curso descarta o que já foi lido (ver accessSeen)
 }
 
 // StartAccessCollector começa a ler os arquivos do log de acesso (idempotente).
@@ -300,9 +305,9 @@ func (c *Client) StartAccessCollector() {
 			case <-stop:
 				return
 			case <-t.C:
-				c.accessPoll(tails, in)
+				c.accessPoll(tails, in, stop)
 			case ack := <-poke:
-				c.accessPoll(tails, in)
+				c.accessPoll(tails, in, stop)
 				done := make(chan struct{})
 				in <- accessItem{done: done}
 				<-done
@@ -348,7 +353,7 @@ func (c *Client) AccessSync() {
 }
 
 // accessPoll lê o que cresceu nos arquivos dos ambientes com o log ligado.
-func (c *Client) accessPoll(tails map[Ref]*accessTail, in chan<- accessItem) {
+func (c *Client) accessPoll(tails map[Ref]*accessTail, in chan<- accessItem, stop <-chan struct{}) {
 	conf := c.accessConf()
 	on := map[Ref]bool{}
 	for key := range conf {
@@ -365,75 +370,241 @@ func (c *Client) accessPoll(tails map[Ref]*accessTail, in chan<- accessItem) {
 	for r := range on {
 		t := tails[r]
 		if t == nil {
-			t = &accessTail{initial: true, cut: c.accessLastTime(r)}
+			t = c.newAccessTail(r)
 			tails[r] = t
 		}
-		c.accessTailOnce(r, t, in)
+		c.accessTailOnce(r, t, in, stop)
 	}
 }
 
-// accessLastTime: o horário da linha mais nova já gravada do ambiente.
-func (c *Client) accessLastTime(r Ref) string {
+// accessWindow: o Caddy escreve as linhas com o horário de quando a resposta
+// terminou, e requisições concorrentes podem gravar fora de ordem por alguns
+// milissegundos. Tudo mais velho que a janela antes da linha mais nova lida
+// já foi lido; dentro dela, só o que está em seen.
+const accessWindow = time.Second
+
+func accessKey2(l AccessLine) string {
+	return l.Time + "|" + l.IP + "|" + l.Method + "|" + l.Path + "|" + strconv.Itoa(l.Status) + "|" + strconv.FormatInt(l.Ms, 10)
+}
+
+// newAccessTail começa a leitura de um ambiente a partir do que já está gravado.
+func (c *Client) newAccessTail(r Ref) *accessTail {
+	t := &accessTail{initial: true, seen: map[string]string{}}
 	db, err := c.logsDB()
+	if err != nil {
+		return t
+	}
+	db.R.QueryRow(`SELECT coalesce(max(a.time), '') FROM access a JOIN envs e ON e.id = a.env WHERE e.app = ? AND e.env = ?`, r.App, r.Env).Scan(&t.cut)
+	if t.cut == "" {
+		return t
+	}
+	rows, err := db.R.Query(`SELECT a.time, a.ip, a.method, a.path, a.status, a.ms FROM access a JOIN envs e ON e.id = a.env WHERE e.app = ? AND e.env = ? AND a.time >= ?`, r.App, r.Env, t.floor())
+	if err != nil {
+		return t
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l AccessLine
+		if rows.Scan(&l.Time, &l.IP, &l.Method, &l.Path, &l.Status, &l.Ms) == nil {
+			t.seen[accessKey2(l)] = l.Time
+		}
+	}
+	return t
+}
+
+// floor: o horário abaixo do qual tudo já foi lido.
+func (t *accessTail) floor() string {
+	tm, err := time.Parse(logTimeFmt, t.cut)
 	if err != nil {
 		return ""
 	}
-	var ts string
-	db.R.QueryRow(`SELECT coalesce(max(a.time), '') FROM access a JOIN envs e ON e.id = a.env WHERE e.app = ? AND e.env = ?`, r.App, r.Env).Scan(&ts)
-	return ts
+	return tm.Add(-accessWindow).Format(logTimeFmt)
 }
 
-func (c *Client) accessTailOnce(r Ref, t *accessTail, in chan<- accessItem) {
-	f, err := os.Open(c.accessFile(r))
-	if err != nil {
-		return // o Caddy ainda não criou
+// read diz se a linha já foi lida; se não, marca como lida.
+func (t *accessTail) readBefore(l AccessLine) bool {
+	if t.cut != "" && l.Time < t.floor() {
+		return true
 	}
-	defer f.Close()
-	cur, err := f.Stat()
-	if err != nil {
-		return
+	if _, ok := t.seen[accessKey2(l)]; ok {
+		return true
 	}
-	if t.info != nil && !os.SameFile(t.info, cur) {
-		// Rotação: o arquivo lido virou um dos antigos (mesmo arquivo, outro
-		// nome). Termina de ler o que faltava nele e começa o novo.
-		if entries, err := os.ReadDir(c.accessDir(r)); err == nil {
-			for _, e := range entries {
-				if old, err := os.Open(filepath.Join(c.accessDir(r), e.Name())); err == nil {
-					if oi, err := old.Stat(); err == nil && os.SameFile(t.info, oi) {
-						c.accessRead(r, t, old, in)
-					}
-					old.Close()
-				}
+	return false
+}
+
+func (t *accessTail) mark(l AccessLine) {
+	t.seen[accessKey2(l)] = l.Time
+	if l.Time > t.cut {
+		t.cut = l.Time
+	}
+	if len(t.seen) > 50000 {
+		f := t.floor()
+		for k, ts := range t.seen {
+			if ts < f {
+				delete(t.seen, k)
 			}
 		}
-		t.off, t.carry = 0, nil
 	}
-	if cur.Size() < t.off {
+}
+
+// accessRolled: os arquivos rodados pelo Caddy (access-<horário>-size.log, e
+// .log.gz quando o Caddy os comprime), do mais antigo ao mais novo. O horário
+// do nome é o da rotação (UTC): nenhuma linha do arquivo é posterior a ele.
+func (c *Client) accessRolled(r Ref) []string {
+	entries, _ := os.ReadDir(c.accessDir(r))
+	var out []string
+	for _, e := range entries {
+		n := e.Name()
+		if e.Type().IsRegular() && strings.HasPrefix(n, "access-") && (strings.HasSuffix(n, ".log") || strings.HasSuffix(n, ".log.gz")) {
+			out = append(out, filepath.Join(c.accessDir(r), n))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+var accessRollTimeRe = regexp.MustCompile(`^access-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3})`)
+
+// accessRollTime: o horário da rotação, no formato das linhas ("" = nome estranho).
+func accessRollTime(path string) string {
+	m := accessRollTimeRe.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return ""
+	}
+	tm, err := time.Parse("2006-01-02T15-04-05.000", m[1])
+	if err != nil {
+		return ""
+	}
+	return tm.UTC().Format(logTimeFmt)
+}
+
+// accessTailOnce lê o que falta do ambiente. Na primeira volta (painel
+// recém-subido): os rodados e o atual desde o começo, sem repetir o que já
+// está gravado (por horário). Depois: o que o atual cresceu. Se o Caddy rodou
+// o arquivo (uma ou várias vezes, com o painel parado): o resto do arquivo que
+// vinha sendo lido, achado pelo mesmo arquivo com outro nome, e todos os
+// rodados depois dele, em ordem; se o arquivo rodado já foi comprimido (outro
+// arquivo), os rodados posteriores à última linha lida, sem repetir por
+// horário.
+func (c *Client) accessTailOnce(r Ref, t *accessTail, in chan<- accessItem, stop <-chan struct{}) {
+	f, err := os.Open(c.accessFile(r))
+	var cur os.FileInfo
+	if err == nil {
+		defer f.Close()
+		cur, err = f.Stat()
+	}
+	if err != nil {
+		if t.info == nil && t.initial {
+			// Sem o atual (o Caddy ainda não o criou): os rodados valem mesmo assim.
+			c.accessCatchUp(r, t, in, stop)
+			t.initial = false
+		}
+		return
+	}
+	hb := make([]byte, 64)
+	hn, _ := f.ReadAt(hb, 0)
+	hb = hb[:hn]
+	same := t.info != nil && os.SameFile(t.info, cur) && len(hb) >= len(t.head) && bytes.Equal(hb[:len(t.head)], t.head)
+	switch {
+	case t.info == nil:
+		c.accessCatchUp(r, t, in, stop)
+		t.off, t.carry = 0, nil
+	case !same:
+		rolled := c.accessRolled(r)
+		from := -1
+		for i, p := range rolled {
+			if oi, err := os.Stat(p); err == nil && os.SameFile(t.info, oi) {
+				from = i
+			}
+		}
+		if from >= 0 {
+			// O mesmo arquivo com outro nome: o que faltava nele, depois os mais novos.
+			c.accessReadPath(r, t, rolled[from], t.off, false, in, stop)
+			for _, p := range rolled[from+1:] {
+				c.accessReadPath(r, t, p, 0, false, in, stop)
+			}
+		} else {
+			c.accessCatchUp(r, t, in, stop)
+		}
+		t.off, t.carry = 0, nil
+	case cur.Size() < t.off:
 		t.off, t.carry = 0, nil
 	}
 	t.info = cur
-	c.accessRead(r, t, f, in)
+	t.head = append(t.head[:0], hb...)
+	c.accessRead(r, t, f, in, stop)
 	t.initial = false
 }
 
-// accessRead lê as linhas completas de f a partir de t.off.
-func (c *Client) accessRead(r Ref, t *accessTail, f *os.File, in chan<- accessItem) {
+// accessCatchUp lê os rodados que podem ter linhas depois da última gravada
+// (o nome diz quando rodou), descartando por horário o que já foi lido.
+func (c *Client) accessCatchUp(r Ref, t *accessTail, in chan<- accessItem, stop <-chan struct{}) {
+	for _, p := range c.accessRolled(r) {
+		if rt := accessRollTime(p); rt != "" && t.cut != "" && rt < t.floor() {
+			continue // rodou antes da janela: nada nele é novo
+		}
+		c.accessReadPath(r, t, p, 0, true, in, stop)
+	}
+}
+
+// accessReadPath lê um arquivo rodado (plain ou .gz) a partir de off. filter:
+// descarta o que tem horário até o último já lido.
+func (c *Client) accessReadPath(r Ref, t *accessTail, path string, off int64, filter bool, in chan<- accessItem, stop <-chan struct{}) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	var src io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return
+		}
+		defer gz.Close()
+		src, off = gz, 0
+	} else if _, err := f.Seek(off, 0); err != nil {
+		return
+	}
+	saved := *t
+	t.carry = nil
+	prev := t.filtering
+	t.filtering = filter || prev
+	c.accessStream(r, t, src, in, stop, nil)
+	t.filtering = prev
+	t.off, t.carry = saved.off, saved.carry
+}
+
+// accessRead lê o arquivo atual de t.off até o fim.
+func (c *Client) accessRead(r Ref, t *accessTail, f *os.File, in chan<- accessItem, stop <-chan struct{}) {
 	if _, err := f.Seek(t.off, 0); err != nil {
 		return
 	}
+	t.filtering = t.initial
+	c.accessStream(r, t, f, in, stop, &t.off)
+	t.filtering = false
+}
+
+// accessStream lê as linhas completas de src até o fim; a fila do escritor
+// segura quando enche (um atraso do painel, nunca do Caddy). off, se dado, é
+// avançado pelos bytes lidos (o atual); a linha incompleta fica em t.carry.
+func (c *Client) accessStream(r Ref, t *accessTail, src io.Reader, in chan<- accessItem, stop <-chan struct{}, off *int64) {
 	buf := make([]byte, 256<<10)
-	for read := 0; read < accessReadMax; {
-		n, err := f.Read(buf)
+	for {
+		n, err := src.Read(buf)
 		if n > 0 {
-			read += n
-			t.off += int64(n)
+			if off != nil {
+				*off += int64(n)
+			}
 			data := append(t.carry, buf[:n]...)
 			for {
 				i := bytes.IndexByte(data, '\n')
 				if i < 0 {
 					break
 				}
-				c.accessLine(r, t, data[:i], in)
+				if !c.accessLine(r, t, data[:i], in, stop) {
+					return
+				}
 				data = data[i+1:]
 			}
 			if len(data) > accessLineMax {
@@ -447,17 +618,21 @@ func (c *Client) accessRead(r Ref, t *accessTail, f *os.File, in chan<- accessIt
 	}
 }
 
-func (c *Client) accessLine(r Ref, t *accessTail, b []byte, in chan<- accessItem) {
+// accessLine entrega a linha ao escritor; false = o coletor foi parado.
+func (c *Client) accessLine(r Ref, t *accessTail, b []byte, in chan<- accessItem, stop <-chan struct{}) bool {
 	it, ok := c.parseAccess(b)
 	if !ok || it.ref != r {
-		return
+		return true
 	}
-	if t.initial && it.line.Time <= t.cut {
-		return // já gravada antes de o painel reiniciar
+	if t.filtering && t.readBefore(it.line) {
+		return true // já lida (gravada antes de o painel reiniciar, ou numa volta anterior)
 	}
 	select {
 	case in <- it:
-	default: // fila cheia: melhor esforço, descarta
+		t.mark(it.line)
+		return true
+	case <-stop:
+		return false
 	}
 }
 

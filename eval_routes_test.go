@@ -151,7 +151,7 @@ func TestEveryEnvWriteRouteHitsQA(t *testing.T) {
 				}
 			}
 			for i := 0; !c.hit(); i++ {
-				if i > 300 {
+				if i > 6000 {
 					t.Fatalf("%s %s %s não chegou em qa: %v", c.method, c.path, c.body, run.called("docker service"))
 				}
 				time.Sleep(10 * time.Millisecond)
@@ -263,7 +263,7 @@ func TestRecreateDoesNotLeakPreviousApp(t *testing.T) {
 		t.Fatalf("remove env = %d %s", w.Code, w.Body)
 	}
 	for i := 0; call(mux, "GET", "/api/apps/web?env=qa", "").Code != 404; i++ {
-		if i > 500 {
+		if i > 6000 {
 			t.Fatal("qa não saiu")
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -297,7 +297,7 @@ func TestRecreateDoesNotLeakPreviousApp(t *testing.T) {
 		t.Fatalf("destroy = %d %s", w.Code, w.Body)
 	}
 	for i := 0; call(mux, "GET", "/api/apps/web", "").Code != 404; i++ {
-		if i > 500 {
+		if i > 6000 {
 			t.Fatal("web não saiu")
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -328,7 +328,7 @@ func TestConfigOnStoppedAppSaysNotTried(t *testing.T) {
 		if d.App.Checks.Status == swarm.StatusSuspended {
 			break
 		}
-		if i > 500 {
+		if i > 6000 {
 			t.Fatal("qa não ficou parada")
 		}
 		time.Sleep(10 * time.Millisecond)

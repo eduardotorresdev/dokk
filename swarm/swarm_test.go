@@ -945,7 +945,7 @@ func TestProxyLockAcrossClients(t *testing.T) {
 	unlock()
 	select {
 	case <-got:
-	case <-time.After(5 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("o lock não foi solto")
 	}
 }

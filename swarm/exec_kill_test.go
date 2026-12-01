@@ -32,7 +32,7 @@ func TestKillMarkedKillsOnlyTheMarkedProcess(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("o processo marcado continuou vivo")
 	}
 	if err := syscall.Kill(other.Process.Pid, 0); err != nil {

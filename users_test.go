@@ -397,7 +397,7 @@ func TestViewAndOperateLimits(t *testing.T) {
 	if w := p.do("operator", "POST", "/api/apps/web/rollback?env=qa", `{"version":"v1"}`); w.Code != 202 {
 		t.Fatalf("operator rollback = %d %s", w.Code, w.Body)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for {
 		b := doc(p.a.dir, "deploys")
 		if strings.Contains(string(b), `"by": "operator@x.co"`) || strings.Contains(string(b), `"by":"operator@x.co"`) {

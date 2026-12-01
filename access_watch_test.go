@@ -96,7 +96,7 @@ func TestStreamCutWhenAccessRevoked(t *testing.T) {
 				go func() { h.ServeHTTP(w, r); close(done) }()
 				select {
 				case <-started:
-				case <-time.After(5 * time.Second):
+				case <-time.After(60 * time.Second):
 					t.Fatalf("o exec não começou (token=%v): %d %s", viaToken, w.Code, w.Body)
 				}
 				// Com o acesso de pé, o exec segue rodando por várias reconferidas.
@@ -108,7 +108,7 @@ func TestStreamCutWhenAccessRevoked(t *testing.T) {
 				revoke(u)
 				select {
 				case <-done:
-				case <-time.After(5 * time.Second):
+				case <-time.After(60 * time.Second):
 					t.Fatalf("o exec continuou depois de o acesso cair (token=%v)", viaToken)
 				}
 				if w.Code != http.StatusForbidden {

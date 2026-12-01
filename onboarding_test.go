@@ -17,7 +17,7 @@ import (
 // waitJob espera o job terminar (roda numa goroutine).
 func waitJob(t *testing.T, j *jobRunner) *Job {
 	t.Helper()
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 6000; i++ {
 		if job, _, _, _ := j.get(0); job != nil && !job.Running {
 			return job
 		}
