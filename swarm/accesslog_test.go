@@ -758,3 +758,42 @@ func TestAccessCleanupRemovesOldGenerationsAndEmptiesFiles(t *testing.T) {
 		t.Fatalf("o arquivo que o Caddy ainda segura não foi esvaziado: %d bytes", st.Size())
 	}
 }
+
+// Renomear a → b → a com o log ligado: o caminho de cada nome é sempre um que o
+// Caddy nunca abriu (o gen é novo a cada cópia), e as linhas do nome de volta entram.
+func TestAccessLogRenameBackGetsAFreshFile(t *testing.T) {
+	c, a := accessFixture(t)
+	ctx := context.Background()
+	b := Ref{"web2", "prod"}
+	base := time.Now().Add(-time.Hour)
+	seen := map[string]bool{}
+	path := func(r Ref) string {
+		return filepath.Join("/data/access", r.Service(), accessGenOf(t, c, r), "access.log")
+	}
+	seen[path(a)] = true
+	// a → b
+	c.copyProxyConf(a, b)
+	c.dropProxyConf(a)
+	if p := path(b); seen[p] || accessGenOf(t, c, b) == "" {
+		t.Fatalf("a→b reaproveitou um caminho: %s", p)
+	} else {
+		seen[p] = true
+	}
+	// b → a (o nome que a app já teve)
+	c.copyProxyConf(b, a)
+	c.dropProxyConf(b)
+	p := path(a)
+	if seen[p] {
+		t.Fatalf("b→a voltou ao caminho da 1ª ativação: %s", p)
+	}
+	// o painel lê a pasta da geração nova
+	writeAccessLines(t, c, a, false, seqRange(base, 1, 5)...)
+	c.StartAccessCollector()
+	c.AccessSync()
+	if got := storedSeq(t, c, a); !equalInts(got, wantSeq(1, 5)) {
+		t.Fatalf("depois do rename de volta: %v", got)
+	}
+	if _, err := c.ShowAccessLog(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+}

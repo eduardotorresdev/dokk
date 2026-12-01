@@ -247,6 +247,9 @@ func (c *Client) copyProxyConf(from, to Ref) {
 			d.Limits[t] = v
 		}
 		if v, ok := d.Access[k]; ok {
+			// Geração nova: renomear de volta para um nome que a app já teve
+			// reabriria um caminho que o Caddy ainda segura (ver AccessLogConfig.Gen).
+			v.Gen = newAccessGen()
 			d.Access[t] = v
 		}
 	})
