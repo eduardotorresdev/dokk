@@ -261,6 +261,6 @@ func (c *Client) dropProxyConf(r Ref) {
 		delete(d.Access, k)
 	})
 	os.Remove(c.mtlsCAPath(r))
-	os.RemoveAll(c.accessDir(r))
+	removeAccessTree(c.accessBase(r))
 	c.accessCache.Store(nil)
 }

@@ -81,7 +81,7 @@ func GenerateCaddyfile(sites []site, email string) string {
 		// viria depois de defini-los). Os cabeçalhos que só o proxy define
 		// saem de toda requisição, em todo site, antes de qualquer outra coisa.
 		if s.AccessLog != nil {
-			b.WriteString(accessLogBlock(s.Service))
+			b.WriteString(accessLogBlock(s.Service, s.AccessLog.Gen))
 		}
 		b.WriteString("\troute {\n")
 		for _, h := range proxyHeaders {
@@ -277,7 +277,6 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	if err := c.writeMTLSFiles(sites); err != nil {
 		return err
 	}
-	c.cleanAccessFiles(sites)
 	text := GenerateCaddyfile(sites, c.Settings().AcmeEmail)
 	etc := filepath.Join(c.caddyDir(), "etc")
 	cf := filepath.Join(etc, "Caddyfile")
@@ -302,6 +301,7 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 	if err != nil {
 		// shortcut: sem o container não dá para validar; o arquivo é lido
 		// quando o onboarding subir o Caddy (EnsureProxy sincroniza de novo).
+		c.cleanAccessFiles(sites)
 		return writeFile(cf, []byte(text))
 	}
 	for _, n := range want {
@@ -355,6 +355,8 @@ func (c *Client) syncProxyLocked(ctx context.Context, force bool) error {
 			c.Runner.Run(ctx, "docker", "network", "disconnect", n, CaddyContainer)
 		}
 	}
+	// Só depois do reload: até ele, o Caddy ainda escrevia nos arquivos.
+	c.cleanAccessFiles(sites)
 	return nil
 }
 

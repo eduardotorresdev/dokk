@@ -648,3 +648,113 @@ func TestAccessIsSameFile(t *testing.T) {
 		t.Fatal(".gz aceito como o arquivo que vinha sendo lido")
 	}
 }
+
+func accessGenOf(t *testing.T, c *Client, r Ref) string {
+	t.Helper()
+	all, err := docMap[AccessLogConfig](c, "access-log")
+	must(t, err)
+	return all[accessKey(r)].Gen
+}
+
+// O Caddy mantém aberto o writer de um arquivo que já abriu, mesmo depois de o
+// log sair da config e o arquivo ser apagado; religar com o MESMO caminho
+// reaproveitaria esse writer (um arquivo apagado: o log some sem erro). Cada
+// ativação tem o seu arquivo: religar, ou recriar a app com o mesmo nome, é
+// outro caminho; só trocar os caminhos de quem já está ligado mantém o arquivo.
+func TestAccessLogEachActivationHasItsOwnFile(t *testing.T) {
+	c, s, r, _ := mtlsFixture(t)
+	t.Cleanup(c.StopAccessCollector)
+	ctx := context.Background()
+	base := time.Now().Add(-time.Hour)
+	caddyfilePath := func() string {
+		b := mustRead(t, c)
+		i := strings.Index(b, "output file ")
+		if i < 0 {
+			return ""
+		}
+		return strings.Fields(b[i:])[2]
+	}
+	if _, err := c.SetAccessLog(ctx, r, []string{"/a/"}); err != nil {
+		t.Fatal(err)
+	}
+	g1, p1 := accessGenOf(t, c, r), caddyfilePath()
+	if g1 == "" || p1 != "/data/access/web-prod/"+g1+"/access.log" {
+		t.Fatalf("1ª ativação: gen=%q caminho=%q", g1, p1)
+	}
+	// Só os caminhos mudam: o mesmo arquivo.
+	if _, err := c.SetAccessLog(ctx, r, []string{"/a/", "/b/"}); err != nil {
+		t.Fatal(err)
+	}
+	if g := accessGenOf(t, c, r); g != g1 || caddyfilePath() != p1 {
+		t.Fatalf("trocar os caminhos mudou o arquivo: %q %q", g, caddyfilePath())
+	}
+	writeAccessLines(t, c, r, false, seqRange(base, 1, 5)...)
+	c.StartAccessCollector()
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 5)) {
+		t.Fatalf("1ª geração: %v", got)
+	}
+	oldDir := c.accessDir(r)
+
+	// Desligar e religar: outro arquivo; o antigo some (esvaziado e apagado).
+	if _, err := c.RemoveAccessLog(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(oldDir) {
+		t.Fatal("a pasta da 1ª geração ficou depois de desligar")
+	}
+	if _, err := c.SetAccessLog(ctx, r, []string{"/a/"}); err != nil {
+		t.Fatal(err)
+	}
+	g2, p2 := accessGenOf(t, c, r), caddyfilePath()
+	if g2 == "" || g2 == g1 || p2 == p1 {
+		t.Fatalf("religar reaproveitou o arquivo: %q/%q %q/%q", g1, g2, p1, p2)
+	}
+	// O painel lê o arquivo da geração nova; o que o Caddy escrever lá entra.
+	writeAccessLines(t, c, r, false, seqRange(base, 6, 10)...)
+	c.AccessSync()
+	if got := storedSeq(t, c, r); !equalInts(got, wantSeq(1, 10)) {
+		t.Fatalf("2ª geração: %v", got)
+	}
+
+	// App apagada e recriada com o mesmo nome (a config sai com ela).
+	c.dropProxyConf(r)
+	if fileExists(c.accessBase(r)) {
+		t.Fatal("a pasta do ambiente removido ficou")
+	}
+	if _, err := c.SetAccessLog(ctx, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	if g3 := accessGenOf(t, c, r); g3 == "" || g3 == g2 || g3 == g1 {
+		t.Fatalf("app recriada reaproveitou a geração: %q", g3)
+	}
+	_ = s
+}
+
+// As gerações antigas (config que mudou por fora, ou sobras) saem na limpeza,
+// com os arquivos esvaziados antes: o Caddy pode manter um deles aberto.
+func TestAccessCleanupRemovesOldGenerationsAndEmptiesFiles(t *testing.T) {
+	c, r := accessFixture(t)
+	gen := accessGenOf(t, c, r)
+	root := c.accessBase(r)
+	old := filepath.Join(root, "velha")
+	must(t, os.MkdirAll(old, 0o700))
+	f := filepath.Join(old, "access.log")
+	must(t, os.WriteFile(f, []byte(strings.Repeat("x", 4096)), 0o600))
+	held, err := os.Open(f) // "o Caddy" segura o arquivo aberto
+	must(t, err)
+	defer held.Close()
+	cur := filepath.Join(root, gen)
+	must(t, os.MkdirAll(cur, 0o700))
+	must(t, os.WriteFile(filepath.Join(cur, "access.log"), []byte("fica\n"), 0o600))
+	c.cleanAccessFiles([]site{{Service: "web-prod", AccessLog: &AccessLogConfig{Gen: gen}}})
+	if fileExists(old) {
+		t.Fatal("geração antiga ficou")
+	}
+	if !fileExists(filepath.Join(cur, "access.log")) {
+		t.Fatal("a geração atual foi apagada")
+	}
+	if st, _ := held.Stat(); st.Size() != 0 {
+		t.Fatalf("o arquivo que o Caddy ainda segura não foi esvaziado: %d bytes", st.Size())
+	}
+}

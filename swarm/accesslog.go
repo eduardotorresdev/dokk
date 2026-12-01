@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,6 +44,11 @@ import (
 // AccessLogConfig: os prefixos de caminho que são registrados (vazio = todos).
 type AccessLogConfig struct {
 	Paths []string `json:"paths,omitempty"`
+	// Gen: um nome por ativação do log (access/<serviço>/<gen>/access.log). O
+	// Caddy mantém aberto o writer de um arquivo que já abriu, mesmo depois de
+	// o log sair da config e do arquivo ser apagado: religar com o mesmo caminho
+	// reaproveitaria esse writer, que escreve num arquivo apagado.
+	Gen string `json:"gen,omitempty"`
 }
 
 // AccessLogInfo é a config como a API, a CLI e o MCP mostram.
@@ -89,8 +96,20 @@ func accessKey(r Ref) string { return r.App + "/" + r.Env }
 // accessLoggerName: o nome do logger do Caddy do site.
 func accessLoggerName(service string) string { return "dokk_acc_" + service }
 
-func (c *Client) accessDir(r Ref) string {
+func (c *Client) accessBase(r Ref) string {
 	return filepath.Join(c.caddyDir(), "data", "access", r.Service())
+}
+
+// AccessDir é a pasta do log de acesso do ambiente na ativação atual (onde o
+// Caddy escreve; o painel lê daqui).
+func (c *Client) AccessDir(r Ref) string { return c.accessDir(r) }
+
+// accessDir: a pasta da geração atual do log do ambiente.
+func (c *Client) accessDir(r Ref) string {
+	if g := c.accessConf()[accessKey(r)].Gen; g != "" {
+		return filepath.Join(c.accessBase(r), g)
+	}
+	return c.accessBase(r)
 }
 
 func (c *Client) accessFile(r Ref) string { return filepath.Join(c.accessDir(r), "access.log") }
@@ -158,9 +177,18 @@ func (c *Client) swapAccessLog(ctx context.Context, r Ref, cfg *AccessLogConfig)
 			old, had = all[key]
 			if v == nil {
 				delete(all, key)
-			} else {
-				all[key] = *v
+				return
 			}
+			// Ligado de novo (ou ambiente recriado): outra geração, outro arquivo.
+			// Mudar só os caminhos de quem já está ligado mantém o arquivo.
+			if v.Gen == "" {
+				if had && old.Gen != "" {
+					v.Gen = old.Gen
+				} else {
+					v.Gen = newAccessGen()
+				}
+			}
+			all[key] = *v
 		})
 	}
 	if err := set(cfg); err != nil {
@@ -180,22 +208,56 @@ func (c *Client) swapAccessLog(ctx context.Context, r Ref, cfg *AccessLogConfig)
 	return accessLogInfo(cfg), nil
 }
 
-// cleanAccessFiles apaga a pasta do log de quem deixou de ter o log ligado (ou
-// de existir): o arquivo não é recolhido por mais ninguém.
+// cleanAccessFiles apaga o que não é mais de nenhum log ligado: a pasta de quem
+// deixou de ter o log (ou de existir) e as gerações antigas de quem tem. Roda
+// depois de o Caddy recarregar a config sem eles.
 func (c *Client) cleanAccessFiles(sites []site) {
-	want := map[string]bool{}
+	want := map[string]string{}
 	for _, s := range sites {
 		if s.AccessLog != nil {
-			want[s.Service] = true
+			want[s.Service] = s.AccessLog.Gen
 		}
 	}
 	root := filepath.Join(c.caddyDir(), "data", "access")
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if e.IsDir() && !want[e.Name()] {
-			os.RemoveAll(filepath.Join(root, e.Name()))
+		gen, on := want[e.Name()]
+		dir := filepath.Join(root, e.Name())
+		if !e.IsDir() {
+			continue
+		}
+		if !on {
+			removeAccessTree(dir)
+			continue
+		}
+		subs, _ := os.ReadDir(dir)
+		for _, sub := range subs {
+			if gen == "" && !sub.IsDir() {
+				continue // geração sem nome (config antiga): os arquivos ficam
+			}
+			if sub.Name() != gen {
+				removeAccessTree(filepath.Join(dir, sub.Name()))
+			}
 		}
 	}
+}
+
+// removeAccessTree apaga a pasta; os arquivos são esvaziados antes, porque o
+// Caddy pode manter um deles aberto (o espaço só volta com o arquivo vazio).
+func removeAccessTree(dir string) {
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			os.Truncate(p, 0)
+		}
+		return nil
+	})
+	os.RemoveAll(dir)
+}
+
+func newAccessGen() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // accessConf: a config por ambiente, em cache até uma mudança (só o painel a
@@ -217,9 +279,13 @@ func (c *Client) accessConf() map[string]AccessLogConfig {
 // accessLogBlock: o `log` do site (fora do route). O caminho perde query,
 // esquema, usuário e host de uma URI em forma absoluta; cabeçalhos, TLS e
 // cabeçalhos da resposta são apagados antes de escrever.
-func accessLogBlock(service string) string {
+func accessLogBlock(service, gen string) string {
+	dir := "/data/access/" + service
+	if gen != "" {
+		dir += "/" + gen
+	}
 	return "\tlog " + accessLoggerName(service) + " {\n" +
-		"\t\toutput file /data/access/" + service + "/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_uncompressed\n\t\t\troll_keep 4\n\t\t}\n" +
+		"\t\toutput file " + dir + "/access.log {\n\t\t\troll_size 10MiB\n\t\t\troll_uncompressed\n\t\t\troll_keep 4\n\t\t}\n" +
 		"\t\tformat filter {\n\t\t\twrap json\n\t\t\tfields {\n" +
 		"\t\t\t\trequest>headers delete\n\t\t\t\trequest>tls delete\n\t\t\t\trequest>uri regexp ([?#].*$|^[A-Za-z][A-Za-z0-9+.-]*://[^/?]*|^//[^/?]*) \"\"\n\t\t\t\tresp_headers delete\n" +
 		"\t\t\t}\n\t\t}\n\t}\n"
@@ -278,7 +344,8 @@ type accessTail struct {
 	cut       string            // o horário da linha mais nova lida
 	seen      map[string]string // chave → horário das linhas lidas na última janela (accessWindow antes de cut)
 	initial   bool
-	filtering bool // a leitura em curso descarta o que já foi lido (ver accessSeen)
+	filtering bool   // a leitura em curso descarta o que já foi lido (ver accessSeen)
+	gen       string // a geração do log a que este estado pertence
 }
 
 // StartAccessCollector começa a ler os arquivos do log de acesso (idempotente).
@@ -295,8 +362,13 @@ func (c *Client) StartAccessCollector() {
 	in := make(chan accessItem, 20000)
 	poke := make(chan chan struct{})
 	c.accessStop, c.accessIn, c.accessPoke = stop, in, poke
-	go c.accessWrite(in, stop)
+	c.accessWG.Add(2)
 	go func() {
+		defer c.accessWG.Done()
+		c.accessWrite(in, stop)
+	}()
+	go func() {
+		defer c.accessWG.Done()
 		tails := map[Ref]*accessTail{}
 		t := time.NewTicker(accessPollEvery)
 		defer t.Stop()
@@ -309,8 +381,14 @@ func (c *Client) StartAccessCollector() {
 			case ack := <-poke:
 				c.accessPoll(tails, in, stop)
 				done := make(chan struct{})
-				in <- accessItem{done: done}
-				<-done
+				select {
+				case in <- accessItem{done: done}:
+					select {
+					case <-done:
+					case <-stop:
+					}
+				case <-stop:
+				}
 				close(ack)
 			}
 		}
@@ -324,6 +402,7 @@ func (c *Client) StopAccessCollector() {
 	if c.accessStop != nil {
 		close(c.accessStop)
 		c.accessStop, c.accessIn, c.accessPoke = nil, nil, nil
+		c.accessWG.Wait() // nenhuma gravação em andamento depois daqui
 	}
 }
 
@@ -356,10 +435,13 @@ func (c *Client) AccessSync() {
 func (c *Client) accessPoll(tails map[Ref]*accessTail, in chan<- accessItem, stop <-chan struct{}) {
 	conf := c.accessConf()
 	on := map[Ref]bool{}
-	for key := range conf {
+	for key, cfg := range conf {
 		app, env, ok := strings.Cut(key, "/")
 		if r := (Ref{App: app, Env: env}); ok && r.Valid() {
 			on[r] = true
+			if t := tails[r]; t != nil && t.gen != cfg.Gen {
+				delete(tails, r) // outra ativação do log: outro arquivo, começa limpo
+			}
 		}
 	}
 	for r := range tails {
@@ -371,6 +453,7 @@ func (c *Client) accessPoll(tails map[Ref]*accessTail, in chan<- accessItem, sto
 		t := tails[r]
 		if t == nil {
 			t = c.newAccessTail(r)
+			t.gen = conf[accessKey(r)].Gen
 			tails[r] = t
 		}
 		c.accessTailOnce(r, t, in, stop)

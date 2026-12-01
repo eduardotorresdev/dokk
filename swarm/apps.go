@@ -125,6 +125,7 @@ type Client struct {
 	accessStop  chan struct{} // nil = leitura parada
 	accessIn    chan accessItem
 	accessPoke  chan chan struct{}
+	accessWG    sync.WaitGroup // as goroutines da leitura e do escritor
 	accessCache atomic.Pointer[map[string]AccessLogConfig]
 	// logFollow roda o `docker service logs -f` (testes trocam).
 	logFollow func(ctx context.Context, args []string, line func(string)) error

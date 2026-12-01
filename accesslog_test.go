@@ -19,7 +19,8 @@ import (
 // sendCaddyLine acrescenta uma linha ao arquivo do log de acesso, como o Caddy.
 func sendCaddyLine(t *testing.T, sc *swarm.Client, svc, method, uri string, status int, extra string) {
 	t.Helper()
-	dir := filepath.Join(sc.DataDir, "caddy", "data", "access", svc)
+	app, env, _ := strings.Cut(svc, "-")
+	dir := sc.AccessDir(swarm.Ref{App: app, Env: env})
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
